@@ -22,12 +22,22 @@ import static org.junit.jupiter.api.Assertions.*;
 class TextRenderTest {
 
     private static final RenderSettings SETTINGS = new RenderSettings(10, 4, 4, 1, 0, 0);
+    private static final RenderSettings KERNED = new RenderSettings(10, 4, 4, 1, 0, 0, Kerning.LEGACY);
 
     /** Every glyph has the given advance in thousandths of an em. The squares are 500 wide. */
     static ViewerFont font(int advance) throws FontFormatException {
-        TestFont font = new TestFont().map('p', 'p', 2, 's', 's', 1, 'x', 'x', 3);
+        return font(advance, new TestFont());
+    }
+
+    private static ViewerFont font(int advance, TestFont font) throws FontFormatException {
+        font.map('p', 'p', 2, 's', 's', 1, 'x', 'x', 3);
         font.tables.put("hmtx", ByteBuffer.allocate(10).putShort(0, (short) advance));
         return font.open();
+    }
+
+    /** Has the given adjustment between two squares. */
+    static ViewerFont kernedFont(int advance, int kerning) throws FontFormatException {
+        return font(advance, new TestFont().kern(2, 2, kerning));
     }
 
     static OptionalInt coverageAt(TextRender render, int x, int y) {
@@ -183,6 +193,66 @@ class TextRenderTest {
             assertEquals(OptionalInt.empty(), render.glyphAt(outside[0], outside[1]));
         }
         assertEquals(OptionalInt.empty(), font(300).renderText("", SETTINGS).glyphAt(0, 0));
+    }
+
+    @Test
+    void kerningChangesTheLine() throws FontFormatException {
+        ViewerFont font = kernedFont(600, -200);
+        TextRender plain = font.renderText("ppsp", SETTINGS);
+        assertEquals(24, plain.logical().right(), 1e-12);
+        assertEquals(0, plain.kernedPairs());
+        assertEquals(0, plain.kerning());
+
+        TextRender kerned = font.renderText("ppsp", KERNED);
+        assertEquals(22, kerned.logical().right(), 1e-12);
+        assertEquals(1, kerned.kernedPairs());
+        assertEquals(-2, kerned.kerning(), 1e-12);
+        assertEquals(4, kerned.glyphs().get(1).x(), 1e-12);
+        // The second square goes from 7 to 12 without kerning, and from 5 to 10 with it. The first one ends at 6.
+        assertEquals(OptionalInt.of(0), coverageAt(plain, 6, 0));
+        assertEquals(OptionalInt.of(255), coverageAt(kerned, 6, 0));
+        assertEquals(OptionalInt.of(255), coverageAt(plain, 11, 0));
+        assertEquals(OptionalInt.of(0), coverageAt(kerned, 11, 0));
+    }
+
+    @Test
+    void findsGlyphsByTheirKernedPosition() throws FontFormatException {
+        ViewerFont font = kernedFont(600, -200);
+        // Above the ink only the advances count. The second glyph starts at 6 or 4.
+        assertEquals(OptionalInt.of(0), font.renderText("pp", SETTINGS).glyphAt(5, -7));
+        assertEquals(OptionalInt.of(1), font.renderText("pp", KERNED).glyphAt(5, -7));
+        assertEquals(OptionalInt.of(0), font.renderText("pp", KERNED).glyphAt(3.9, -7));
+
+        // The second glyph starts 4 pixels before the first one, with ink from -3 to 2.
+        TextRender reversed = kernedFont(600, -1000).renderText("pp", KERNED);
+        assertEquals(new PixelBounds(0, -8, 2, 2), reversed.logical());
+        assertEquals(OptionalInt.of(1), reversed.glyphAt(-2, 0));
+        assertEquals(OptionalInt.of(0), reversed.glyphAt(5, 0));
+        assertEquals(new OutlineBounds(-5, -9, 7, 3),
+                new TextScene(reversed, LineBackground.OFF, OptionalInt.empty()).viewArea());
+        // The line ends 3 pixels before its start.
+        TextRender backwards = kernedFont(600, -1500).renderText("pp", KERNED);
+        assertEquals(new PixelBounds(-3, -8, 0, 2), backwards.logical());
+        assertEquals(new PixelBounds(-3, -8, 0, 2), backwards.background(LineBackground.LOGICAL).orElseThrow());
+        assertEquals(OptionalInt.of(0), backwards.glyphAt(-1, -7));
+        assertEquals(OptionalInt.of(1), backwards.glyphAt(-8.5, -7));
+        assertEquals(new OutlineBounds(-10, -9, 7, 3),
+                new TextScene(backwards, LineBackground.OFF, OptionalInt.empty()).viewArea());
+    }
+
+    @Test
+    void explainsKerning() throws FontFormatException {
+        ViewerFont font = kernedFont(600, -200);
+        assertEquals("Off. Glyphs follow each other at their advance widths.",
+                ControlPanel.describeKerning(font.renderText("pp", SETTINGS)));
+        assertEquals("1 pair adjusted, -2.00 px in total.",
+                ControlPanel.describeKerning(font.renderText("pp", KERNED)));
+        assertEquals("2 pairs adjusted, -4.00 px in total.",
+                ControlPanel.describeKerning(font.renderText("ppp", KERNED)));
+        assertEquals("No legacy pairs change this line. GPOS kerning is not supported yet.",
+                ControlPanel.describeKerning(font.renderText("ps", KERNED)));
+        assertEquals("This font has no usable kern table. GPOS kerning is not supported yet.",
+                ControlPanel.describeKerning(font(600).renderText("pp", KERNED)));
     }
 
     @Test

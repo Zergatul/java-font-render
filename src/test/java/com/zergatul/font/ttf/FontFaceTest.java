@@ -86,7 +86,7 @@ class FontFaceTest {
     void optionalTablesCanBeMissingOrMalformed() throws FontFormatException {
         for (boolean missing : new boolean[] { true, false }) {
             Map<String, byte[]> tables = trueType();
-            for (String tag : new String[] { "cmap", "hhea", "hmtx", "name", "OS/2" }) {
+            for (String tag : new String[] { "cmap", "hhea", "hmtx", "kern", "name", "OS/2" }) {
                 tables.put(tag, new byte[1]);
                 if (missing) {
                     tables.remove(tag);
@@ -100,8 +100,32 @@ class FontFaceTest {
             assertEquals(Optional.empty(), face.metrics(4)); // malformed, but there is nothing to look up
             assertEquals(Optional.empty(), face.metrics(face.outline(3)));
             assertEquals(LineMetrics.Source.EM_SQUARE, face.lineMetrics().source());
+            assertFalse(face.hasLegacyKerning());
+            assertEquals(0, face.legacyKerning(1, 2));
             assertEquals(1, face.outline(3).pointCount());
         }
+    }
+
+    @Test
+    void readsLegacyKerning() throws FontFormatException {
+        byte[] kern = KernTableTest.table(KernTableTest.pairs(1, 1, 3, -40));
+        Map<String, byte[]> tables = trueType();
+        tables.put("kern", kern);
+        FontFace face = face(tables);
+        assertTrue(face.hasLegacyKerning());
+        assertEquals(-40, face.legacyKerning(1, 3));
+        assertEquals(0, face.legacyKerning(1, 1)); // glyph 3 only borrows its metrics from glyph 1
+        assertThrows(IndexOutOfBoundsException.class, () -> face.legacyKerning(1, NUM_GLYPHS));
+        assertThrows(IndexOutOfBoundsException.class, () -> face.legacyKerning(-1, 1));
+
+        tables.put("kern", KernTableTest.table(KernTableTest.pairs(1)));
+        assertFalse(face(tables).hasLegacyKerning());
+
+        // OpenType does not support this table together with CFF outlines.
+        Map<String, byte[]> cff = cff("CFF ");
+        cff.put("kern", kern);
+        assertFalse(face(cff).hasLegacyKerning());
+        assertEquals(0, face(cff).legacyKerning(1, 3));
     }
 
     @Test

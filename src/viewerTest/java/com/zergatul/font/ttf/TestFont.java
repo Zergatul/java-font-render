@@ -45,6 +45,20 @@ final class TestFont {
         return this;
     }
 
+    /** Adds a legacy kern table. Every pair is the left glyph ID, the right one and the adjustment. */
+    TestFont kern(int... pairs) {
+        int length = 14 + pairs.length * 2;
+        ByteBuffer kern = ByteBuffer.allocate(4 + length);
+        kern.putShort((short) 0).putShort((short) 1); // version, subtables
+        kern.putShort((short) 0).putShort((short) length).putShort((short) 1).putShort((short) (pairs.length / 3));
+        kern.position(18);
+        for (int value : pairs) {
+            kern.putShort((short) value);
+        }
+        tables.put("kern", kern.flip());
+        return this;
+    }
+
     ViewerFont open() throws FontFormatException {
         return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
     }

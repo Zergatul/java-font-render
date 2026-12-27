@@ -67,6 +67,55 @@ class TextPainterTest {
         }
     }
 
+    @Test
+    void highlightsAndRulerFollowKerning() throws FontFormatException {
+        // The second glyph starts at 7 instead of 10.
+        TextRender render = TextRenderTest.kernedFont(1000, -300).renderText(
+                "pp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.LEGACY));
+        Viewport viewport = new Viewport(10, 10, 100);
+        TextScene none = new TextScene(render, LineBackground.OFF, OptionalInt.empty());
+        BufferedImage plain = paint(none, viewport, 1, NONE);
+        BufferedImage selected = paint(new TextScene(render, LineBackground.OFF, OptionalInt.of(0)), viewport, 1, NONE);
+        int y = (int) viewport.toScreenY(-6.5); // above all ink
+        assertNotEquals(plain.getRGB(78, y), selected.getRGB(78, y));
+        assertEquals(plain.getRGB(83, y), selected.getRGB(83, y));
+
+        BufferedImage ruler = paint(none, viewport, 1, EnumSet.of(Overlay.LINE_ADVANCES));
+        int bar = 0;
+        for (int row = 0; row < SIZE; row++) {
+            if (ruler.getRGB(95, row) == TextPainter.KERNING.getRGB()) {
+                bar++;
+            }
+            assertNotEquals(TextPainter.KERNING.getRGB(), ruler.getRGB(75, row));
+            assertNotEquals(TextPainter.KERNING.getRGB(), ruler.getRGB(115, row));
+        }
+        assertTrue(bar >= 3, "the adjustment from 7 to 10 should be marked");
+    }
+
+    @Test
+    void highlightsNegativeAdvancesToTheLeftOfTheOrigin() throws FontFormatException {
+        TextRender render = TextRenderTest.kernedFont(600, -1500).renderText(
+                "pp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.LEGACY));
+        Viewport viewport = new Viewport(10, 100, 100);
+        BufferedImage plain = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()), viewport, 1, NONE);
+        BufferedImage selected = paint(new TextScene(render, LineBackground.OFF, OptionalInt.of(0)), viewport, 1, NONE);
+        int y = (int) viewport.toScreenY(-6.5);
+        assertNotEquals(plain.getRGB(15, y), selected.getRGB(15, y));
+        assertEquals(plain.getRGB(105, y), selected.getRGB(105, y));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { -600, -1000, -30000, 30000 })
+    void paintsExtremeKerning(int kerning) throws FontFormatException {
+        TextRender render = TextRenderTest.kernedFont(600, kerning).renderText(
+                "pps", new RenderSettings(16, 4, 4, 1, 0.3, 0.3, Kerning.LEGACY));
+        TextScene scene = new TextScene(render, LineBackground.UNION, OptionalInt.of(0));
+        for (double zoom : new double[] { Viewport.MIN_ZOOM, 1, Viewport.MAX_ZOOM }) {
+            assertNotNull(paint(scene, new Viewport(zoom, 100, 100), 1, EnumSet.allOf(Overlay.class)));
+        }
+        assertNotNull(paint(scene, scene.fit(SIZE, SIZE), 1, EnumSet.allOf(Overlay.class)));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "", "s", "p", "p?sp" })
     void paintsAnyTextAtExtremeZoom(String text) throws FontFormatException {

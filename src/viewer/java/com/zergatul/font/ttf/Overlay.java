@@ -35,7 +35,8 @@ enum Overlay {
     LINE_EXTENTS("Ascender and descender", new Color(0x0B7F73), true,
             "Measured from the requested baseline, before any positioning", ViewMode.TEXT),
     LINE_ADVANCES("Glyph advances", new Color(0x2B7A35), true,
-            "Ideal glyph origins, with the advance widths in pixels below the line", ViewMode.TEXT),
+            "Ideal glyph origins, with the distances between them in pixels below the line. Orange numbers include"
+                    + " kerning, and bars show how much it is.", ViewMode.TEXT),
     LINE_ORIGINS("Ideal and snapped origins", new Color(0xC22F63), false,
             "Rings are ideal glyph origins. Dots are the resolved ones where the glyphs are drawn.", ViewMode.TEXT),
     LOGICAL_BOUNDS("Logical bounds", new Color(0x1D66D6), true,

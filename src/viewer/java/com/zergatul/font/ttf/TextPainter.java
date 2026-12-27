@@ -24,6 +24,7 @@ import java.util.Set;
 final class TextPainter extends CanvasPainter {
 
     static final Color SELECTION = new Color(0x7A3FD1);
+    static final Color KERNING = new Color(0xE0561B);
 
     /** Smallest average distance on the screen between glyphs with their own marks. */
     private static final double MIN_GLYPH_SPACING = 6;
@@ -50,8 +51,8 @@ final class TextPainter extends CanvasPainter {
         logical = render.logical();
         for (int i = 0; i < render.glyphs().size(); i++) {
             PlacedGlyph glyph = render.glyphs().get(i);
-            double left = glyph.x();
-            double right = left + glyph.advanceWidth();
+            double left = Math.min(glyph.x(), glyph.x() + glyph.advance());
+            double right = Math.max(glyph.x(), glyph.x() + glyph.advance());
             Optional<PixelBounds> ink = render.inkOf(i);
             if (ink.isPresent()) {
                 left = Math.min(left, ink.get().left());
@@ -114,14 +115,14 @@ final class TextPainter extends CanvasPainter {
         });
     }
 
-    /** Highlights the advance of a glyph over the height of the line. */
+    /** Highlights the advance of a glyph, including kerning, over the height of the line. */
     private void paintCell(int index, Color color, int alpha) {
         PlacedGlyph glyph = render.glyphs().get(index);
-        double left = viewport.toScreenX(glyph.x());
+        double left = viewport.toScreenX(Math.min(glyph.x(), glyph.x() + glyph.advance()));
         double top = viewport.toScreenY(logical.top());
         graphics.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), alpha));
         graphics.fill(new Rectangle2D.Double(
-                left, top, Math.max(glyph.advanceWidth() * viewport.zoom(), 2), // also visible without an advance
+                left, top, Math.max(Math.abs(glyph.advance()) * viewport.zoom(), 2), // also visible without an advance
                 viewport.toScreenY(logical.bottom()) - top));
     }
 
@@ -140,7 +141,7 @@ final class TextPainter extends CanvasPainter {
         for (int i : visible) {
             PlacedGlyph glyph = render.glyphs().get(i);
             double left = viewport.toScreenX(glyph.x());
-            double right = viewport.toScreenX(glyph.x() + glyph.advanceWidth());
+            double right = viewport.toScreenX(glyph.x() + glyph.advance());
             paintStroke(new Line2D.Double(left, top, left, ruler), faint, new BasicStroke(1));
             if (i == render.glyphs().size() - 1) {
                 paintStroke(new Line2D.Double(right, top, right, ruler), faint, new BasicStroke(1));
@@ -149,15 +150,33 @@ final class TextPainter extends CanvasPainter {
                 paintStroke(new Line2D.Double(x, ruler - RULER_TICK, x, ruler + RULER_TICK), color,
                         new BasicStroke(1.25f));
             }
-            paintStroke(new Line2D.Double(Math.max(left, -CLIP_MARGIN), ruler,
-                    Math.min(right, width + CLIP_MARGIN), ruler), color, new BasicStroke(1.25f));
-            String text = String.format(Locale.ROOT, "%.1f", glyph.advanceWidth());
+            paintRuler(left, right, ruler, color, 1.25f);
+            String text = String.format(Locale.ROOT, "%.1f", glyph.advance());
             int textWidth = metrics.stringWidth(text);
             if (textWidth + 2 <= right - left) {
                 graphics.setFont(TAG_FONT);
+                graphics.setColor(glyph.glyph().kerning() == 0 ? color : KERNING);
                 graphics.drawString(text, (float) ((left + right - textWidth) / 2),
                         (float) (ruler + RULER_TICK + metrics.getAscent()));
             }
+        }
+        // On top of the ruler, from where each next glyph would be without the adjustment
+        for (int i : visible) {
+            PlacedGlyph glyph = render.glyphs().get(i);
+            if (glyph.glyph().kerning() != 0) {
+                paintRuler(viewport.toScreenX(glyph.x() + glyph.advanceWidth()),
+                        viewport.toScreenX(glyph.x() + glyph.advance()), ruler, KERNING, 4);
+            }
+        }
+    }
+
+    /** Paints the visible part of a horizontal line between two positions in any order. */
+    private void paintRuler(double from, double to, double y, Color color, float thickness) {
+        double left = Math.max(Math.min(from, to), -CLIP_MARGIN);
+        double right = Math.min(Math.max(from, to), width + CLIP_MARGIN);
+        if (left < right) {
+            paintStroke(new Line2D.Double(left, y, right, y), color,
+                    new BasicStroke(thickness, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
         }
     }
 

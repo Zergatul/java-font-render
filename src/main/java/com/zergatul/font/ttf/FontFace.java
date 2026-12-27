@@ -23,6 +23,7 @@ final class FontFace {
     private final Optional<GlyfTable> glyf; // empty for CFF outlines
     private final Optional<CmapTable> cmap;
     private final Optional<HmtxTable> hmtx;
+    private final Optional<KernTable> kern;
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
 
@@ -47,6 +48,10 @@ final class FontFace {
         Optional<HheaTable> hhea = optional(() -> HheaTable.read(directory.open(HheaTable.TAG)));
         hmtx = hhea.flatMap(table -> optional(
                 () -> HmtxTable.read(directory.open(HmtxTable.TAG), table, maxp)));
+        // The specification does not allow this table together with CFF outlines.
+        kern = directory.isCff()
+                ? Optional.empty()
+                : optional(() -> KernTable.read(directory.open(KernTable.TAG)));
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
         fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
@@ -127,6 +132,28 @@ final class FontFace {
     /** Returns the metrics that apply to an outline of this face, or empty if the font has no usable ones. */
     Optional<GlyphMetrics> metrics(GlyphOutline outline) {
         return hmtx.map(table -> table.metrics(outline.metricsGlyphId()));
+    }
+
+    /**
+     * Tells whether the font has pairs in a usable legacy {@code kern} table. Kerning in {@code GPOS} is not supported
+     * and does not count.
+     */
+    boolean hasLegacyKerning() {
+        return kern.isPresent() && !kern.get().isEmpty();
+    }
+
+    /**
+     * Returns the adjustment of the distance between two adjacent glyphs from the legacy {@code kern} table, or 0 if
+     * there is none. Negative values move the glyphs closer together.
+     *
+     * <p>The table refers to the glyphs themselves, not to components that provide their metrics.
+     *
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    int legacyKerning(int leftGlyphId, int rightGlyphId) {
+        Objects.checkIndex(leftGlyphId, numGlyphs);
+        Objects.checkIndex(rightGlyphId, numGlyphs);
+        return kern.map(table -> table.adjustment(leftGlyphId, rightGlyphId)).orElse(0);
     }
 
     /** Returns the default line metrics. They are always available, see {@link LineMetrics} for their source. */

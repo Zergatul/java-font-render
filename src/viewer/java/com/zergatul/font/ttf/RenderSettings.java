@@ -9,12 +9,19 @@ package com.zergatul.font.ttf;
  * @param stepsY         vertical positions per pixel, or {@link #UNRESTRICTED}
  * @param originX        requested horizontal position of the glyph origin, or the start of the line, in pixels
  * @param originY        requested position of the baseline in pixels, pointing down
+ * @param kerning        kerning of a line, which does not affect a single glyph
  */
 record RenderSettings(
-        int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY) {
+        int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+        Kerning kerning) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
+
+    /** Creates parameters without kerning. */
+    RenderSettings(int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, Kerning.NONE);
+    }
 
     /** Resolves the requested origin. */
     GlyphPosition position() {

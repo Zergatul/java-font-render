@@ -58,7 +58,8 @@ record TextRender(
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
         checkOutlines(face, text);
-        TextLine layout = TextLine.layOut(new ScaledFont(face, settings.pixelsPerEm()), text);
+        TextLine layout = TextLine.layOut(
+                new ScaledFont(face, settings.pixelsPerEm()), text, settings.kerning());
         PlacedTextLine line = layout.place(settings.originX(), settings.originY(), settings.positioning());
 
         Map<Integer, GlyphShape> shapesById = new HashMap<>();
@@ -155,6 +156,16 @@ record TextRender(
         return line.logicalBounds();
     }
 
+    /** Returns the number of glyphs whose distance to the next one is changed by kerning. */
+    int kernedPairs() {
+        return (int) glyphs().stream().filter(glyph -> glyph.glyph().kerning() != 0).count();
+    }
+
+    /** Returns the part of the advance width of the line that comes from kerning, in pixels. */
+    double kerning() {
+        return scale() * glyphs().stream().mapToLong(glyph -> glyph.glyph().kerning()).sum();
+    }
+
     /** Returns the code points that the font does not have, each one only once. */
     List<Integer> missingCodePoints() {
         return glyphs().stream().filter(TextRender::isMissing).map(glyph -> glyph.glyph().codePoint())
@@ -190,13 +201,15 @@ record TextRender(
     }
 
     /**
-     * Finds the glyph at a position on the canvas. The one whose advance contains the position comes first. If its ink
-     * is elsewhere, another glyph with ink there is preferred, such as a combining mark without an advance.
+     * Finds the glyph at a position on the canvas. The one whose advance, including kerning, contains the position
+     * comes first. If its ink is elsewhere, another glyph with ink there is preferred, such as a combining mark without
+     * an advance.
      */
     OptionalInt glyphAt(double x, double y) {
         PixelBounds logical = logical();
         PixelBounds area = ink.map(logical::union).orElse(logical);
-        if (!contains(area, x, y)) {
+        // With negative advances, intermediate origins can be outside both the logical bounds and the ink.
+        if (y < area.top() || y > area.bottom()) {
             return OptionalInt.empty();
         }
         OptionalInt byAdvance = OptionalInt.empty();
@@ -205,7 +218,8 @@ record TextRender(
         for (int i = 0; i < glyphs().size(); i++) {
             PlacedGlyph glyph = glyphs().get(i);
             Optional<PixelBounds> box = inkOf(i).filter(bounds -> contains(bounds, x, y));
-            if (x >= glyph.x() && x < glyph.x() + glyph.advanceWidth()) {
+            double end = glyph.x() + glyph.advance();
+            if (x >= Math.min(glyph.x(), end) && x < Math.max(glyph.x(), end)) {
                 if (box.isPresent()) {
                     return OptionalInt.of(i);
                 }

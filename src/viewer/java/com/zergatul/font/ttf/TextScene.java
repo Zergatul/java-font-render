@@ -33,22 +33,24 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
     }
 
     /**
-     * Returns the area with all ink and the logical bounds. Like that of a single glyph, it is relative to the
+     * Returns the area with all ink, glyph origins and logical bounds. Like that of a single glyph, it is relative to the
      * requested origin and does not depend on the positioning.
      */
     @Override
     public OutlineBounds viewArea() {
         double originX = render.settings().originX();
         PixelBounds logical = render.logical();
-        double xMin = 0;
-        double xMax = logical.right() - logical.left();
+        double xMin = logical.left() - originX; // not 0 if kerning makes the line go backwards
+        double xMax = logical.right() - originX;
         double yMin = logical.top() - render.settings().originY();
         double yMax = logical.bottom() - render.settings().originY();
         double scale = render.scale();
         for (int i = 0; i < render.glyphs().size(); i++) {
+            double x = render.glyphs().get(i).x() - originX;
+            xMin = Math.min(xMin, x);
+            xMax = Math.max(xMax, x);
             Optional<OutlineBounds> shape = render.shapes().get(i).bounds();
             if (shape.isPresent()) {
-                double x = render.glyphs().get(i).x() - originX;
                 xMin = Math.min(xMin, x + scale * shape.get().xMin());
                 xMax = Math.max(xMax, x + scale * shape.get().xMax());
                 yMin = Math.min(yMin, -scale * shape.get().yMax());

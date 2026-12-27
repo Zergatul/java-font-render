@@ -19,10 +19,18 @@ final class PlacedTextLine {
      * @param glyph        the same glyph in font units, with its place in the text
      * @param x            ideal horizontal position of the glyph origin, before positioning
      * @param baselineY    ideal position of the baseline, the same for the whole line
-     * @param advanceWidth distance to the ideal origin of the next glyph
+     * @param advanceWidth advance width from the font without any adjustments
+     * @param kerning      adjustment of the distance to the next glyph, see {@link LineGlyph#kerning()}
      * @param position     resolved origin where the glyph is drawn
      */
-    record PlacedGlyph(LineGlyph glyph, double x, double baselineY, double advanceWidth, GlyphPosition position) {}
+    record PlacedGlyph(
+            LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning, GlyphPosition position) {
+
+        /** Returns the distance to the ideal origin of the next glyph. Kerning can make it negative. */
+        double advance() {
+            return advanceWidth + kerning;
+        }
+    }
 
     private final TextLine line;
     private final double x;
@@ -43,7 +51,8 @@ final class PlacedTextLine {
         for (LineGlyph glyph : line.glyphs()) {
             double glyphX = x + scale * glyph.x();
             glyphs.add(new PlacedGlyph(
-                    glyph, glyphX, baselineY, scale * glyph.advanceWidth(), positioning.resolve(glyphX, baselineY)));
+                    glyph, glyphX, baselineY, scale * glyph.advanceWidth(), scale * glyph.kerning(),
+                    positioning.resolve(glyphX, baselineY)));
         }
         return new PlacedTextLine(line, x, baselineY, List.copyOf(glyphs));
     }
@@ -60,14 +69,16 @@ final class PlacedTextLine {
     /**
      * Returns the area that the line occupies in a layout, regardless of what its glyphs draw. It extends from the
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
+     * If kerning makes the advance width negative, the area is to the left of the start.
      *
      * <p>The area is based on the requested position, so rounding of glyph origins does not affect it. It has zero
      * width but the usual height if the text is empty.
      */
     PixelBounds logicalBounds() {
         var metrics = line.font().lineMetrics();
+        double end = x + line.advanceWidth();
         return new PixelBounds(
-                x, baselineY - metrics.ascender(), x + line.advanceWidth(), baselineY - metrics.descender());
+                Math.min(x, end), baselineY - metrics.ascender(), Math.max(x, end), baselineY - metrics.descender());
     }
 
     /**

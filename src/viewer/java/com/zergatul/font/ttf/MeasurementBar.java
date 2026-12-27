@@ -20,7 +20,7 @@ final class MeasurementBar extends JPanel {
     private static final int MIN_WIDTH_FOR_ONE_ROW = 760;
 
     private final List<JLabel> values = new ArrayList<>();
-    private final JLabel advance = add("Advance width", "Sum of the advance widths of all glyphs");
+    private final JLabel advance = add("Advance width", "Sum of the advance widths of all glyphs and their kerning");
     private final JLabel lineHeight = add("Line height", "Distance to the baseline of the next line");
     private final JLabel extents = add("Ascender / descender", "Distances from the baseline, positive up");
     private final JLabel logical = add("Logical bounds", "Advance width by the distance from ascender to descender");
@@ -70,7 +70,10 @@ final class MeasurementBar extends JPanel {
         }
         var metrics = render.line().line().font().lineMetrics();
         advance.setText(pixels(render.line().line().advanceWidth()));
-        advance.setToolTipText(advance.getText());
+        double kerning = render.kerning();
+        advance.setToolTipText(render.kernedPairs() == 0 ? "Sum of the advance widths, without any kerning"
+                : "Sum of the advance widths " + pixels(render.line().line().advanceWidth() - kerning)
+                        + " and kerning " + pixels(kerning));
         lineHeight.setText(pixels(metrics.lineHeight()));
         lineHeight.setToolTipText("Distance to the baseline of the next line. Includes a line gap of "
                 + pixels(metrics.lineGap()) + ".");

@@ -82,6 +82,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private static final int DEFAULT_SAMPLES = 8;
     private static final int DEFAULT_STEPS_X = 4;
     private static final int DEFAULT_STEPS_Y = 1;
+    private static final Kerning DEFAULT_KERNING = Kerning.NONE;
 
     private final Listener listener;
     private boolean resetting;
@@ -98,6 +99,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
+    private final JCheckBox kerning = checkBox("Legacy kern table");
+    private final JTextArea kerningNote = note();
     private final JComboBox<Integer> stepsX = new JComboBox<>(STEPS);
     private final JComboBox<Integer> stepsY = new JComboBox<>(STEPS);
     private final SliderSpinner offsetX;
@@ -112,6 +115,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JTextArea lineNote = note();
     private final JLabel lineGlyphId = value();
     private final JLabel lineAdvance = value();
+    private final JLabel lineKerning = value();
     private final JLabel idealX = value();
     private final JLabel idealY = value();
     private final JLabel snappedX = value();
@@ -180,7 +184,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         return new RenderSettings(
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
-                offsetX.value(), offsetY.value());
+                offsetX.value(), offsetY.value(),
+                kerning.isSelected() ? Kerning.LEGACY : Kerning.NONE);
     }
 
     Set<Overlay> visibleOverlays() {
@@ -207,6 +212,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         resetting = true;
         pixelsPerEm.setValue(DEFAULT_PIXELS_PER_EM);
         samples.setValue(DEFAULT_SAMPLES);
+        kerning.setSelected(DEFAULT_KERNING == Kerning.LEGACY);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
         offsetX.setValue(0.0);
@@ -261,11 +267,12 @@ final class ControlPanel extends JPanel implements Scrollable {
         previousInLine.setEnabled(count > 0 && index.orElse(count) > 0);
         nextInLine.setEnabled(index.orElse(-1) < count - 1);
         openLineGlyph.setEnabled(index.isPresent());
+        kerningNote.setText(render == null ? "" : describeKerning(render));
         if (index.isEmpty()) {
             lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
             lineNote.setForeground(Theme.MUTED);
             for (JLabel label : List.of(
-                    lineGlyphId, lineAdvance, idealX, idealY, snappedX, snappedY, shiftX, shiftY)) {
+                    lineGlyphId, lineAdvance, lineKerning, idealX, idealY, snappedX, snappedY, shiftX, shiftY)) {
                 label.setText("–");
             }
             return;
@@ -281,6 +288,8 @@ final class ControlPanel extends JPanel implements Scrollable {
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
         lineAdvance.setText(String.format(Locale.US, "%s px  (%,d units)",
                 formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
+        lineKerning.setText(String.format(Locale.US, "%s px  (%,d units)",
+                formatPixels(placed.kerning()), placed.glyph().kerning()));
         GlyphPosition position = placed.position();
         double resolvedX = position.x() + position.fractionX();
         double resolvedY = position.baselineY() + position.fractionY();
@@ -290,6 +299,21 @@ final class ControlPanel extends JPanel implements Scrollable {
         snappedY.setText(formatPixels(resolvedY));
         shiftX.setText(formatShift(resolvedX - placed.x()));
         shiftY.setText(formatShift(resolvedY - placed.baselineY()));
+    }
+
+    /** Explains why kerning does or does not change the line, because many fonts have it only in GPOS. */
+    static String describeKerning(TextRender render) {
+        if (render.settings().kerning() == Kerning.NONE) {
+            return "Off. Glyphs follow each other at their advance widths.";
+        }
+        int pairs = render.kernedPairs();
+        if (pairs > 0) {
+            return String.format(Locale.US, "%,d %s adjusted, %.2f px in total.",
+                    pairs, pairs == 1 ? "pair" : "pairs", render.kerning());
+        }
+        return (render.line().line().font().face().hasLegacyKerning()
+                ? "No legacy pairs change this line."
+                : "This font has no usable kern table.") + " GPOS kerning is not supported yet.";
     }
 
     private static String formatShift(double value) {
@@ -370,6 +394,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         addWide(lineNote, 6);
         addRow("Glyph ID", lineGlyphId, 4);
         addRow("Advance", lineAdvance, 4);
+        lineAdvance.setToolTipText("Advance width from the font, without kerning");
+        addRow("Kerning", lineKerning, 4);
+        lineKerning.setToolTipText("Adjustment of the distance to the next glyph");
         addRow("", pair(Theme.label("X", Theme.MUTED), Theme.label("Y", Theme.MUTED)), 4);
         addRow("Ideal", pair(idealX, idealY), 2);
         addRow("Snapped", pair(snappedX, snappedY), 4);
@@ -402,6 +429,15 @@ final class ControlPanel extends JPanel implements Scrollable {
         addHeader("RENDERING", reset, 14);
         addRow("Size, ppem", pixelsPerEm, 6);
         addRow("Samples", samples, 6);
+
+        int first = getComponentCount();
+        Theme.describe(kerning, "Kerning",
+                "Apply pairs from the legacy kern table. GPOS kerning is not supported yet.");
+        kerning.addActionListener(_ -> settingsChanged());
+        addRow("Kerning", kerning, 6);
+        kerningNote.setForeground(Theme.MUTED);
+        addWide(kerningNote, 2);
+        showOnlyIn(ViewMode.TEXT, first);
     }
 
     private void addPositioning() {
@@ -446,11 +482,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private void addOverlays() {
         addHeader("OVERLAYS", null, 18);
         for (Overlay overlay : Overlay.values()) {
-            JCheckBox checkBox = new JCheckBox(overlay.label);
-            checkBox.setOpaque(false);
-            checkBox.setForeground(Theme.TEXT);
-            checkBox.setMargin(new Insets(0, 0, 0, 0));
-            checkBox.setBorder(BorderFactory.createEmptyBorder(2, 0, 2, 0));
+            JCheckBox checkBox = checkBox(overlay.label);
             Theme.describe(checkBox, overlay.label, overlay.description);
             checkBox.addActionListener(_ -> listener.overlaysChanged());
             overlays.put(overlay, checkBox);
@@ -559,6 +591,15 @@ final class ControlPanel extends JPanel implements Scrollable {
         note.setBorder(null);
         note.setFont(Theme.font(Font.PLAIN, 1));
         return note;
+    }
+
+    private static JCheckBox checkBox(String text) {
+        JCheckBox checkBox = new JCheckBox(text);
+        checkBox.setOpaque(false);
+        checkBox.setForeground(Theme.TEXT);
+        checkBox.setMargin(new Insets(0, 0, 0, 0));
+        checkBox.setBorder(BorderFactory.createEmptyBorder(2, 0, 2, 0));
+        return checkBox;
     }
 
     private static JLabel value() {

@@ -257,6 +257,143 @@ class TextLineTest {
                 layOut(FONT, DOT + BOX).place(0, 0, UNRESTRICTED).inkBounds());
     }
 
+    // Kerning
+
+    @Test
+    void kerningIsOptional() throws FontFormatException {
+        ScaledFont kerned = kerned(16, 1, 1, -2);
+        TextLine plain = TextLine.layOut(FONT, BOX + BOX + HOOK);
+        for (TextLine line : new TextLine[] {
+                TextLine.layOut(kerned, BOX + BOX + HOOK),
+                TextLine.layOut(kerned, BOX + BOX + HOOK, Kerning.NONE),
+                TextLine.layOut(FONT, BOX + BOX + HOOK, Kerning.LEGACY) }) { // no kern table
+            assertEquals(origins(plain), origins(line));
+            assertEquals(List.of(0, 0, 0), kerning(line));
+            assertEquals(15, line.advanceWidth());
+        }
+        assertEquals(0, TextLine.layOut(kerned, "", Kerning.LEGACY).advanceWidth());
+        assertThrows(NullPointerException.class, () -> TextLine.layOut(kerned, "", null));
+    }
+
+    @Test
+    void kerningMovesTheFollowingGlyphs() throws FontFormatException {
+        // Glyphs 1, 1, 2, 0, 1
+        TextLine line = TextLine.layOut(
+                kerned(16, 0, 1, 3, 1, 1, -2, 1, 2, -1), BOX + BOX + HOOK + MISSING + BOX, Kerning.LEGACY);
+        assertGlyphs(line,
+                new int[] { 'b', 0, 1, 0, 6 },
+                new int[] { 'b', 1, 1, 4, 6 },
+                new int[] { 'j', 2, 2, 9, 3 },
+                new int[] { '?', 3, 0, 12, 5 },
+                new int[] { 'b', 4, 1, 20, 6 });
+        assertEquals(List.of(-2, -1, 0, 3, 0), kerning(line));
+        assertEquals(4, line.glyphs().getFirst().advance());
+        assertEquals(26, line.advanceWidth());
+        assertThrows(UnsupportedOperationException.class, () -> line.glyphs().clear());
+    }
+
+    @Test
+    void kerningUsesTheGlyphsThemselves() throws FontFormatException {
+        // Glyph 5 takes its metrics from glyph 1, but only pairs with glyph 5 apply to it.
+        ScaledFont font = kerned(16, 1, 1, 100, 1, 5, -2, 5, 1, -3);
+        TextLine line = TextLine.layOut(font, BOX + INHERITED + BOX, Kerning.LEGACY);
+        assertEquals(List.of(-2, -3, 0), kerning(line));
+        assertEquals(List.of(0L, 4L, 7L), origins(line));
+    }
+
+    @Test
+    void glyphsInBetweenSeparateAPair() throws FontFormatException {
+        TextLine line = TextLine.layOut(kerned(16, 1, 1, -2), BOX + MARK + BOX + SPACE + BOX, Kerning.LEGACY);
+        assertEquals(List.of(0, 0, 0, 0, 0), kerning(line));
+    }
+
+    @Test
+    void kerningIsAppliedBeforeRounding() throws FontFormatException {
+        // 1.0625 pixels per unit, so the pen moves by 5 units or 5.3125 pixels. Rounding each part would give 5.
+        TextLine line = TextLine.layOut(kerned(17, 1, 1, -1), BOX.repeat(4), Kerning.LEGACY);
+        PlacedTextLine placed = line.place(0.25, 0, new SubpixelPositioning(1, 1));
+        double[] ideal = { 0.25, 5.5625, 10.875, 16.1875 };
+        int[] resolved = { 0, 6, 11, 16 };
+        for (int i = 0; i < ideal.length; i++) {
+            PlacedGlyph glyph = placed.glyphs().get(i);
+            assertEquals(ideal[i], glyph.x());
+            assertEquals(resolved[i], glyph.position().x());
+            assertEquals(6.375, glyph.advanceWidth()); // as in the font
+            assertEquals(i == 3 ? 0 : -1.0625, glyph.kerning());
+            assertEquals(i == 3 ? 6.375 : 5.3125, glyph.advance());
+        }
+        assertEquals(22.3125, line.advanceWidth());
+        assertEquals(new PixelBounds(0.25, -12.75, 22.5625, 4.25), placed.logicalBounds());
+    }
+
+    @Test
+    void kerningMovesInkAndMasks() throws FontFormatException {
+        TextLine line = TextLine.layOut(kerned(16, 1, 1, -3, 1, 2, 4), BOX + BOX + HOOK, Kerning.LEGACY);
+        PlacedTextLine placed = line.place(10, 20, UNRESTRICTED);
+        assertEquals(new PixelBounds(10, 8, 26, 24), placed.logicalBounds());
+        assertEquals(Optional.of(new PixelBounds(11, 12, 25, 23)), placed.inkBounds());
+        List<Drawn> drawn = draw(placed);
+        assertDrawn(drawn.get(0), placed.glyphs().get(0), 11, 12, 4, 8);
+        assertDrawn(drawn.get(1), placed.glyphs().get(1), 14, 12, 4, 8); // overlaps the first one
+        assertDrawn(drawn.get(2), placed.glyphs().get(2), 21, 14, 4, 9);
+    }
+
+    @Test
+    void kerningCanCancelOrReverseTheAdvance() throws FontFormatException {
+        TextLine cancelled = TextLine.layOut(kerned(16, 1, 1, -6), BOX + BOX, Kerning.LEGACY);
+        assertEquals(0, cancelled.glyphs().getFirst().advance());
+        assertEquals(List.of(0L, 0L), origins(cancelled));
+        assertEquals(6, cancelled.advanceWidth());
+
+        TextLine reversed = TextLine.layOut(kerned(16, 1, 1, -20), BOX + BOX, Kerning.LEGACY);
+        assertEquals(List.of(0L, -14L), origins(reversed));
+        assertEquals(-8, reversed.advanceWidth());
+        PlacedTextLine placed = reversed.place(10, 20, UNRESTRICTED);
+        assertEquals(-14, placed.glyphs().getFirst().advance());
+        assertEquals(new PixelBounds(2, 8, 10, 24), placed.logicalBounds()); // still a valid box
+        assertEquals(Optional.of(new PixelBounds(-3, 12, 15, 20)), placed.inkBounds());
+    }
+
+    @Test
+    void extremeKerningDoesNotOverflow() throws FontFormatException {
+        int count = 100;
+        byte[][] subtables = new byte[count][];
+        Arrays.fill(subtables, KernTableTest.pairs(1, 1, 1, -32768));
+        Map<String, byte[]> tables = tables();
+        tables.put("kern", KernTableTest.table(subtables));
+        FontFace face = FontFaceTest.face(tables);
+        TextLine line = TextLine.layOut(new ScaledFont(face, 16), BOX.repeat(1001), Kerning.LEGACY);
+        assertEquals(6 * 1001 - 32768L * count * 1000, line.advanceWidth()); // less than Integer.MIN_VALUE
+        assertThrows(IllegalArgumentException.class, () -> line.place(0, 0, UNRESTRICTED));
+
+        ScaledFont huge = new ScaledFont(face, Double.MAX_VALUE / 0xFFFF * UNITS_PER_EM * 0.99);
+        assertThrows(IllegalArgumentException.class, () -> TextLine.layOut(huge, BOX + BOX, Kerning.LEGACY));
+    }
+
+    @Test
+    void malformedKerningIsIgnored() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        byte[] kern = KernTableTest.table(KernTableTest.pairs(1, 1, 1, -2));
+        tables.put("kern", Arrays.copyOf(kern, kern.length - 1));
+        TextLine line = TextLine.layOut(new ScaledFont(FontFaceTest.face(tables), 16), BOX + BOX, Kerning.LEGACY);
+        assertEquals(12, line.advanceWidth());
+    }
+
+    private static List<Long> origins(TextLine line) {
+        return line.glyphs().stream().map(TextLine.LineGlyph::x).toList();
+    }
+
+    private static List<Integer> kerning(TextLine line) {
+        return line.glyphs().stream().map(TextLine.LineGlyph::kerning).toList();
+    }
+
+    /** Adds triples of the left glyph, the right glyph and the adjustment to the font. */
+    private static ScaledFont kerned(double pixelsPerEm, int... pairs) throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.put("kern", KernTableTest.table(KernTableTest.pairs(1, pairs)));
+        return new ScaledFont(FontFaceTest.face(tables), pixelsPerEm);
+    }
+
     // Rendering
 
     @Test

@@ -52,6 +52,26 @@ class ControlPanelTest {
     }
 
     @Test
+    void kerningIsAnOptionOfTextLines() {
+        AbstractButton kerning = button("Legacy kern table");
+        assertFalse(isShown("Legacy kern table"));
+        assertEquals(Kerning.NONE, panel.settings().kerning());
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown("Legacy kern table"));
+        events.clear();
+        kerning.doClick();
+        assertEquals(List.of("settings"), events);
+        assertEquals(Kerning.LEGACY, panel.settings().kerning());
+
+        panel.setMode(ViewMode.GLYPH);
+        assertFalse(isShown("Legacy kern table"));
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(Kerning.LEGACY, panel.settings().kerning());
+        panel.reset();
+        assertEquals(Kerning.NONE, panel.settings().kerning());
+    }
+
+    @Test
     void onlyASelectedGlyphCanBeOpened() throws FontFormatException {
         AbstractButton open = button("Open in single glyph view");
         assertFalse(open.isEnabled());

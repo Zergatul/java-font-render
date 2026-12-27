@@ -2,13 +2,15 @@ package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A single line of text laid out from left to right, not yet placed on a canvas.
  *
  * <p>Every code point becomes one glyph, in the order of the text. Each glyph starts where the advance width of the
- * previous one ends. There is no kerning, shaping, bidirectional reordering or font fallback, so scripts that need
- * them are not displayed properly. Combining marks and invisible format characters are treated like any others.
+ * previous one ends, moved by the kerning of the two if it is enabled. There is no shaping, bidirectional reordering
+ * or font fallback, so scripts that need them are not displayed properly. Combining marks and invisible format
+ * characters are treated like any others, so they also separate the glyphs around them for kerning.
  *
  * <p>The pen is tracked in whole font units, which are scaled only once for each position. Neither rounding errors
  * nor positioning on the pixel grid accumulate along the line.
@@ -22,10 +24,23 @@ final class TextLine {
      * @param textIndex    index of the first UTF-16 code unit of the code point in the text
      * @param glyphId      0 (.notdef) if the font does not have the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
-     * @param x            distance from the start of the line to the glyph origin
-     * @param advanceWidth distance from the glyph origin to the next one, can be 0
+     * @param x            distance from the start of the line to the glyph origin, negative if kerning moves it there
+     * @param advanceWidth advance width from the font without any adjustments, can be 0
+     * @param kerning      adjustment of the distance to the next glyph, negative if they move closer together. It is 0
+     *                     for the last glyph.
      */
-    record LineGlyph(int codePoint, int textIndex, int glyphId, GlyphOutline outline, long x, int advanceWidth) {}
+    record LineGlyph(
+            int codePoint, int textIndex, int glyphId, GlyphOutline outline, long x, int advanceWidth, int kerning) {
+
+        /** Returns the distance to the next glyph origin or the end of the line. Kerning can make it negative. */
+        long advance() {
+            return (long) advanceWidth + kerning;
+        }
+
+        private LineGlyph withKerning(int kerning) {
+            return new LineGlyph(codePoint, textIndex, glyphId, outline, x, advanceWidth, kerning);
+        }
+    }
 
     private final ScaledFont font;
     private final List<LineGlyph> glyphs;
@@ -35,6 +50,11 @@ final class TextLine {
         this.font = font;
         this.glyphs = glyphs;
         this.advanceWidth = advanceWidth;
+    }
+
+    /** Lays out a text without kerning, see {@link #layOut(ScaledFont, String, Kerning)}. */
+    static TextLine layOut(ScaledFont font, String text) throws FontFormatException {
+        return layOut(font, text, Kerning.NONE);
     }
 
     /**
@@ -48,8 +68,10 @@ final class TextLine {
      * @throws FontFormatException      if the text is not empty and the font has no usable horizontal metrics or no
      *                                  supported outlines, or if a glyph is malformed
      */
-    static TextLine layOut(ScaledFont font, String text) throws FontFormatException {
+    static TextLine layOut(ScaledFont font, String text, Kerning kerning) throws FontFormatException {
+        Objects.requireNonNull(kerning, "kerning");
         FontFace face = font.face();
+        boolean applyKerning = kerning == Kerning.LEGACY && face.hasLegacyKerning();
         List<LineGlyph> glyphs = new ArrayList<>();
         long x = 0;
         for (int i = 0; i < text.length();) {
@@ -64,7 +86,15 @@ final class TextLine {
             int advanceWidth = face.metrics(outline)
                     .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                     .advanceWidth();
-            glyphs.add(new LineGlyph(codePoint, i, glyphId, outline, x, advanceWidth));
+            if (applyKerning && !glyphs.isEmpty()) {
+                LineGlyph previous = glyphs.getLast();
+                int adjustment = face.legacyKerning(previous.glyphId(), glyphId);
+                if (adjustment != 0) {
+                    glyphs.set(glyphs.size() - 1, previous.withKerning(adjustment));
+                    x += adjustment;
+                }
+            }
+            glyphs.add(new LineGlyph(codePoint, i, glyphId, outline, x, advanceWidth, 0));
             x += advanceWidth;
             i += Character.charCount(codePoint);
         }
@@ -92,8 +122,8 @@ final class TextLine {
     }
 
     /**
-     * Returns the sum of all advance widths in pixels. It does not depend on where the line is placed. Glyphs can
-     * extend beyond it on both sides.
+     * Returns the sum of all advance widths and the kerning between the glyphs in pixels. It does not depend on where
+     * the line is placed. Glyphs can extend beyond it on both sides. Extreme kerning can make it negative.
      */
     double advanceWidth() {
         return advanceWidth;
