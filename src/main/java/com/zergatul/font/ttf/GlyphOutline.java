@@ -69,4 +69,68 @@ final class GlyphOutline {
     int metricsGlyphId() {
         return metricsGlyphId;
     }
+
+    /**
+     * Passes every contour to the sink as one closed path, in the original order and direction.
+     *
+     * <p>A path starts at the first point of its contour if that point is on the curve, otherwise at the last point
+     * if that one is. If both are off the curve, it starts at the point implied halfway between them, even if other
+     * points of the contour are on the curve.
+     *
+     * <p>Nothing is simplified. Repeated points produce segments of zero length, and contours that enclose no area
+     * are passed on as well. A lone on-curve point is a path without segments. A lone off-curve point is a curve
+     * that starts and ends at its own control point.
+     */
+    void traceTo(PathSink sink) {
+        int first = 0;
+        for (int last : contourEnds) {
+            traceContour(first, last, sink);
+            first = last + 1;
+        }
+    }
+
+    private void traceContour(int first, int last, PathSink sink) {
+        double startX;
+        double startY;
+        int from = first; // Points from..to remain after the starting point.
+        int to = last;
+        if (onCurve[first]) {
+            startX = xs[first];
+            startY = ys[first];
+            from++;
+        } else if (onCurve[last]) {
+            startX = xs[last];
+            startY = ys[last];
+            to--;
+        } else {
+            startX = middle(xs[last], xs[first]);
+            startY = middle(ys[last], ys[first]);
+        }
+        sink.moveTo(startX, startY);
+
+        int control = -1; // off-curve point whose curve has no end yet
+        for (int i = from; i <= to; i++) {
+            if (onCurve[i]) {
+                if (control < 0) {
+                    sink.lineTo(xs[i], ys[i]);
+                } else {
+                    sink.quadTo(xs[control], ys[control], xs[i], ys[i]);
+                }
+                control = -1;
+            } else {
+                if (control >= 0) {
+                    sink.quadTo(xs[control], ys[control], middle(xs[control], xs[i]), middle(ys[control], ys[i]));
+                }
+                control = i;
+            }
+        }
+        if (control >= 0) {
+            sink.quadTo(xs[control], ys[control], startX, startY);
+        }
+        sink.closePath();
+    }
+
+    private static double middle(double a, double b) {
+        return (a + b) / 2;
+    }
 }

@@ -12,6 +12,8 @@ The `glyf` parser reads one glyph at a time and returns its original numbered po
 
 A glyph can also be resolved into a flat, unhinted outline that combines all nested components, with fractional coordinates where components are transformed. The outline names the glyph that provides its metrics. Component offsets are unscaled unless the font requests otherwise, and are never rounded to pixels at this stage. A scaled offset is multiplied by the full component matrix. Components can be attached to each other by contour points, but not by phantom points. Cycles are rejected, as are outlines with more than 64 nested composite glyphs, 65,535 components in total or 65,536 points.
 
+An outline can be traced as closed paths of straight lines and quadratic curves, one per contour, still in unhinted font units. This is where implied points are added. Closing a path draws the last straight edge, while a last curve is always explicit. Contours keep their order and direction, and degenerate ones are not filtered out.
+
 ## Running tests
 
 Use the Gradle wrapper with JDK 25. On Windows, run the following commands from the project root.
