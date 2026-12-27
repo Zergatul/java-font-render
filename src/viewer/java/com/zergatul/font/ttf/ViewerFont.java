@@ -1,0 +1,165 @@
+package com.zergatul.font.ttf;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+/**
+ * Font file opened in the viewer.
+ *
+ * <p>Only the tables needed for outlines are required. Without a supported character mapping glyphs can still be
+ * selected by ID, and without metrics they are shown without an advance.
+ */
+final class ViewerFont {
+
+    private static final int NO_CODE_POINT = -1;
+    private static final int PREFERRED_CODE_POINT = 'g'; // has curves, a counter and a descender
+
+    private final Path path;
+    private final String name;
+    private final HeadTable head;
+    private final GlyfTable glyf;
+    private final Optional<HmtxTable> hmtx;
+    private final Optional<CmapTable> cmap;
+    private final int[] codePoints; // the lowest one of each glyph
+    private final GlyphSelection initialSelection;
+
+    /** Reads the font and prepares lookups. This can take a while for large fonts. */
+    static ViewerFont open(Path path) throws IOException {
+        return new ViewerFont(path, FontReader.open(path));
+    }
+
+    ViewerFont(Path path, FontReader file) throws FontFormatException {
+        this.path = path;
+        TableDirectory directory = TableDirectory.read(file, 0);
+        head = HeadTable.read(directory.open(HeadTable.TAG));
+        MaxpTable maxp = MaxpTable.read(directory.open(MaxpTable.TAG));
+        FontReader glyfReader = directory.open(GlyfTable.TAG);
+        LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
+        glyf = new GlyfTable(glyfReader, loca);
+        hmtx = optional(() -> HmtxTable.read(
+                directory.open(HmtxTable.TAG), HheaTable.read(directory.open(HheaTable.TAG)), maxp));
+        cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
+        name = optional(() -> NameTable.read(directory.open(NameTable.TAG)))
+                .flatMap(NameTable::fullName)
+                .orElseGet(() -> path.getFileName().toString());
+        codePoints = findCodePoints();
+        initialSelection = findInitialSelection();
+    }
+
+    Path path() {
+        return path;
+    }
+
+    String name() {
+        return name;
+    }
+
+    int unitsPerEm() {
+        return head.unitsPerEm();
+    }
+
+    int numGlyphs() {
+        return glyf.numGlyphs();
+    }
+
+    boolean hasCharacters() {
+        return cmap.isPresent();
+    }
+
+    GlyphData glyph(int glyphId) throws FontFormatException {
+        return GlyphData.read(glyf, hmtx, glyphId);
+    }
+
+    /** Returns a glyph worth showing first, preferably a common letter. */
+    GlyphSelection initialSelection() {
+        return initialSelection;
+    }
+
+    /** Selects the glyph of a character, or .notdef if the font does not have the character. */
+    GlyphSelection selectCodePoint(int codePoint) {
+        return new GlyphSelection(glyphId(codePoint), OptionalInt.of(codePoint));
+    }
+
+    /** Selects a glyph together with the lowest code point mapped to it, if there is one. */
+    GlyphSelection selectGlyph(int glyphId) {
+        int codePoint = codePoints[glyphId];
+        return new GlyphSelection(
+                glyphId, codePoint == NO_CODE_POINT ? OptionalInt.empty() : OptionalInt.of(codePoint));
+    }
+
+    /**
+     * Finds the closest mapped code point after the given one, or before it if the direction is negative.
+     * Any starting point is allowed, such as -1 to find the first one.
+     */
+    OptionalInt nextCodePoint(int codePoint, int direction) {
+        int step = direction < 0 ? -1 : 1;
+        for (int next = codePoint + step; next >= 0 && next <= Character.MAX_CODE_POINT; next += step) {
+            if (glyphId(next) != 0) {
+                return OptionalInt.of(next);
+            }
+        }
+        return OptionalInt.empty();
+    }
+
+    private int glyphId(int codePoint) {
+        return cmap.map(table -> table.glyphId(codePoint)).orElse(0);
+    }
+
+    private int[] findCodePoints() {
+        int[] result = new int[numGlyphs()];
+        Arrays.fill(result, NO_CODE_POINT);
+        if (hasCharacters()) {
+            for (int codePoint = 0; codePoint <= Character.MAX_CODE_POINT; codePoint++) {
+                int glyphId = glyphId(codePoint);
+                if (glyphId != 0 && result[glyphId] == NO_CODE_POINT) {
+                    result[glyphId] = codePoint;
+                }
+            }
+        }
+        return result;
+    }
+
+    private GlyphSelection findInitialSelection() {
+        if (glyphId(PREFERRED_CODE_POINT) != 0) {
+            return selectCodePoint(PREFERRED_CODE_POINT);
+        }
+        // Fonts usually begin with a few glyphs for missing and control characters. Prefer one with a character.
+        int fallback = 0;
+        for (int glyphId = 1; glyphId < Math.min(numGlyphs(), 1000); glyphId++) {
+            if (hasContours(glyphId)) {
+                if (!hasCharacters() || codePoints[glyphId] != NO_CODE_POINT) {
+                    return selectGlyph(glyphId);
+                }
+                fallback = fallback == 0 ? glyphId : fallback;
+            }
+        }
+        return selectGlyph(fallback);
+    }
+
+    private boolean hasContours(int glyphId) {
+        try {
+            return switch (glyf.glyph(glyphId)) {
+                case Glyph.Empty _ -> false;
+                case SimpleGlyph simple -> simple.contourCount() > 0;
+                case CompositeGlyph _ -> true;
+            };
+        } catch (FontFormatException _) {
+            return false;
+        }
+    }
+
+    private static <T> Optional<T> optional(TableParser<T> parser) {
+        try {
+            return Optional.of(parser.parse());
+        } catch (FontFormatException _) {
+            return Optional.empty();
+        }
+    }
+
+    private interface TableParser<T> {
+        T parse() throws FontFormatException;
+    }
+}

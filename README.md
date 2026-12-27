@@ -47,16 +47,46 @@ Resolve each glyph from the original pen position. Adding advances to rounded po
 
 Only the fractions affect rasterization. For the same outline, scale, rasterizer and positioning grid, `indexX()` and `indexY()` identify the mask. Call `otherPosition.place(placed.mask())` to reuse it at another whole-pixel location with the same fractions. Placement shares the coverage array, so treat it as read-only. There is no cache yet.
 
+## Glyph viewer
+
+The viewer is a desktop tool for inspecting how a single glyph is rasterized. It parses the font file with this library, and everything drawn as pixels is a coverage mask from `SupersamplingRasterizer`. AWT is used only for the interface. The viewer is not part of the library artifact.
+
+```powershell
+.\gradlew.bat viewer
+.\gradlew.bat viewer --args="'C:\My Fonts\Example.ttf'"
+```
+
+Without an argument it opens a common Windows font, such as Segoe UI. `Installed fonts…` lists the `.ttf` files in the Windows font directories by file name, and `Open file…` accepts any other one.
+
+| Action | Input |
+| --- | --- |
+| Select a glyph | Type a character, a code point such as `U+1F600` or a glyph ID, then press Enter |
+| Previous or next glyph ID | Alt+Left, Alt+Right |
+| Previous or next character in the font | Alt+Shift+Left, Alt+Shift+Right |
+| Zoom around the pointer | Mouse wheel |
+| Zoom around the center | Ctrl+Plus, Ctrl+Minus |
+| Pan | Drag with the left or middle button |
+| Fit the glyph | Ctrl+0 or double-click |
+| Show at 100% | Ctrl+1 |
+| Open a file or an installed font | Ctrl+O, Ctrl+I |
+
+- The size in pixels per em changes the rendering, while the zoom only magnifies its pixels. After zooming or panning, the view stays in place until it is fitted again.
+- The steps for each axis are those of `SubpixelPositioning`, and `Any` leaves the axis unrestricted. The offsets are the requested glyph origin. The panel shows it together with the resolved origin.
+- The overlays use the resolved origin and unhinted font units, so they line up with the mask at any fraction and zoom. The pixel grid, sample locations and crowded point indices need a sufficient zoom, which the canvas mentions when they are hidden.
+- The status line above the canvas tells when a character is missing and `.notdef` is shown instead, or when a glyph or font cannot be read. Fonts without a supported Unicode mapping, such as Wingdings, can be browsed by glyph ID.
+- Sizes go up to 1024 pixels per em. Combinations of size and samples that would take too long are not rendered, but their overlays remain visible.
+
 ## Running tests
 
 Use the Gradle wrapper with JDK 25. On Windows, run the following commands from the project root.
 
 ```powershell
 .\gradlew.bat test
+.\gradlew.bat viewerTest
 .\gradlew.bat comparisonTest
 ```
 
-The default `check` and `build` tasks run only the regular tests. To run both suites in one invocation, use `.\gradlew.bat test comparisonTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+The default `check` and `build` tasks run the regular and viewer tests. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
 ## Source layout
 
@@ -66,7 +96,9 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | --- | --- |
 | `src/main/java` | Library code |
 | `src/test/java` | Deterministic unit tests and permanent regressions independent of other renderers and installed fonts |
-| `src/testFixtures/java` | Test helpers shared by both suites |
+| `src/testFixtures/java` | Test helpers shared by the regular and comparison suites |
+| `src/viewer/java` | Glyph viewer, the only non-test code that uses Swing and Java2D |
+| `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
 | `src/comparisonTest/java` | Reference renderer adapters and differential tests |
 
 Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.

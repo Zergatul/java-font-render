@@ -1,0 +1,81 @@
+package com.zergatul.font.ttf;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Builds a minimal font with 1000 units per em. Glyph 0 is a square, glyph 1 is empty, glyph 2 is a square that extends
+ * below the baseline, and glyph 3 is malformed.
+ */
+final class TestFont {
+
+    static final int NUM_GLYPHS = 4;
+
+    final Map<String, ByteBuffer> tables = new LinkedHashMap<>();
+
+    TestFont() {
+        ByteBuffer square = square(0, 0, 500);
+        ByteBuffer descending = square(100, -200, 500);
+        int first = square.capacity();
+        int second = first + descending.capacity();
+        ByteBuffer glyf = ByteBuffer.allocate(second + 4);
+        glyf.put(square).put(descending).putInt(0x00010000); // The last glyph ends within its header.
+        tables.put("glyf", glyf.flip());
+        tables.put("loca", shorts(0, first / 2, first / 2, second / 2, second / 2 + 2));
+        tables.put("maxp", ByteBuffer.allocate(32).putInt(0, 0x00010000).putShort(4, (short) NUM_GLYPHS));
+        tables.put("head", ByteBuffer.allocate(54)
+                .putShort(0, (short) 1).putInt(12, 0x5F0F3CF5).putShort(18, (short) 1000));
+        tables.put("hhea", ByteBuffer.allocate(36).putShort(0, (short) 1).putShort(34, (short) 1));
+        tables.put("hmtx", shorts(600, 0, 0, 0, 0));
+    }
+
+    /** Adds a character mapping. Every group is the first code point, the last one and the first glyph ID. */
+    TestFont map(int... groups) {
+        int length = 16 + groups.length * 4;
+        ByteBuffer cmap = ByteBuffer.allocate(12 + length);
+        cmap.putShort((short) 0).putShort((short) 1).putShort((short) 3).putShort((short) 10).putInt(12);
+        cmap.putShort((short) 12).putShort((short) 0).putInt(length).putInt(0).putInt(groups.length / 3);
+        for (int value : groups) {
+            cmap.putInt(value);
+        }
+        tables.put("cmap", cmap.flip());
+        return this;
+    }
+
+    ViewerFont open() throws FontFormatException {
+        int size = 12 + tables.size() * 16 + tables.values().stream().mapToInt(ByteBuffer::capacity).sum();
+        ByteBuffer file = ByteBuffer.allocate(size);
+        file.putInt(0x00010000).putShort((short) tables.size()).position(12);
+        int offset = 12 + tables.size() * 16;
+        for (var entry : tables.entrySet()) {
+            byte[] data = entry.getValue().array();
+            file.put(entry.getKey().getBytes(StandardCharsets.US_ASCII)).putInt(0).putInt(offset).putInt(data.length);
+            file.put(offset, data);
+            offset += data.length;
+        }
+        return new ViewerFont(Path.of("test.ttf"), new FontReader(file.array()));
+    }
+
+    private static ByteBuffer square(int x, int y, int size) {
+        ByteBuffer glyph = ByteBuffer.allocate(34);
+        glyph.putShort((short) 1); // contours
+        glyph.putShort((short) x).putShort((short) y).putShort((short) (x + size)).putShort((short) (y + size));
+        glyph.putShort((short) 3).putShort((short) 0); // last point, instructions
+        glyph.put(new byte[] { 1, 1, 1, 1 });
+        for (int delta : new int[] { x, 0, size, 0, y, size, 0, -size }) {
+            glyph.putShort((short) delta);
+        }
+        return glyph.flip();
+    }
+
+    private static ByteBuffer shorts(int... values) {
+        ByteBuffer buffer = ByteBuffer.allocate(values.length * 2);
+        for (int value : values) {
+            buffer.putShort((short) value);
+        }
+        return buffer.flip();
+    }
+}
