@@ -10,7 +10,7 @@ package com.zergatul.font.ttf;
  * @param stepsX number of horizontal positions per pixel
  * @param stepsY number of vertical positions per pixel
  */
-record SubpixelPositioning(int stepsX, int stepsY) {
+record SubpixelPositioning(int stepsX, int stepsY) implements GlyphPositioning {
 
     static final int MAX_STEPS = 64;
 
@@ -29,7 +29,8 @@ record SubpixelPositioning(int stepsX, int stepsY) {
      * @param baselineY vertical position of the baseline on the canvas in pixels, pointing down
      * @throws IllegalArgumentException if a coordinate is more than {@link Rasterizer#MAX_DISTANCE} away from 0
      */
-    GlyphPosition.Quantized resolve(double x, double baselineY) {
+    @Override
+    public GlyphPosition.Quantized resolve(double x, double baselineY) {
         GlyphPosition.checkRange(x, baselineY);
         long roundedX = nearestStep(x, stepsX);
         long roundedY = nearestStep(baselineY, stepsY);

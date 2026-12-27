@@ -2,7 +2,7 @@
 
 A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), and simple and composite glyph outlines (`loca`, `glyf`).
 
-Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer. The public API, hinting and layout are still to come.
+Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. The public API, hinting and advanced layout are still to come.
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
@@ -76,7 +76,41 @@ Resolve each glyph from the original pen position. Adding advances to rounded po
 - `GlyphPosition.unrestricted(x, baselineY)` allows arbitrary fractions. A fraction that rounds to 1 in double precision carries into the next pixel.
 - Each coordinate must be within 2^30 pixels of zero.
 
+Code that places several glyphs takes a `GlyphPositioning`, which is either a `SubpixelPositioning` or `GlyphPositioning.UNRESTRICTED`.
+
 Only the fractions affect rasterization. For the same outline, scale, rasterizer and positioning grid, `indexX()` and `indexY()` identify the mask. Call `otherPosition.place(placed.mask())` to reuse it at another whole-pixel location with the same fractions. Placement shares the coverage array, so treat it as read-only. There is no cache yet.
+
+## Text lines
+
+`TextLine` lays out a single line from left to right. Measuring and placing a line leave rasterization until the call to `draw`. To center a line, use its advance width. To cover overhangs with a background, take the union of the logical and ink bounds.
+
+```java
+TextLine line = TextLine.layOut(font, "Hello");
+double x = (canvasWidth - line.advanceWidth()) / 2;
+PlacedTextLine placed = line.place(x, baselineY, new SubpixelPositioning(4, 1));
+
+PixelBounds logical = placed.logicalBounds();
+PixelBounds background = placed.inkBounds().map(logical::union).orElse(logical);
+placed.draw(rasterizer, (glyph, mask) -> blend(mask)); // your own compositing
+```
+
+For a whole-pixel background, round the left and top edges down and the right and bottom edges up. All three measurements below use fractional pixels.
+
+| Measurement | Meaning |
+| --- | --- |
+| `advanceWidth()` | Sum of the advance widths. Rounding of glyph positions does not affect it. |
+| `logicalBounds()` | Area for layout, from the requested start of the line to the end of its advance width, and from the ascender to the descender. It does not include the line gap. To place the next line, add `font.lineMetrics().lineHeight()` to the baseline, which does include it. |
+| `inkBounds()` | Union of the outline bounds at the positions where the glyphs are drawn. It can extend beyond the logical bounds on any side. Antialiased pixels can extend up to the next whole pixel, while thin shapes can miss all samples. Glyphs whose bounds have zero width or height do not count. |
+
+- Every code point becomes one glyph, including supplementary characters. Characters missing from the font and unpaired surrogates show glyph 0 (`.notdef`).
+- `line.glyphs()` lists the code point, UTF-16 index, glyph ID, outline, origin and advance width of every glyph in font units. `placed.glyphs()` adds its advance width in pixels and its ideal and resolved origins on the canvas.
+- Advance widths are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
+- `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
+- Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
+- The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
+- Unless the text is empty, a font without usable horizontal metrics or TrueType outlines causes a `FontFormatException`, and so does a malformed glyph. Advance widths are never guessed.
+
+There is no kerning, shaping, bidirectional reordering, line wrapping or font fallback. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
