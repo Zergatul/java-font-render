@@ -16,6 +16,8 @@ import java.util.Optional;
 
 import static com.zergatul.font.ttf.CompositeGlyphTest.*;
 import static com.zergatul.font.ttf.GlyphPositioning.UNRESTRICTED;
+import static com.zergatul.font.ttf.GposKerningTest.pairs;
+import static com.zergatul.font.ttf.LayoutTableTest.lookup;
 import static com.zergatul.font.ttf.Rasterizer.MAX_DISTANCE;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -377,6 +379,153 @@ class TextLineTest {
         tables.put("kern", Arrays.copyOf(kern, kern.length - 1));
         TextLine line = TextLine.layOut(new ScaledFont(FontFaceTest.face(tables), 16), BOX + BOX, Kerning.LEGACY);
         assertEquals(12, line.advanceWidth());
+    }
+
+    // Kerning in GPOS. Glyph 4 is a mark.
+
+    @Test
+    void selectsASingleSourceOfKerning() throws FontFormatException {
+        byte[] legacy = KernTableTest.table(KernTableTest.pairs(1, 1, 1, -2, 1, 2, -1));
+        byte[] gpos = gpos(pairs(1, 1, -3)); // does not have glyphs 1 and 2
+        byte[] malformed = Arrays.copyOf(gpos, gpos.length - 1);
+        byte[] unsupported = GposKerningTest.gpos(lookup(8, 0, new byte[2]));
+        // The sources that are used when the legacy table, GPOS and either of them are requested
+        assertSources(legacy, gpos, Kerning.LEGACY, Kerning.GPOS, Kerning.GPOS);
+        assertSources(null, gpos, Kerning.NONE, Kerning.GPOS, Kerning.GPOS);
+        assertSources(legacy, null, Kerning.LEGACY, Kerning.NONE, Kerning.LEGACY);
+        assertSources(legacy, malformed, Kerning.LEGACY, Kerning.NONE, Kerning.LEGACY);
+        assertSources(legacy, unsupported, Kerning.LEGACY, Kerning.NONE, Kerning.LEGACY);
+        assertSources(null, null, Kerning.NONE, Kerning.NONE, Kerning.NONE);
+    }
+
+    /** Lays out glyphs 1, 1 and 2. The tables can be null. */
+    private static void assertSources(
+            byte[] kern, byte[] gpos, Kerning fromLegacy, Kerning fromGpos, Kerning fromAuto)
+            throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        if (kern != null) {
+            tables.put("kern", kern);
+        }
+        if (gpos != null) {
+            tables.put("GPOS", gpos);
+        }
+        ScaledFont font = new ScaledFont(FontFaceTest.face(tables), 16);
+        String text = BOX + BOX + HOOK;
+        assertEquals(List.of(0, 0, 0), kerning(TextLine.layOut(font, text)));
+        for (Kerning requested : Kerning.values()) {
+            Kerning source = switch (requested) {
+                case NONE -> Kerning.NONE;
+                case AUTO -> fromAuto;
+                case GPOS -> fromGpos;
+                case LEGACY -> fromLegacy;
+            };
+            List<Integer> expected = switch (source) {
+                case GPOS -> List.of(-3, 0, 0); // never the legacy value for the second pair
+                case LEGACY -> List.of(-2, -1, 0);
+                default -> List.of(0, 0, 0);
+            };
+            TextLine line = TextLine.layOut(font, text, requested);
+            assertEquals(source, line.kerning());
+            assertEquals(expected, kerning(line));
+            assertEquals(source, TextLine.layOut(font, "", requested).kerning()); // regardless of the text
+        }
+    }
+
+    @Test
+    void gposKerningDependsOnScriptAndLanguage() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.put("GPOS", LayoutTableTest.table(
+                LayoutTableTest.list(
+                        LayoutTableTest.script("cyrl", LayoutTableTest.langSys(LayoutTableTest.NONE, 0)),
+                        LayoutTableTest.script("latn", LayoutTableTest.langSys(LayoutTableTest.NONE, 1),
+                                LayoutTableTest.tagged("DEU ", LayoutTableTest.langSys(LayoutTableTest.NONE, 2)))),
+                LayoutTableTest.list(
+                        LayoutTableTest.tagged("kern", LayoutTableTest.feature(0)),
+                        LayoutTableTest.tagged("kern", LayoutTableTest.feature(1)),
+                        LayoutTableTest.tagged("kern", LayoutTableTest.feature(2))),
+                LayoutTableTest.offsets(
+                        lookup(2, 0, pairs(1, 1, -1)), lookup(2, 0, pairs(1, 1, -2)), lookup(2, 0, pairs(1, 1, -3)))));
+        tables.put("kern", KernTableTest.table(KernTableTest.pairs(1, 1, 1, -4)));
+        ScaledFont font = new ScaledFont(FontFaceTest.face(tables), 16);
+        assertEquals(10, TextLine.layOut(font, BOX + BOX, Kerning.AUTO).advanceWidth());
+        assertEquals(11, TextLine.layOut(font, BOX + BOX, Kerning.AUTO, "cyrl", "dflt").advanceWidth());
+        assertEquals(9, TextLine.layOut(font, BOX + BOX, Kerning.GPOS, "latn", "DEU ").advanceWidth());
+        assertEquals(8, TextLine.layOut(font, BOX + BOX, Kerning.AUTO, "grek", "dflt").advanceWidth()); // legacy
+        assertEquals(12, TextLine.layOut(font, BOX + BOX, Kerning.GPOS, "grek", "dflt").advanceWidth());
+        for (Kerning kerning : Kerning.values()) { // also if the tags are not needed
+            assertThrows(IllegalArgumentException.class,
+                    () -> TextLine.layOut(font, "", kerning, "latin", "dflt"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> TextLine.layOut(font, "", kerning, "latn", "de"));
+        }
+    }
+
+    @Test
+    void gposKerningSkipsMarks() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.put("GPOS", GposKerningTest.gpos(
+                lookup(2, LayoutTable.Lookup.IGNORE_MARKS, pairs(1, 1, -2))));
+        tables.put("GDEF", CoverageTableTest.words(1, 0, 12, 0, 0, 0, 1, 4, 1, GdefTable.MARK));
+        TextLine line = TextLine.layOut(
+                new ScaledFont(FontFaceTest.face(tables), 16), BOX + MARK + BOX, Kerning.GPOS);
+        assertEquals(List.of(-2, 0, 0), kerning(line));
+        assertEquals(List.of(0L, 4L, 4L), origins(line)); // the pen does not depend on what a glyph is
+        assertEquals(10, line.advanceWidth());
+    }
+
+    @Test
+    void placementMovesOnlyTheInkOfItsGlyph() throws FontFormatException {
+        // The left box moves by 2, 3 and the right one by -1, -5. Their advances change by -2 and 4.
+        byte[] subtable = GposKerningTest.glyphPairs(7, 7, CoverageTableTest.words(1, 1, 1),
+                CoverageTableTest.words(1, 1, 2, 3, -2, -1, -5, 4));
+        ScaledFont font = withGpos(8, gpos(subtable)); // half a pixel per unit
+        TextLine line = TextLine.layOut(font, BOX + BOX + BOX, Kerning.GPOS);
+        assertEquals(List.of(0L, 4L, 14L), origins(line));
+        assertEquals(List.of(2L, 3L, 14L), line.glyphs().stream().map(TextLine.LineGlyph::originX).toList());
+        assertEquals(List.of(3, -5, 0), line.glyphs().stream().map(TextLine.LineGlyph::yPlacement).toList());
+        assertEquals(List.of(-2, 4, 0), kerning(line));
+        assertEquals(10, line.advanceWidth());
+
+        PlacedTextLine placed = line.place(10.25, 20, UNRESTRICTED);
+        assertEquals(new PixelBounds(10.25, 14, 20.25, 22), placed.logicalBounds());
+        double[][] expected = { { 10.25, 11.25, 18.5 }, { 12.25, 11.75, 22.5 }, { 17.25, 17.25, 20 } };
+        for (int i = 0; i < expected.length; i++) {
+            PlacedGlyph glyph = placed.glyphs().get(i);
+            assertEquals(expected[i][0], glyph.x());
+            assertEquals(20, glyph.baselineY());
+            assertEquals(expected[i][1], glyph.originX());
+            assertEquals(expected[i][2], glyph.originY());
+            assertEquals(GlyphPosition.unrestricted(expected[i][1], expected[i][2]), glyph.position());
+        }
+        // The boxes extend from 0.5 to 2.5 pixels after the origin and 4 pixels above it.
+        assertEquals(Optional.of(new PixelBounds(11.75, 14.5, 19.75, 22.5)), placed.inkBounds());
+
+        PlacedTextLine snapped = line.place(10.25, 20, new SubpixelPositioning(1, 1));
+        assertEquals(List.of(11, 12, 17), snapped.glyphs().stream().map(glyph -> glyph.position().x()).toList());
+        assertEquals(List.of(19, 23, 20),
+                snapped.glyphs().stream().map(glyph -> glyph.position().baselineY()).toList());
+        assertEquals(Optional.of(new PixelBounds(11.5, 15, 19.5, 23)), snapped.inkBounds());
+        List<Drawn> drawn = draw(snapped);
+        assertEquals(List.of(15, 19, 16), drawn.stream().map(mask -> mask.placed().top()).toList());
+    }
+
+    @Test
+    void lastGlyphCanHaveItsOwnAdjustment() throws FontFormatException {
+        byte[] subtable = GposKerningTest.glyphPairs(4, 4, CoverageTableTest.words(1, 1, 1),
+                CoverageTableTest.words(1, 1, -2, -3));
+        TextLine line = TextLine.layOut(withGpos(16, gpos(subtable)), BOX + BOX, Kerning.GPOS);
+        assertEquals(List.of(-2, -3), kerning(line));
+        assertEquals(7, line.advanceWidth());
+    }
+
+    private static byte[] gpos(byte[] subtable) {
+        return GposKerningTest.gpos(lookup(2, 0, subtable));
+    }
+
+    private static ScaledFont withGpos(double pixelsPerEm, byte[] gpos) throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.put("GPOS", gpos);
+        return new ScaledFont(FontFaceTest.face(tables), pixelsPerEm);
     }
 
     private static List<Long> origins(TextLine line) {

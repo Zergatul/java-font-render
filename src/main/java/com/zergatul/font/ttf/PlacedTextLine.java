@@ -17,16 +17,21 @@ final class PlacedTextLine {
      * One glyph on the canvas.
      *
      * @param glyph        the same glyph in font units, with its place in the text
-     * @param x            ideal horizontal position of the glyph origin, before positioning
-     * @param baselineY    ideal position of the baseline, the same for the whole line
+     * @param x            horizontal pen position, before positioning
+     * @param baselineY    requested position of the baseline, the same for the whole line
      * @param advanceWidth advance width from the font without any adjustments
      * @param kerning      adjustment of the distance to the next glyph, see {@link LineGlyph#kerning()}
+     * @param originX      ideal position of the glyph origin, before positioning. It differs from the pen position only
+     *                     by {@link LineGlyph#xPlacement()}.
+     * @param originY      ideal vertical position of the glyph origin. It differs from the baseline only by
+     *                     {@link LineGlyph#yPlacement()}.
      * @param position     resolved origin where the glyph is drawn
      */
     record PlacedGlyph(
-            LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning, GlyphPosition position) {
+            LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning,
+            double originX, double originY, GlyphPosition position) {
 
-        /** Returns the distance to the ideal origin of the next glyph. Kerning can make it negative. */
+        /** Returns the distance to the pen position of the next glyph. Kerning can make it negative. */
         double advance() {
             return advanceWidth + kerning;
         }
@@ -49,10 +54,11 @@ final class PlacedTextLine {
         double scale = line.font().scale();
         List<PlacedGlyph> glyphs = new ArrayList<>(line.glyphs().size());
         for (LineGlyph glyph : line.glyphs()) {
-            double glyphX = x + scale * glyph.x();
+            double originX = x + scale * glyph.originX();
+            double originY = baselineY - scale * glyph.yPlacement(); // The y-axis of the font points up.
             glyphs.add(new PlacedGlyph(
-                    glyph, glyphX, baselineY, scale * glyph.advanceWidth(), scale * glyph.kerning(),
-                    positioning.resolve(glyphX, baselineY)));
+                    glyph, x + scale * glyph.x(), baselineY, scale * glyph.advanceWidth(), scale * glyph.kerning(),
+                    originX, originY, positioning.resolve(originX, originY)));
         }
         return new PlacedTextLine(line, x, baselineY, List.copyOf(glyphs));
     }

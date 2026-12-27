@@ -71,7 +71,7 @@ final class LayoutTable {
      * @param parent     reader that starts at the table the offset is relative to
      * @param headerSize size of the header, which the nested table cannot overlap
      */
-    private static FontReader open(FontReader parent, int offset, int headerSize, String name)
+    static FontReader open(FontReader parent, long offset, int headerSize, String name)
             throws FontFormatException {
         if (offset < headerSize) {
             throw parent.error("offset " + offset + " of " + name + " points into the header");
@@ -142,8 +142,12 @@ final class LayoutTable {
         return Lookup.read(lookups.open(index, "lookup"));
     }
 
-    /** Packs a tag in the same way as it is stored. */
-    private static int parseTag(String tag) {
+    /**
+     * Packs a tag in the same way as it is stored.
+     *
+     * @throws IllegalArgumentException if the tag does not consist of four printable ASCII characters
+     */
+    static int parseTag(String tag) {
         if (tag.length() != 4) {
             throw new IllegalArgumentException("a tag must have four characters: '" + tag + "'");
         }

@@ -104,6 +104,28 @@ class TextPainterTest {
         assertEquals(plain.getRGB(105, y), selected.getRGB(105, y));
     }
 
+    @Test
+    void showsShiftedOriginEvenWhenTheAdvanceIsOffScreen() throws FontFormatException {
+        // The space has no ink. Its pen and advance are to the left of the viewport.
+        TextRender render = TextRenderTest.font(600, new TestFont().gpos(1, 2, 1800, 500, 0)).renderText(
+                "sp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.GPOS));
+        BufferedImage image = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()),
+                new Viewport(10, -80, 120), 1, EnumSet.of(Overlay.LINE_ORIGINS));
+        assertEquals(Overlay.LINE_ORIGINS.color.getRGB(), image.getRGB(100, 70));
+    }
+
+    @Test
+    void originMarkersFollowThePlacement() throws FontFormatException {
+        // The second empty glyph starts at 6. Its origin moves by 3 to the right and 5 up.
+        TextRender render = TextRenderTest.font(600, new TestFont().gpos(1, 2, 300, 500, 0)).renderText(
+                "ssp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.GPOS));
+        Viewport viewport = new Viewport(10, 40, 120);
+        BufferedImage image = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()), viewport, 1,
+                EnumSet.of(Overlay.LINE_ORIGINS));
+        assertEquals(Overlay.LINE_ORIGINS.color.getRGB(), image.getRGB(130, 70));
+        assertEquals(Color.WHITE.getRGB(), image.getRGB(100, 120)); // the pen position
+    }
+
     @ParameterizedTest
     @ValueSource(ints = { -600, -1000, -30000, 30000 })
     void paintsExtremeKerning(int kerning) throws FontFormatException {

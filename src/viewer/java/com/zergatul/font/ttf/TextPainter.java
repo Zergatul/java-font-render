@@ -42,7 +42,7 @@ final class TextPainter extends CanvasPainter {
     private final TextScene scene;
     private final TextRender render;
     private final PixelBounds logical;
-    private final List<Integer> visible = new ArrayList<>(); // indices of glyphs with an advance or ink on the canvas
+    private final List<Integer> visible = new ArrayList<>(); // glyphs with an advance, origin or ink on the canvas
 
     private TextPainter(Graphics2D graphics, int width, int height, Viewport viewport, TextScene scene) {
         super(graphics, width, height, viewport);
@@ -53,6 +53,9 @@ final class TextPainter extends CanvasPainter {
             PlacedGlyph glyph = render.glyphs().get(i);
             double left = Math.min(glyph.x(), glyph.x() + glyph.advance());
             double right = Math.max(glyph.x(), glyph.x() + glyph.advance());
+            double snapped = glyph.position().x() + glyph.position().fractionX();
+            left = Math.min(left, Math.min(glyph.originX(), snapped));
+            right = Math.max(right, Math.max(glyph.originX(), snapped));
             Optional<PixelBounds> ink = render.inkOf(i);
             if (ink.isPresent()) {
                 left = Math.min(left, ink.get().left());
@@ -278,7 +281,7 @@ final class TextPainter extends CanvasPainter {
             PlacedGlyph glyph = render.glyphs().get(i);
             GlyphPosition position = glyph.position();
             paintOrigins(
-                    viewport.toScreenX(glyph.x()), viewport.toScreenY(glyph.baselineY()),
+                    viewport.toScreenX(glyph.originX()), viewport.toScreenY(glyph.originY()),
                     viewport.toScreenX(position.x() + position.fractionX()),
                     viewport.toScreenY(position.baselineY() + position.fractionY()), graphics);
         }

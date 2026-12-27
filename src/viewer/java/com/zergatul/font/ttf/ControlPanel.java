@@ -99,7 +99,7 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
-    private final JCheckBox kerning = checkBox("Legacy kern table");
+    private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
     private final JComboBox<Integer> stepsX = new JComboBox<>(STEPS);
     private final JComboBox<Integer> stepsY = new JComboBox<>(STEPS);
@@ -185,7 +185,16 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning.isSelected() ? Kerning.LEGACY : Kerning.NONE);
+                kerning());
+    }
+
+    private Kerning kerning() {
+        for (var entry : kerning.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                return entry.getKey();
+            }
+        }
+        return DEFAULT_KERNING;
     }
 
     Set<Overlay> visibleOverlays() {
@@ -212,7 +221,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         resetting = true;
         pixelsPerEm.setValue(DEFAULT_PIXELS_PER_EM);
         samples.setValue(DEFAULT_SAMPLES);
-        kerning.setSelected(DEFAULT_KERNING == Kerning.LEGACY);
+        kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
         offsetX.setValue(0.0);
@@ -293,27 +302,34 @@ final class ControlPanel extends JPanel implements Scrollable {
         GlyphPosition position = placed.position();
         double resolvedX = position.x() + position.fractionX();
         double resolvedY = position.baselineY() + position.fractionY();
-        idealX.setText(formatPixels(placed.x()));
-        idealY.setText(formatPixels(placed.baselineY()));
+        idealX.setText(formatPixels(placed.originX()));
+        idealY.setText(formatPixels(placed.originY()));
         snappedX.setText(formatPixels(resolvedX));
         snappedY.setText(formatPixels(resolvedY));
-        shiftX.setText(formatShift(resolvedX - placed.x()));
-        shiftY.setText(formatShift(resolvedY - placed.baselineY()));
+        shiftX.setText(formatShift(resolvedX - placed.originX()));
+        shiftY.setText(formatShift(resolvedY - placed.originY()));
     }
 
-    /** Explains why kerning does or does not change the line, because many fonts have it only in GPOS. */
+    /** Explains which kerning was used and why it does or does not change the line. */
     static String describeKerning(TextRender render) {
-        if (render.settings().kerning() == Kerning.NONE) {
+        Kerning requested = render.settings().kerning();
+        if (requested == Kerning.NONE) {
             return "Off. Glyphs follow each other at their advance widths.";
         }
-        int pairs = render.kernedPairs();
-        if (pairs > 0) {
-            return String.format(Locale.US, "%,d %s adjusted, %.2f px in total.",
-                    pairs, pairs == 1 ? "pair" : "pairs", render.kerning());
+        Kerning used = render.line().line().kerning();
+        if (used == Kerning.NONE) {
+            return switch (requested) {
+                case GPOS -> "This font has no supported GPOS kerning for Latin.";
+                case LEGACY -> "This font has no usable kern table.";
+                default -> "This font has neither supported GPOS kerning for Latin nor a usable kern table.";
+            };
         }
-        return (render.line().line().font().face().hasLegacyKerning()
-                ? "No legacy pairs change this line."
-                : "This font has no usable kern table.") + " GPOS kerning is not supported yet.";
+        String source = used == Kerning.GPOS ? "GPOS" : "kern table";
+        int count = render.adjustedGlyphs();
+        return count == 0
+                ? "No pairs in this line are adjusted (" + source + ")."
+                : String.format(Locale.US, "%,d %s adjusted, %.2f px in total (%s).",
+                        count, count == 1 ? "glyph" : "glyphs", render.kerning(), source);
     }
 
     private static String formatShift(double value) {
@@ -397,6 +413,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineAdvance.setToolTipText("Advance width from the font, without kerning");
         addRow("Kerning", lineKerning, 4);
         lineKerning.setToolTipText("Adjustment of the distance to the next glyph");
+        idealX.setToolTipText("Glyph origin before snapping, including any placement from GPOS");
+        idealY.setToolTipText(idealX.getToolTipText());
         addRow("", pair(Theme.label("X", Theme.MUTED), Theme.label("Y", Theme.MUTED)), 4);
         addRow("Ideal", pair(idealX, idealY), 2);
         addRow("Snapped", pair(snappedX, snappedY), 4);
@@ -431,13 +449,31 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Samples", samples, 6);
 
         int first = getComponentCount();
-        Theme.describe(kerning, "Kerning",
-                "Apply pairs from the legacy kern table. GPOS kerning is not supported yet.");
-        kerning.addActionListener(_ -> settingsChanged());
-        addRow("Kerning", kerning, 6);
+        ButtonGroup group = new ButtonGroup();
+        JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
+        row.setOpaque(false);
+        for (Kerning source : Kerning.values()) {
+            JToggleButton button = switch (source) {
+                case NONE -> kerningButton("Off", "No kerning");
+                case AUTO -> kerningButton("Auto", "Supported GPOS kerning, or else the kern table");
+                case GPOS -> kerningButton("GPOS", "Pair adjustments of the GPOS kern feature for Latin");
+                case LEGACY -> kerningButton("Legacy", "Pairs from the legacy kern table");
+            };
+            group.add(button);
+            kerning.put(source, button);
+            row.add(button);
+        }
+        addRow("Kerning", row, 6);
         kerningNote.setForeground(Theme.MUTED);
         addWide(kerningNote, 2);
         showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    private JToggleButton kerningButton(String label, String description) {
+        JToggleButton button = Theme.describe(new JToggleButton(label), label + " kerning", description);
+        button.setMargin(new Insets(2, 2, 2, 2));
+        button.addActionListener(_ -> settingsChanged());
+        return button;
     }
 
     private void addPositioning() {

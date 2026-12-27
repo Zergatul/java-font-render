@@ -71,7 +71,7 @@ final class MeasurementBar extends JPanel {
         var metrics = render.line().line().font().lineMetrics();
         advance.setText(pixels(render.line().line().advanceWidth()));
         double kerning = render.kerning();
-        advance.setToolTipText(render.kernedPairs() == 0 ? "Sum of the advance widths, without any kerning"
+        advance.setToolTipText(render.adjustedGlyphs() == 0 ? "Sum of the advance widths, without any kerning"
                 : "Sum of the advance widths " + pixels(render.line().line().advanceWidth() - kerning)
                         + " and kerning " + pixels(kerning));
         lineHeight.setText(pixels(metrics.lineHeight()));

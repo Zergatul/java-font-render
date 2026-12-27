@@ -46,15 +46,20 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
         double yMax = logical.bottom() - render.settings().originY();
         double scale = render.scale();
         for (int i = 0; i < render.glyphs().size(); i++) {
-            double x = render.glyphs().get(i).x() - originX;
-            xMin = Math.min(xMin, x);
-            xMax = Math.max(xMax, x);
+            PlacedGlyph glyph = render.glyphs().get(i);
+            double pen = glyph.x() - originX;
+            double x = glyph.originX() - originX;
+            double y = glyph.originY() - render.settings().originY();
+            xMin = Math.min(xMin, Math.min(pen, x));
+            xMax = Math.max(xMax, Math.max(pen, x));
+            yMin = Math.min(yMin, y);
+            yMax = Math.max(yMax, y);
             Optional<OutlineBounds> shape = render.shapes().get(i).bounds();
             if (shape.isPresent()) {
                 xMin = Math.min(xMin, x + scale * shape.get().xMin());
                 xMax = Math.max(xMax, x + scale * shape.get().xMax());
-                yMin = Math.min(yMin, -scale * shape.get().yMax());
-                yMax = Math.max(yMax, -scale * shape.get().yMin());
+                yMin = Math.min(yMin, y - scale * shape.get().yMax());
+                yMax = Math.max(yMax, y - scale * shape.get().yMin());
             }
         }
         // The mask extends to whole pixels.

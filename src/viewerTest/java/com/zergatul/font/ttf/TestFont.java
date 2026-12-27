@@ -59,6 +59,18 @@ final class TestFont {
         return this;
     }
 
+    /** Adds GPOS kerning for Latin text with a single pair, which adjusts only the left glyph. */
+    TestFont gpos(int left, int right, int xPlacement, int yPlacement, int xAdvance) {
+        tables.put("GPOS", shorts(
+                1, 0, 10, 30, 44, // version, offsets of the scripts, features and lookups
+                1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0, // latn with the first feature by default
+                1, 0x6B65, 0x726E, 8, 0, 1, 0, // kern with the first lookup
+                1, 4, 2, 0, 1, 8, // one subtable for pairs
+                1, 12, 7, 0, 1, 18, // format 1
+                1, 1, left, 1, right, xPlacement, yPlacement, xAdvance));
+        return this;
+    }
+
     ViewerFont open() throws FontFormatException {
         return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
     }

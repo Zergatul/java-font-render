@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), and the directory of glyph positioning features (`GPOS`), which is not applied to text yet.
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), and the glyph classes it relies on (`GDEF`).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. The public API, hinting and advanced layout are still to come.
 
@@ -10,12 +10,21 @@ The `cmap` parser selects one Unicode subtable. It prefers format 12 over format
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
 
-The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. A font face currently opens only `GPOS`. Lookup subtables are available as bounded readers. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
+The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. A font face currently opens only `GPOS`. Lookup subtables are available as bounded readers, and only those for pair kerning are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
 
 - A script that the font does not list uses the features of `DFLT`. A language that the script does not list uses the default language system of this script. If the script has none, it has no features for this language, and there is no further fallback.
 - `gpos.lookupIndexes("latn", "dflt", "kern")` selects the Latin script’s default kerning lookups. The result is a `BitSet` whose ascending indexes give the order of application, with duplicates removed. The required feature of a language system is available separately.
 - Opening a face checks the header and top-level lists. A null list offset is treated as an empty list. Nested tables are checked on demand. To bound work on overlapping data, a request reads each shared feature table once and accepts up to 262,144 lookup references.
 - Feature variations of variable fonts are ignored, and the default features apply.
+
+`GposKerning` interprets the lookups of the `kern` feature for one script and language.
+
+- Pair adjustments (lookup type 2) are supported in both formats, directly or in extension subtables (type 9). The renderer skips contextual lookups and other unsupported lookup types. It applies only the `kern` feature, even when the language system marks another feature as required.
+- Lookups apply in the order of their indexes and add up. Within a lookup, the first subtable that has the pair counts, even if its values are zero. In format 2, that is every pair with a covered left glyph and classes inside the matrix, including class 0.
+- If a subtable has a value format for the right glyph, the next pair starts after this glyph. Otherwise the right glyph also starts the next pair.
+- Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables and variations are skipped without being read, so variable fonts use their default kerning.
+- Lookup flags that skip base glyphs, ligatures or marks are respected, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without usable ones, nothing is skipped, and they are not derived from Unicode.
+- All data is checked when it is read, except for skipped lookups. If any used part is malformed, the font counts as having no `GPOS` kerning for this script and language, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts.
 
 The `glyf` parser reads one glyph at a time and returns its original numbered points in font units, without adding implied points. Empty, simple and composite glyphs have distinct types. Flag bit 7, which marks cubic curves in newer `glyf` proposals, is reserved in the supported table format, so glyphs that use it are rejected.
 
@@ -54,7 +63,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - A face requires `head`, `maxp` and its outline tables. Other tables that are missing or malformed only make their own data unavailable. Without a supported `cmap`, all characters map to glyph 0. Without usable `hhea` and `hmtx` tables, there are no glyph metrics. Without a usable `kern` table, all adjustments are 0.
 - Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
 - `hasLegacyKerning()` tells whether the `kern` table has usable pairs, and `legacyKerning(left, right)` returns an adjustment in font units. Pairs refer to the glyphs themselves, even if a component provides the metrics.
-- `gpos()` returns the directory of glyph positioning features, if there is a usable one. It has no effect on text lines yet.
+- `gposKerning(script, language)` reads the supported pair kerning in `GPOS`, or returns empty if there is none. `gpos()` returns the directory of all glyph positioning features.
 - CFF and CFF2 faces provide everything except outlines and legacy kerning, which OpenType allows only with TrueType outlines.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
@@ -114,7 +123,7 @@ For a whole-pixel background, round the left and top edges down and the right an
 | `inkBounds()` | Union of the outline bounds at the positions where the glyphs are drawn. It can extend beyond the logical bounds on any side. Antialiased pixels can extend up to the next whole pixel, while thin shapes can miss all samples. Glyphs whose bounds have zero width or height do not count. |
 
 - Every code point becomes one glyph, including supplementary characters. Characters missing from the font and unpaired surrogates show glyph 0 (`.notdef`).
-- `line.glyphs()` lists the code point, UTF-16 index, glyph ID, outline, origin, advance width and kerning of every glyph in font units. `placed.glyphs()` adds its advance width and kerning in pixels and its ideal and resolved origins on the canvas.
+- `line.glyphs()` lists the code point, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in font units. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
 - Advance widths and kerning are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
@@ -123,23 +132,37 @@ For a whole-pixel background, round the left and top edges down and the right an
 
 ### Kerning
 
-Kerning is off by default. `layOut(font, text)` is the same as passing `Kerning.NONE`, which places glyphs by their advance widths alone. `Kerning.LEGACY` applies the pairs of the `kern` table.
+Kerning is off by default. `layOut(font, text)` is the same as passing `Kerning.NONE`, which places glyphs by their advance widths alone. The other modes select where it comes from.
+
+| Mode | Source |
+| --- | --- |
+| `NONE` | No kerning |
+| `AUTO` | `GPOS` if the font has any supported kerning there for the script and language, or else the `kern` table |
+| `GPOS` | Pair adjustments of the `kern` feature in `GPOS` |
+| `LEGACY` | Pairs of the `kern` table |
 
 ```java
 TextLine plain = TextLine.layOut(font, "AVATAR");
-TextLine kerned = TextLine.layOut(font, "AVATAR", Kerning.LEGACY);
+TextLine kerned = TextLine.layOut(font, "AVATAR", Kerning.AUTO);
+TextLine german = TextLine.layOut(font, "AVATAR", Kerning.AUTO, "latn", "DEU ");
 
+Kerning source = kerned.kerning();       // GPOS, LEGACY or NONE
 for (var glyph : kerned.glyphs()) {
     int fromFont = glyph.advanceWidth(); // never changed by kerning
-    int adjustment = glyph.kerning();    // 0 for the last glyph
+    int adjustment = glyph.kerning();
     long toNext = glyph.advance();       // sum of both
 }
 ```
 
-- An adjustment belongs to the left glyph of a pair and moves everything after it. It is applied before scaling and positioning on the pixel grid, so all bounds and masks include it.
-- Only glyphs next to each other in the line form a pair. A space or a combining mark in between separates them.
+- A line uses a single source. The values of both tables are never added up, and a pair missing from `GPOS` is not looked up in the `kern` table. For example, Gadugi has `GPOS` kerning for Canadian syllabics and legacy kerning for Latin letters. `AUTO` uses the former, so Latin letters are only kerned with `LEGACY`.
+- The script and language only affect `GPOS`. They apply to the whole line and are not derived from the text. The default is Latin (`latn`) with its default language, and a font without this script can still provide kerning for `DFLT`.
+- A font without a usable source is not an error, and the line is laid out as with `NONE`.
+- An adjustment of the advance moves everything after the glyph. It usually belongs to the left glyph of a pair. In `GPOS` the right one can have its own, so the last glyph of a line can be adjusted too.
+- `GPOS` can also move the ink of a single glyph without affecting the others. `xPlacement()` and `yPlacement()` are the distance from the pen position to the origin, with y pointing up. They change the ink bounds and masks, but not the advance width or logical bounds.
+- All adjustments are applied before scaling and positioning on the pixel grid.
+- With `LEGACY`, only glyphs next to each other form a pair. `GPOS` lookups can skip marks, so that letters around a combining mark are kerned. The mark then moves together with the glyphs after it, because marks are not attached to their base yet.
 - The distance to the next glyph can become zero or negative, so glyphs can overlap or go backwards.
-- Kerning in `GPOS` is not supported yet. Many fonts keep all or most of theirs there. For example, Segoe Print Bold has a single pair in its `kern` table, so most lines look the same with `Kerning.LEGACY`. Such a font is not an error.
+- The lookups are read again for each line, since there is no cache yet.
 
 There is no shaping, bidirectional reordering, line wrapping or font fallback. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -183,13 +206,13 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The offsets are the requested start of the line and its baseline. The steps apply to every glyph separately, always from its ideal position.
 - The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
-- `Legacy kern table` in the side panel turns kerning on and off, so that you can compare the results. It is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells how many pairs were adjusted and by how much in total, or why nothing changed. Kerning in `GPOS` is not supported yet. Single glyphs are not affected.
-- `Glyph advances` marks the ideal origins and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings) with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
+- `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Single glyphs are not affected.
+- `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
 - The side panel shows the character, glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows its points and bounds.
 - Missing characters are highlighted on the canvas. The status line lists up to six distinct missing characters and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another in the same color.
 
-Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. `GPOS` kerning, shaping and font fallback are missing, as described in [Text lines](#text-lines).
+Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Shaping and font fallback are missing, as described in [Text lines](#text-lines).
 
 The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 

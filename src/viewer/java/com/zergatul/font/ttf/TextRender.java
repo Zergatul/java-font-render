@@ -156,9 +156,10 @@ record TextRender(
         return line.logicalBounds();
     }
 
-    /** Returns the number of glyphs whose distance to the next one is changed by kerning. */
-    int kernedPairs() {
-        return (int) glyphs().stream().filter(glyph -> glyph.glyph().kerning() != 0).count();
+    /** Returns the number of glyphs with their own adjustment, of either the advance or the origin. */
+    int adjustedGlyphs() {
+        return (int) glyphs().stream().map(PlacedGlyph::glyph)
+                .filter(glyph -> glyph.kerning() != 0 || glyph.xPlacement() != 0 || glyph.yPlacement() != 0).count();
     }
 
     /** Returns the part of the advance width of the line that comes from kerning, in pixels. */

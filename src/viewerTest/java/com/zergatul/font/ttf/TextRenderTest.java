@@ -29,7 +29,7 @@ class TextRenderTest {
         return font(advance, new TestFont());
     }
 
-    private static ViewerFont font(int advance, TestFont font) throws FontFormatException {
+    static ViewerFont font(int advance, TestFont font) throws FontFormatException {
         font.map('p', 'p', 2, 's', 's', 1, 'x', 'x', 3);
         font.tables.put("hmtx", ByteBuffer.allocate(10).putShort(0, (short) advance));
         return font.open();
@@ -200,12 +200,12 @@ class TextRenderTest {
         ViewerFont font = kernedFont(600, -200);
         TextRender plain = font.renderText("ppsp", SETTINGS);
         assertEquals(24, plain.logical().right(), 1e-12);
-        assertEquals(0, plain.kernedPairs());
+        assertEquals(0, plain.adjustedGlyphs());
         assertEquals(0, plain.kerning());
 
         TextRender kerned = font.renderText("ppsp", KERNED);
         assertEquals(22, kerned.logical().right(), 1e-12);
-        assertEquals(1, kerned.kernedPairs());
+        assertEquals(1, kerned.adjustedGlyphs());
         assertEquals(-2, kerned.kerning(), 1e-12);
         assertEquals(4, kerned.glyphs().get(1).x(), 1e-12);
         // The second square goes from 7 to 12 without kerning, and from 5 to 10 with it. The first one ends at 6.
@@ -245,14 +245,50 @@ class TextRenderTest {
         ViewerFont font = kernedFont(600, -200);
         assertEquals("Off. Glyphs follow each other at their advance widths.",
                 ControlPanel.describeKerning(font.renderText("pp", SETTINGS)));
-        assertEquals("1 pair adjusted, -2.00 px in total.",
+        assertEquals("1 glyph adjusted, -2.00 px in total (kern table).",
                 ControlPanel.describeKerning(font.renderText("pp", KERNED)));
-        assertEquals("2 pairs adjusted, -4.00 px in total.",
+        assertEquals("2 glyphs adjusted, -4.00 px in total (kern table).",
                 ControlPanel.describeKerning(font.renderText("ppp", KERNED)));
-        assertEquals("No legacy pairs change this line. GPOS kerning is not supported yet.",
+        assertEquals("No pairs in this line are adjusted (kern table).",
                 ControlPanel.describeKerning(font.renderText("ps", KERNED)));
-        assertEquals("This font has no usable kern table. GPOS kerning is not supported yet.",
+        assertEquals("This font has no usable kern table.",
                 ControlPanel.describeKerning(font(600).renderText("pp", KERNED)));
+
+        RenderSettings auto = withKerning(Kerning.AUTO);
+        RenderSettings gpos = withKerning(Kerning.GPOS);
+        assertEquals("1 glyph adjusted, -2.00 px in total (kern table).",
+                ControlPanel.describeKerning(font.renderText("pp", auto)));
+        assertEquals("This font has no supported GPOS kerning for Latin.",
+                ControlPanel.describeKerning(font.renderText("pp", gpos)));
+        assertEquals("This font has neither supported GPOS kerning for Latin nor a usable kern table.",
+                ControlPanel.describeKerning(font(600).renderText("pp", auto)));
+        ViewerFont both = font(600, new TestFont().kern(2, 2, -200).gpos(2, 2, 0, 0, -100));
+        for (RenderSettings settings : List.of(auto, gpos)) {
+            assertEquals("1 glyph adjusted, -1.00 px in total (GPOS).",
+                    ControlPanel.describeKerning(both.renderText("pp", settings)));
+            assertEquals("No pairs in this line are adjusted (GPOS).",
+                    ControlPanel.describeKerning(both.renderText("ps", settings)));
+        }
+    }
+
+    @Test
+    void placementMovesTheInkButNotTheAdvances() throws FontFormatException {
+        // The first square moves by 3 pixels to the left and 10 up, from 1, -3 to -2, -13.
+        ViewerFont font = font(600, new TestFont().gpos(2, 2, -300, 1000, 0));
+        TextRender plain = font.renderText("pp", SETTINGS);
+        TextRender render = font.renderText("pp", withKerning(Kerning.GPOS));
+        assertEquals(plain.logical(), render.logical());
+        assertEquals(1, render.adjustedGlyphs());
+        assertEquals(Optional.of(new PixelBounds(-2, -13, 12, 2)), render.ink());
+        assertEquals(OptionalInt.of(255), coverageAt(render, -2, -13));
+        assertEquals(OptionalInt.of(0), coverageAt(render, 1, 0));
+        assertEquals(OptionalInt.of(0), render.glyphAt(-1, -10));
+        assertEquals(new OutlineBounds(-4, -14, 13, 3),
+                new TextScene(render, LineBackground.OFF, OptionalInt.empty()).viewArea());
+    }
+
+    private static RenderSettings withKerning(Kerning kerning) {
+        return new RenderSettings(10, 4, 4, 1, 0, 0, kerning);
     }
 
     @Test

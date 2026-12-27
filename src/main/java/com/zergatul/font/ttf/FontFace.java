@@ -25,6 +25,7 @@ final class FontFace {
     private final Optional<HmtxTable> hmtx;
     private final Optional<KernTable> kern;
     private final Optional<LayoutTable> gpos;
+    private final Optional<GdefTable> gdef;
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
 
@@ -54,6 +55,7 @@ final class FontFace {
                 ? Optional.empty()
                 : optional(() -> KernTable.read(directory.open(KernTable.TAG)));
         gpos = optional(() -> LayoutTable.read(directory.open(LayoutTable.GPOS_TAG)));
+        gdef = optional(() -> GdefTable.read(directory.open(GdefTable.TAG)));
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
         fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
@@ -137,8 +139,8 @@ final class FontFace {
     }
 
     /**
-     * Tells whether the font has pairs in a usable legacy {@code kern} table. Kerning in {@code GPOS} is not supported
-     * and does not count.
+     * Tells whether the font has pairs in a usable legacy {@code kern} table. Kerning in {@code GPOS} does not count,
+     * see {@link #gposKerning}.
      */
     boolean hasLegacyKerning() {
         return kern.isPresent() && !kern.get().isEmpty();
@@ -159,8 +161,23 @@ final class FontFace {
     }
 
     /**
-     * Returns the directory of glyph positioning features, or empty if the font has no usable one. It is not applied
-     * anywhere yet. Parts of it are read on request, so they can turn out to be malformed later.
+     * Reads the pair kerning in {@code GPOS} for a script and language. The result is empty if the font has none that
+     * is supported, or if it is malformed. It is read again on every call.
+     *
+     * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
+     * @param language see {@link LayoutTable#languageSystem}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    Optional<GposKerning> gposKerning(String script, String language) {
+        LayoutTable.parseTag(script); // also without a table
+        LayoutTable.parseTag(language);
+        return gpos.flatMap(table -> optional(() -> GposKerning.read(table, gdef, script, language)))
+                .flatMap(kerning -> kerning);
+    }
+
+    /**
+     * Returns the directory of glyph positioning features, or empty if the font has no usable one. Parts of it are read
+     * on request, so they can turn out to be malformed later. Only the kerning is applied to text so far.
      */
     Optional<LayoutTable> gpos() {
         return gpos;

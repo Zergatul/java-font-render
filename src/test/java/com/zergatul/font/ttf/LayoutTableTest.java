@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LayoutTableTest {
 
-    private static final int NONE = 0xFFFF;
+    static final int NONE = 0xFFFF;
     private static final int MARK_FILTERING_SET = 0xFEDC;
     private static final byte[] EMPTY_LIST = words(0);
     private static final byte[] LOOKUP = lookup(1, 0);
@@ -333,13 +333,13 @@ class LayoutTableTest {
         return table(list(script("latn", langSys(NONE, 0))), kernFeatures(1), lookups(1));
     }
 
-    private record Tagged(String tag, byte[] data) {}
+    record Tagged(String tag, byte[] data) {}
 
-    private static Tagged tagged(String tag, byte[] data) {
+    static Tagged tagged(String tag, byte[] data) {
         return new Tagged(tag, data);
     }
 
-    private static byte[] table(byte[] scripts, byte[] features, byte[] lookups) {
+    static byte[] table(byte[] scripts, byte[] features, byte[] lookups) {
         return table(0, scripts, features, lookups);
     }
 
@@ -357,7 +357,7 @@ class LayoutTableTest {
                 .bytes(scripts).bytes(lookups).bytes(features).toArray();
     }
 
-    private static byte[] list(Tagged... records) {
+    static byte[] list(Tagged... records) {
         return records(new Data(), records);
     }
 
@@ -374,7 +374,7 @@ class LayoutTableTest {
     }
 
     /** Creates a script, optionally without a default language system. */
-    private static Tagged script(String tag, byte[] defaultLanguage, Tagged... languages) {
+    static Tagged script(String tag, byte[] defaultLanguage, Tagged... languages) {
         byte[] withoutDefault = records(new Data().int16(0), languages);
         if (defaultLanguage == null) {
             return tagged(tag, withoutDefault);
@@ -383,11 +383,11 @@ class LayoutTableTest {
         return tagged(tag, new Data().bytes(withoutDefault).bytes(defaultLanguage).toArray());
     }
 
-    private static byte[] langSys(int requiredFeature, int... features) {
+    static byte[] langSys(int requiredFeature, int... features) {
         return new Data().int16(0).int16(requiredFeature).int16(features.length).bytes(words(features)).toArray();
     }
 
-    private static byte[] feature(int... lookups) {
+    static byte[] feature(int... lookups) {
         return new Data().int16(0).int16(lookups.length).bytes(words(lookups)).toArray();
     }
 
@@ -404,7 +404,7 @@ class LayoutTableTest {
         return offsets(lookups);
     }
 
-    private static byte[] offsets(byte[]... tables) {
+    static byte[] offsets(byte[]... tables) {
         Data list = new Data().int16(tables.length);
         int offset = 2 + 2 * tables.length;
         for (byte[] table : tables) {
@@ -417,7 +417,12 @@ class LayoutTableTest {
         return list.toArray();
     }
 
-    private static byte[] lookup(int type, int flags, byte[]... subtables) {
+    static byte[] lookup(int type, int flags, byte[]... subtables) {
+        return lookup(type, flags, MARK_FILTERING_SET, subtables);
+    }
+
+    /** The mark filtering set is only stored if the flags require it. */
+    static byte[] lookup(int type, int flags, int markFilteringSet, byte[]... subtables) {
         boolean hasMarkFilteringSet = (flags & Lookup.USE_MARK_FILTERING_SET) != 0;
         Data lookup = new Data().int16(type).int16(flags).int16(subtables.length);
         int offset = 6 + 2 * subtables.length + (hasMarkFilteringSet ? 2 : 0);
@@ -426,7 +431,7 @@ class LayoutTableTest {
             offset += subtable.length;
         }
         if (hasMarkFilteringSet) {
-            lookup.int16(MARK_FILTERING_SET);
+            lookup.int16(markFilteringSet);
         }
         for (byte[] subtable : subtables) {
             lookup.bytes(subtable);

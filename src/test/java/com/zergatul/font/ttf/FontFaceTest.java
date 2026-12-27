@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,7 +88,7 @@ class FontFaceTest {
     void optionalTablesCanBeMissingOrMalformed() throws FontFormatException {
         for (boolean missing : new boolean[] { true, false }) {
             Map<String, byte[]> tables = trueType();
-            for (String tag : new String[] { "cmap", "GPOS", "hhea", "hmtx", "kern", "name", "OS/2" }) {
+            for (String tag : new String[] { "cmap", "GDEF", "GPOS", "hhea", "hmtx", "kern", "name", "OS/2" }) {
                 tables.put(tag, new byte[1]);
                 if (missing) {
                     tables.remove(tag);
@@ -104,6 +105,8 @@ class FontFaceTest {
             assertFalse(face.hasLegacyKerning());
             assertEquals(0, face.legacyKerning(1, 2));
             assertEquals(Optional.empty(), face.gpos());
+            assertEquals(Optional.empty(), face.gposKerning("latn", "dflt"));
+            assertThrows(IllegalArgumentException.class, () -> face.gposKerning("latn", "de"));
             assertEquals(1, face.outline(3).pointCount());
         }
     }
@@ -138,6 +141,28 @@ class FontFaceTest {
             LayoutTable gpos = face.gpos().orElseThrow();
             assertEquals(1, gpos.lookupIndexes("latn", LayoutTable.DEFAULT_LANGUAGE, "kern").cardinality());
             assertFalse(face.hasLegacyKerning());
+        }
+    }
+
+    @Test
+    void readsGposKerning() throws FontFormatException {
+        byte[] gpos = GposKerningTest.gpos(LayoutTableTest.lookup(
+                2, LayoutTable.Lookup.IGNORE_MARKS, GposKerningTest.pairs(1, 3, -40)));
+        for (Map<String, byte[]> tables : List.of(trueType(), cff("CFF "))) {
+            tables.put("GPOS", gpos);
+            tables.put("GDEF", GposKerningTest.gdef());
+            GposKerning kerning = face(tables).gposKerning("latn", "dflt").orElseThrow();
+            assertEquals(-40, kerning.adjustments(new int[] { 1, 5, 3 })[0].xAdvance()); // glyph 5 is a mark
+            assertEquals(Optional.empty(), face(tables).gposKerning("grek", "dflt"));
+
+            tables.put("GDEF", new byte[1]); // glyph 5 is not known to be a mark
+            kerning = face(tables).gposKerning("latn", "dflt").orElseThrow();
+            assertEquals(0, kerning.adjustments(new int[] { 1, 5, 3 })[0].xAdvance());
+            assertEquals(-40, kerning.adjustments(new int[] { 1, 3 })[0].xAdvance());
+
+            tables.put("GPOS", Arrays.copyOf(gpos, gpos.length - 1));
+            assertTrue(face(tables).gpos().isPresent()); // the damage is not visible yet
+            assertEquals(Optional.empty(), face(tables).gposKerning("latn", "dflt"));
         }
     }
 

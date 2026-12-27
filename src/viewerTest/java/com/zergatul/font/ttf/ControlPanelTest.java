@@ -7,6 +7,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,18 +54,20 @@ class ControlPanelTest {
 
     @Test
     void kerningIsAnOptionOfTextLines() {
-        AbstractButton kerning = button("Legacy kern table");
-        assertFalse(isShown("Legacy kern table"));
+        assertFalse(isShown("Legacy"));
         assertEquals(Kerning.NONE, panel.settings().kerning());
         panel.setMode(ViewMode.TEXT);
-        assertTrue(isShown("Legacy kern table"));
-        events.clear();
-        kerning.doClick();
-        assertEquals(List.of("settings"), events);
-        assertEquals(Kerning.LEGACY, panel.settings().kerning());
+        for (var entry : Map.of("Auto", Kerning.AUTO, "GPOS", Kerning.GPOS, "Legacy", Kerning.LEGACY).entrySet()) {
+            assertTrue(isShown(entry.getKey()));
+            events.clear();
+            button(entry.getKey()).doClick();
+            assertEquals(List.of("settings"), events);
+            assertEquals(entry.getValue(), panel.settings().kerning());
+        }
+        button("Legacy").doClick();
 
         panel.setMode(ViewMode.GLYPH);
-        assertFalse(isShown("Legacy kern table"));
+        assertFalse(isShown("Legacy"));
         panel.setMode(ViewMode.TEXT);
         assertEquals(Kerning.LEGACY, panel.settings().kerning());
         panel.reset();
