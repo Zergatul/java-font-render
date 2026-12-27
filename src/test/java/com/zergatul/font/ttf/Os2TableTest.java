@@ -73,7 +73,7 @@ class Os2TableTest {
     }
 
     /** Creates a table with the longest layout. Older versions must not interpret the additional fields. */
-    private static byte[] table(int version, int fsSelection) {
+    static byte[] table(int version, int fsSelection) {
         ByteBuffer table = ByteBuffer.allocate(100);
         Arrays.fill(table.array(), (byte) 0xA5); // fields that are not exposed
         return table

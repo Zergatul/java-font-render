@@ -4,14 +4,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
  * A single face opened in the viewer.
  *
- * <p>Only the tables needed for outlines are required. Without a supported character mapping glyphs can still be
- * selected by ID, and without metrics they are shown without an advance.
+ * <p>Without a supported character mapping glyphs can still be selected by ID, and without metrics they are shown
+ * without an advance. CFF outlines, which {@link FontFace} does not support, come from AWT.
  */
 final class ViewerFont {
 
@@ -20,11 +19,8 @@ final class ViewerFont {
 
     private final ViewerFile file;
     private final int faceIndex;
-    private final String name;
-    private final HeadTable head;
+    private final FontFace face;
     private final GlyphSource glyphs;
-    private final int numGlyphs;
-    private final Optional<CmapTable> cmap;
     private final int[] codePoints; // the lowest one of each glyph
     private final GlyphSelection initialSelection;
 
@@ -33,30 +29,16 @@ final class ViewerFont {
         return new ViewerFile(path, Files.readAllBytes(path)).firstReadableFace();
     }
 
-    ViewerFont(ViewerFile file, int faceIndex, TableDirectory directory) throws FontFormatException {
+    ViewerFont(ViewerFile file, int faceIndex, FontFace face) throws FontFormatException {
         this.file = file;
         this.faceIndex = faceIndex;
-        head = HeadTable.read(directory.open(HeadTable.TAG));
-        FontReader profile = directory.open(MaxpTable.TAG);
-        MaxpTable maxp = directory.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
-        numGlyphs = maxp.numGlyphs();
-        var hmtx = optional(() -> HmtxTable.read(
-                directory.open(HmtxTable.TAG), HheaTable.read(directory.open(HheaTable.TAG)), maxp));
-        if (directory.isCff()) {
-            String tag = directory.find("CFF2").isPresent() ? "CFF2" : "CFF ";
-            directory.open(tag);
-            var font = file.cffFont(faceIndex, numGlyphs, head.unitsPerEm());
-            glyphs = id -> CffOutline.read(font, id, tag.strip(), hmtx);
+        this.face = face;
+        if (face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE) {
+            glyphs = id -> GlyphData.read(face, id);
         } else {
-            FontReader glyfReader = directory.open(GlyfTable.TAG);
-            LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
-            GlyfTable glyf = new GlyfTable(glyfReader, loca);
-            glyphs = id -> GlyphData.read(glyf, hmtx, id);
+            var font = file.cffFont(faceIndex, face.numGlyphs(), face.unitsPerEm());
+            glyphs = id -> CffOutline.read(font, face, id);
         }
-        cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
-        name = optional(() -> NameTable.read(directory.open(NameTable.TAG)))
-                .flatMap(NameTable::fullName)
-                .orElseGet(() -> path().getFileName().toString());
         codePoints = findCodePoints();
         initialSelection = findInitialSelection();
     }
@@ -74,23 +56,28 @@ final class ViewerFont {
     }
 
     String name() {
-        return name;
+        return face.fullName().orElseGet(() -> path().getFileName().toString());
     }
 
     int unitsPerEm() {
-        return head.unitsPerEm();
+        return face.unitsPerEm();
     }
 
     int numGlyphs() {
-        return numGlyphs;
+        return face.numGlyphs();
     }
 
     boolean hasCharacters() {
-        return cmap.isPresent();
+        return face.hasCharacterMap();
     }
 
     GlyphData glyph(int glyphId) throws FontFormatException {
         return glyphs.read(glyphId);
+    }
+
+    GlyphRender render(int glyphId, RenderSettings settings) throws FontFormatException {
+        ScaledFont font = new ScaledFont(face, settings.pixelsPerEm());
+        return GlyphRender.createAtScale(glyph(glyphId), font.scale(), settings);
     }
 
     /** Returns a glyph worth showing first, preferably a common letter. */
@@ -125,7 +112,7 @@ final class ViewerFont {
     }
 
     private int glyphId(int codePoint) {
-        return cmap.map(table -> table.glyphId(codePoint)).orElse(0);
+        return face.glyphId(codePoint);
     }
 
     private int[] findCodePoints() {
@@ -167,19 +154,7 @@ final class ViewerFont {
         }
     }
 
-    private static <T> Optional<T> optional(TableParser<T> parser) {
-        try {
-            return Optional.of(parser.parse());
-        } catch (FontFormatException _) {
-            return Optional.empty();
-        }
-    }
-
     private interface GlyphSource {
         GlyphData read(int glyphId) throws FontFormatException;
-    }
-
-    private interface TableParser<T> {
-        T parse() throws FontFormatException;
     }
 }

@@ -64,7 +64,7 @@ final class ViewerFile {
     }
 
     ViewerFont openFace(int index) throws FontFormatException {
-        return new ViewerFont(this, index, file.directory(index));
+        return new ViewerFont(this, index, file.face(index));
     }
 
     Font cffFont(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {

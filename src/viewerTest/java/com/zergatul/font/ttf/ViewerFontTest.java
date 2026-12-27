@@ -72,6 +72,19 @@ class ViewerFontTest {
     }
 
     @Test
+    void scalesTheMaskAndOverlayUsingTheFacesUnitsPerEm() throws FontFormatException {
+        ViewerFont font = new TestFont().open();
+        GlyphRender render = font.render(2, new RenderSettings(20, 4, 1, 1, 0, 0));
+        assertEquals(0.02, render.scale());
+        assertEquals(2, render.placed().left());
+        assertEquals(-6, render.placed().top());
+        assertEquals(10, render.placed().mask().width());
+        assertEquals(10, render.placed().mask().height());
+        assertEquals(2, render.toCanvasX(100));
+        assertEquals(-6, render.toCanvasY(300));
+    }
+
+    @Test
     void readsGlyphs() throws FontFormatException {
         ViewerFont font = new TestFont().open();
         GlyphData square = font.glyph(2);

@@ -41,9 +41,9 @@ record GlyphData(
         }
     }
 
-    static GlyphData read(GlyfTable glyf, Optional<HmtxTable> hmtx, int glyphId) throws FontFormatException {
-        Glyph glyph = glyf.glyph(glyphId);
-        GlyphOutline outline = glyf.outline(glyphId);
+    static GlyphData read(FontFace face, int glyphId) throws FontFormatException {
+        Glyph glyph = face.glyph(glyphId);
+        GlyphOutline outline = face.outline(glyphId);
         String kind = switch (glyph) {
             case Glyph.Empty _ -> "empty";
             case SimpleGlyph _ -> "simple";
@@ -56,6 +56,6 @@ record GlyphData(
         };
         return new GlyphData(
                 glyphId, kind, outline, outline.bounds(), declaredBounds,
-                hmtx.map(table -> table.metrics(outline.metricsGlyphId())), ImpliedPoints.of(outline));
+                face.metrics(outline), ImpliedPoints.of(outline));
     }
 }

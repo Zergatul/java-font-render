@@ -1,0 +1,260 @@
+package com.zergatul.font.ttf;
+
+import com.zergatul.font.ttf.FontFace.OutlineFormat;
+import com.zergatul.font.ttf.GlyfTableTest.Data;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+import static com.zergatul.font.ttf.CompositeGlyphTest.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FontFaceTest {
+
+    private static final int NUM_GLYPHS = 5;
+
+    @Test
+    void readsEverythingFromAStandaloneFont() throws FontFormatException {
+        FontFace face = face(trueType());
+        assertEquals(2048, face.unitsPerEm());
+        assertEquals(NUM_GLYPHS, face.numGlyphs());
+        assertEquals(OutlineFormat.TRUETYPE, face.outlineFormat());
+        assertEquals(Optional.of("Test"), face.fullName());
+        assertEquals(new LineMetrics(LineMetrics.Source.HHEA, 1900, -500, 0), face.lineMetrics());
+    }
+
+    @Test
+    void mapsCharacters() throws FontFormatException {
+        FontFace face = face(trueType());
+        assertTrue(face.hasCharacterMap());
+        assertEquals(1, face.glyphId('A'));
+        assertEquals(2, face.glyphId('B'));
+        for (int missing : new int[] { 'C', -1, 0xD800, 0x110000 }) {
+            assertEquals(0, face.glyphId(missing));
+        }
+    }
+
+    @Test
+    void readsGlyphs() throws FontFormatException {
+        FontFace face = face(trueType());
+        assertInstanceOf(Glyph.Empty.class, face.glyph(0));
+        assertInstanceOf(SimpleGlyph.class, face.glyph(1));
+        assertInstanceOf(CompositeGlyph.class, face.glyph(2));
+        assertEquals(0, face.outline(0).contourCount());
+        assertEquals(11, face.outline(2).x(0));
+        assertEquals(22, face.outline(2).y(0));
+    }
+
+    @Test
+    void componentsCanProvideMetrics() throws FontFormatException {
+        FontFace face = face(trueType());
+        assertEquals(Optional.of(new GlyphMetrics(500, 0)), face.metrics(0));
+        assertEquals(Optional.of(new GlyphMetrics(600, -10)), face.metrics(1));
+        assertEquals(Optional.of(new GlyphMetrics(700, 20)), face.metrics(2)); // no USE_MY_METRICS
+        assertEquals(Optional.of(new GlyphMetrics(600, -10)), face.metrics(3));
+        assertEquals(face.metrics(3), face.metrics(face.outline(3)));
+    }
+
+    @Test
+    void malformedGlyphDoesNotAffectOthers() throws FontFormatException {
+        FontFace face = face(trueType());
+        assertThrows(FontFormatException.class, () -> face.glyph(4));
+        assertThrows(FontFormatException.class, () -> face.outline(4));
+        assertThrows(FontFormatException.class, () -> face.metrics(4));
+        assertEquals(1, face.outline(1).pointCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { -1, NUM_GLYPHS })
+    void rejectsUnknownGlyph(int glyphId) throws FontFormatException {
+        Map<String, byte[]> withoutMetrics = trueType();
+        withoutMetrics.remove("hmtx");
+        for (FontFace face : new FontFace[] { face(trueType()), face(cff("CFF ")), face(withoutMetrics) }) {
+            assertThrows(IndexOutOfBoundsException.class, () -> face.glyph(glyphId));
+            assertThrows(IndexOutOfBoundsException.class, () -> face.outline(glyphId));
+            assertThrows(IndexOutOfBoundsException.class, () -> face.metrics(glyphId));
+        }
+    }
+
+    @Test
+    void optionalTablesCanBeMissingOrMalformed() throws FontFormatException {
+        for (boolean missing : new boolean[] { true, false }) {
+            Map<String, byte[]> tables = trueType();
+            for (String tag : new String[] { "cmap", "hhea", "hmtx", "name", "OS/2" }) {
+                tables.put(tag, new byte[1]);
+                if (missing) {
+                    tables.remove(tag);
+                }
+            }
+            FontFace face = face(tables);
+            assertFalse(face.hasCharacterMap());
+            assertEquals(0, face.glyphId('A'));
+            assertEquals(Optional.empty(), face.fullName());
+            assertEquals(Optional.empty(), face.metrics(1));
+            assertEquals(Optional.empty(), face.metrics(4)); // malformed, but there is nothing to look up
+            assertEquals(Optional.empty(), face.metrics(face.outline(3)));
+            assertEquals(LineMetrics.Source.EM_SQUARE, face.lineMetrics().source());
+            assertEquals(1, face.outline(3).pointCount());
+        }
+    }
+
+    @Test
+    void lineMetricsDoNotDependOnGlyphMetrics() throws FontFormatException {
+        Map<String, byte[]> tables = trueType();
+        tables.remove("hmtx");
+        assertEquals(LineMetrics.Source.HHEA, face(tables).lineMetrics().source());
+    }
+
+    @Test
+    void lineMetricsHonorTheFontsPreference() throws FontFormatException {
+        Map<String, byte[]> tables = trueType();
+        tables.put("OS/2", Os2TableTest.table(4, 0x0080));
+        assertEquals(new LineMetrics(LineMetrics.Source.OS2_TYPOGRAPHIC, 1500, -500, 0), face(tables).lineMetrics());
+        tables.put("OS/2", Os2TableTest.table(4, 0));
+        assertEquals(LineMetrics.Source.HHEA, face(tables).lineMetrics().source());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "head", "maxp", "loca", "glyf" })
+    void requiresOutlineTables(String tag) {
+        Map<String, byte[]> tables = trueType();
+        tables.remove(tag);
+        FontFormatException e = assertThrows(FontFormatException.class, () -> face(tables));
+        assertTrue(e.getMessage().endsWith("required table '" + tag + "' is missing"), e.getMessage());
+    }
+
+    @Test
+    void cffFacesProvideEverythingExceptOutlines() throws FontFormatException {
+        for (OutlineFormat format : new OutlineFormat[] { OutlineFormat.CFF, OutlineFormat.CFF2 }) {
+            FontFace face = face(cff(format == OutlineFormat.CFF ? "CFF " : "CFF2"));
+            assertEquals(format, face.outlineFormat());
+            assertEquals(1, face.glyphId('A'));
+            assertEquals(Optional.of(new GlyphMetrics(700, 20)), face.metrics(2));
+            assertEquals(LineMetrics.Source.HHEA, face.lineMetrics().source());
+            FontFormatException e = assertThrows(FontFormatException.class, () -> face.outline(1));
+            assertEquals(format + " outlines are not supported", e.getMessage());
+            assertThrows(FontFormatException.class, () -> face.glyph(1));
+        }
+        Map<String, byte[]> tables = cff("CFF ");
+        tables.remove("CFF ");
+        assertThrows(FontFormatException.class, () -> face(tables));
+    }
+
+    @Test
+    void collectionFacesAreIndependent() throws FontFormatException {
+        Map<String, byte[]> other = trueType();
+        other.put("cmap", cmap('X', 'X', 3));
+        other.put("head", HeadTableTest.validTable().putShort(18, (short) 1000).array());
+        FontFile file = new FontFile(new FontReader(collection(trueType(), Map.of(), cff("CFF "), other)));
+        assertEquals(4, file.faceCount());
+        assertEquals(1, file.face(0).glyphId('A'));
+        assertThrows(FontFormatException.class, () -> file.face(1));
+        assertEquals(OutlineFormat.CFF, file.face(2).outlineFormat());
+        assertEquals(1000, file.face(3).unitsPerEm());
+        assertEquals(0, file.face(3).glyphId('A'));
+        assertEquals(3, file.face(3).glyphId('X'));
+        assertEquals(1, file.face(3).outline(3).pointCount());
+        assertThrows(IndexOutOfBoundsException.class, () -> file.face(4));
+    }
+
+    static FontFace face(Map<String, byte[]> tables) throws FontFormatException {
+        ByteBuffer file = ByteBuffer.allocate(size(tables));
+        write(file, tables);
+        return new FontFile(new FontReader(file.array())).face(0);
+    }
+
+    /**
+     * Creates a font with 2048 units per em. Glyph 0 is empty, glyph 1 is a point, glyphs 2 and 3 are composites
+     * of glyph 1, the last of which also uses its metrics, and glyph 4 is malformed.
+     */
+    static Map<String, byte[]> trueType() {
+        Data[] glyphs = {
+                new Data(),
+                new Data().header(1).int16(0).int16(0).int8(1).int16(1).int16(2),
+                new Data().header(-1).int16(XY).int16(1).int8(10, 20),
+                new Data().header(-1).int16(XY | USE_MY_METRICS).int16(1).int8(10, 20),
+                new Data().int16(1)
+        };
+        Data glyf = new Data();
+        ByteBuffer loca = ByteBuffer.allocate(4 * (NUM_GLYPHS + 1)).putInt(0);
+        for (Data glyph : glyphs) {
+            glyf.bytes(glyph.toArray());
+            loca.putInt(glyf.toArray().length);
+        }
+        Map<String, byte[]> tables = commonTables();
+        tables.put("maxp", MaxpTableTest.table(0x00010000, NUM_GLYPHS, 32));
+        tables.put("loca", loca.array());
+        tables.put("glyf", glyf.toArray());
+        return tables;
+    }
+
+    /** Creates a font with the same metrics and characters whose outlines cannot be read. */
+    private static Map<String, byte[]> cff(String tag) {
+        Map<String, byte[]> tables = commonTables();
+        tables.put("maxp", MaxpTableTest.table(0x00005000, NUM_GLYPHS, 6));
+        tables.put(tag, new byte[4]);
+        return tables;
+    }
+
+    private static Map<String, byte[]> commonTables() {
+        Map<String, byte[]> tables = new LinkedHashMap<>();
+        tables.put("head", HeadTableTest.validTable().array());
+        tables.put("hhea", HheaTableTest.validTable(3).array());
+        tables.put("hmtx", new Data()
+                .int16(500).int16(0).int16(600).int16(-10).int16(700).int16(20).int16(30).int16(40).toArray());
+        tables.put("cmap", cmap('A', 'B', 1));
+        tables.put("name", new Data()
+                .int16(0).int16(1).int16(18) // version, count, storage offset
+                .int16(3).int16(1).int16(0x0409).int16(4).int16(8).int16(0) // Windows, US English, full name
+                .bytes("Test".getBytes(StandardCharsets.UTF_16BE)).toArray());
+        return tables;
+    }
+
+    private static byte[] cmap(int first, int last, int glyphId) {
+        return ByteBuffer.allocate(40)
+                .putShort((short) 0).putShort((short) 1).putShort((short) 3).putShort((short) 10).putInt(12)
+                .putShort((short) 12).putShort((short) 0).putInt(28).putInt(0).putInt(1)
+                .putInt(first).putInt(last).putInt(glyphId).array();
+    }
+
+    @SafeVarargs
+    private static byte[] collection(Map<String, byte[]>... faces) {
+        int offset = 12 + 4 * faces.length;
+        int size = offset;
+        for (Map<String, byte[]> face : faces) {
+            size += size(face);
+        }
+        ByteBuffer file = ByteBuffer.allocate(size).putInt(0x74746366).putInt(0x00010000).putInt(faces.length);
+        for (Map<String, byte[]> face : faces) {
+            file.putInt(offset);
+            offset += size(face);
+        }
+        for (Map<String, byte[]> face : faces) {
+            write(file, face);
+        }
+        return file.array();
+    }
+
+    private static int size(Map<String, byte[]> tables) {
+        return 12 + 16 * tables.size() + tables.values().stream().mapToInt(table -> table.length).sum();
+    }
+
+    /** Writes a font at the current position. Table offsets are relative to the start of the buffer. */
+    private static void write(ByteBuffer file, Map<String, byte[]> tables) {
+        int offset = file.position() + 12 + 16 * tables.size();
+        file.putInt(tables.containsKey("glyf") || tables.containsKey("loca") ? 0x00010000 : 0x4F54544F);
+        file.putShort((short) tables.size()).putShort((short) 0).putInt(0);
+        for (var table : tables.entrySet()) {
+            byte[] data = table.getValue();
+            file.put(table.getKey().getBytes(StandardCharsets.US_ASCII)).putInt(0).putInt(offset).putInt(data.length);
+            offset += data.length;
+        }
+        tables.values().forEach(file::put);
+    }
+}

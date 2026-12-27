@@ -28,6 +28,37 @@ An outline can be traced as closed paths of straight lines and quadratic curves,
 
 Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. Large masks with many samples are slow, and total work is not limited.
 
+## Faces and sizes
+
+`FontFace` is a single face of a standalone font or a collection, independent of size. It combines the parsers above and provides character mapping, outlines, horizontal metrics and line metrics in font units. `ScaledFont` is a face at a positive, finite size in pixels per em, which does not have to be whole.
+
+```java
+FontFile file = new FontFile(FontReader.open(path));
+FontFace face = file.face(0);
+ScaledFont font = new ScaledFont(face, 16);
+
+GlyphOutline outline = face.outline(face.glyphId('g'));
+var metrics = font.metrics(outline);             // Optional, in pixels
+double lineHeight = font.lineMetrics().lineHeight();
+```
+
+- A face requires `head`, `maxp` and its outline tables. Other tables that are missing or malformed only make their own data unavailable. Without a supported `cmap`, all characters map to glyph 0. Without usable `hhea` and `hmtx` tables, there are no glyph metrics.
+- Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
+- CFF and CFF2 faces provide everything except outlines.
+- Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
+
+Line metrics are always available. The first usable entry in the following list supplies all three values. `LineMetrics.source()` reports which one was chosen.
+
+1. `OS/2` typographic metrics, if the font sets USE_TYPO_METRICS in table version 4 or later
+2. `hhea`
+3. `OS/2` typographic metrics without the flag
+4. `OS/2` Windows metrics, with no line gap
+5. One em, with a fifth of it below the baseline
+
+A source is usable if its table can be read, its ascender is at or above the baseline, its descender is at or below it, and they are not both zero. Windows ascent and descent are unsigned distances, so the descent is negated.
+
+In font coordinates y points up. The ascender is positive or zero, and the descender is negative or zero. A negative line gap counts as zero. The line height is `ascender - descender + lineGap`. On a canvas, where y points down, add it to a baseline to get the next one.
+
 ## Glyph positioning
 
 Sampling quality and positioning precision are independent. This example uses 8Ã—8 samples per pixel and allows quarter-pixel horizontal positions on whole-pixel baselines.
@@ -36,7 +67,7 @@ Sampling quality and positioning precision are independent. This example uses 8Ã
 Rasterizer rasterizer = new SupersamplingRasterizer(8);
 SubpixelPositioning positioning = new SubpixelPositioning(4, 1);
 var position = positioning.resolve(x, baselineY);
-PlacedMask placed = rasterizer.rasterizeAt(outline, scale, position);
+PlacedMask placed = rasterizer.rasterizeAt(outline, font.scale(), position);
 ```
 
 Resolve each glyph from the original pen position. Adding advances to rounded positions accumulates spacing errors.

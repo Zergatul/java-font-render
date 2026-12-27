@@ -19,8 +19,8 @@ class GlyphPainterTest {
     private static final int SIZE = 240;
 
     // The square is 4 pixels wide and high. Its top left corner is at (4.75, -4.5).
-    private static final GlyphRender RENDER = GlyphRender.create(
-            GlyphRenderTest.square(1, 0), 1, new RenderSettings(4, 2, 4, 2, 0.75, -0.5));
+    private static final GlyphRender RENDER = GlyphRenderTest.render(
+            GlyphRenderTest.square(1, 0), new RenderSettings(4, 2, 4, 2, 0.75, -0.5));
 
     @ParameterizedTest
     @CsvSource({ "20, 1", "17.3, 1", "11.7, 1.5", "2, 1", "1, 2" })

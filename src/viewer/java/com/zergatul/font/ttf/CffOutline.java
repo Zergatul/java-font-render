@@ -24,11 +24,11 @@ final class CffOutline {
     }
 
     /** The font is sized to one pixel per font unit. Select by ID to avoid shaping or fallback. */
-    static GlyphData read(Font font, int id, String format, Optional<HmtxTable> hmtx) throws FontFormatException {
+    static GlyphData read(Font font, FontFace face, int id) throws FontFormatException {
         Shape path = font.createGlyphVector(CONTEXT, new int[] { id }).getGlyphOutline(0);
         GlyphOutline outline = convert(path, font.getSize(), id);
-        return new GlyphData(id, format + " (AWT → quadratic)", outline, outline.bounds(), Optional.empty(),
-                hmtx.map(table -> table.metrics(id)), GlyphData.ImpliedPoints.of(outline));
+        return new GlyphData(id, face.outlineFormat() + " (AWT → quadratic)", outline, outline.bounds(),
+                Optional.empty(), face.metrics(outline), GlyphData.ImpliedPoints.of(outline));
     }
 
     static GlyphOutline convert(Shape path, int unitsPerEm, int id) throws FontFormatException {

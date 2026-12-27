@@ -15,6 +15,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GlyphRenderTest {
 
+    /** Synthetic outlines use one unit per em. */
+    static GlyphRender render(GlyphData glyph, RenderSettings settings) {
+        return GlyphRender.createAtScale(glyph, settings.pixelsPerEm(), settings);
+    }
+
     /** Creates a square with 1 unit per side from the given corner. */
     static GlyphData square(double x, double y) {
         return glyph(new boolean[] { true, true, true, true },
@@ -30,7 +35,7 @@ class GlyphRenderTest {
     @Test
     void geometryMatchesTheMask() {
         // 4 pixels per unit, at the resolved origin (0.75, -0.5)
-        GlyphRender render = GlyphRender.create(square(1, 0), 1, new RenderSettings(4, 8, 4, 2, 0.8, -0.6));
+        GlyphRender render = render(square(1, 0), new RenderSettings(4, 8, 4, 2, 0.8, -0.6));
         assertEquals(0.75, render.originX());
         assertEquals(-0.5, render.originY());
         assertEquals(4.75, render.toCanvasX(1));
@@ -52,7 +57,7 @@ class GlyphRenderTest {
     @Test
     void refusesExcessiveWork() {
         RenderSettings settings = new RenderSettings(1024, 64, UNRESTRICTED, UNRESTRICTED, 0.25, 0.5);
-        GlyphRender render = GlyphRender.create(square(0, 0), 1, settings);
+        GlyphRender render = render(square(0, 0), settings);
         assertTrue(render.problem().isPresent());
         assertEquals(OptionalInt.empty(), render.coverageAt(0, 0));
         assertEquals(0, render.placed().mask().width());
@@ -60,7 +65,7 @@ class GlyphRenderTest {
         assertEquals(1024.25, render.toCanvasX(1));
         assertEquals(new Rectangle2D.Double(0, 0, 1, 1), render.path().getBounds2D());
 
-        assertTrue(GlyphRender.create(square(0, 0), 1, new RenderSettings(1024, 8, 1, 1, 0, 0)).problem().isEmpty());
+        assertTrue(render(square(0, 0), new RenderSettings(1024, 8, 1, 1, 0, 0)).problem().isEmpty());
     }
 
     @Test
@@ -75,18 +80,18 @@ class GlyphRenderTest {
             onCurve[i] = true;
         }
         GlyphData glyph = glyph(onCurve, xs, ys);
-        assertTrue(GlyphRender.create(glyph, 1, new RenderSettings(256, 16, 1, 1, 0, 0)).problem().isPresent());
-        assertTrue(GlyphRender.create(glyph, 1, new RenderSettings(16, 1, 1, 1, 0, 0)).problem().isEmpty());
+        assertTrue(render(glyph, new RenderSettings(256, 16, 1, 1, 0, 0)).problem().isPresent());
+        assertTrue(render(glyph, new RenderSettings(16, 1, 1, 1, 0, 0)).problem().isEmpty());
     }
 
     @Test
     void refusesHugeMasks() {
         GlyphData glyph = glyph(new boolean[] { true, true, true },
                 new double[] { 0, 30, 0 }, new double[] { 0, 30, 30 });
-        assertTrue(GlyphRender.create(glyph, 1, new RenderSettings(1000, 1, 1, 1, 0, 0)).problem().isPresent());
+        assertTrue(render(glyph, new RenderSettings(1000, 1, 1, 1, 0, 0)).problem().isPresent());
         GlyphData wide = glyph(new boolean[] { true, true, true },
                 new double[] { 0, 9, 0 }, new double[] { 0, 0.1, 0.1 });
-        assertTrue(GlyphRender.create(wide, 1, new RenderSettings(1000, 1, 1, 1, 0, 0)).problem().isPresent());
+        assertTrue(render(wide, new RenderSettings(1000, 1, 1, 1, 0, 0)).problem().isPresent());
     }
 
     @Test
@@ -95,7 +100,7 @@ class GlyphRenderTest {
                 new int[0], new boolean[0], new double[0], new double[0], false, 0);
         GlyphData empty = new GlyphData(1, "empty", outline, outline.bounds(), Optional.empty(), Optional.empty(),
                 GlyphData.ImpliedPoints.of(outline));
-        GlyphRender render = GlyphRender.create(empty, 1, new RenderSettings(16, 8, 4, 1, 0, 0));
+        GlyphRender render = render(empty, new RenderSettings(16, 8, 4, 1, 0, 0));
         assertEquals(Optional.empty(), render.problem());
         assertEquals(OptionalInt.of(0), render.coverageAt(0, 0));
         assertEquals(new OutlineBounds(-1, -13, 1, 1), render.viewArea());
@@ -104,10 +109,10 @@ class GlyphRenderTest {
     @Test
     void viewAreaDoesNotFollowThePosition() {
         OutlineBounds expected = new OutlineBounds(-1, -9, 13, 1); // from the origin to the advance of 3 units
-        assertEquals(expected, GlyphRender.create(
-                square(1, 1), 1, new RenderSettings(4, 1, 4, 4, 0, 0)).viewArea());
-        assertEquals(expected, GlyphRender.create(
-                square(1, 1), 1, new RenderSettings(4, 1, 4, 4, 1, -1)).viewArea());
+        assertEquals(expected, render(
+                square(1, 1), new RenderSettings(4, 1, 4, 4, 0, 0)).viewArea());
+        assertEquals(expected, render(
+                square(1, 1), new RenderSettings(4, 1, 4, 4, 1, -1)).viewArea());
     }
 
     @Test

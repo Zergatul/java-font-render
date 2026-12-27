@@ -382,7 +382,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         RenderSettings settings = controls.settings();
         controls.showOrigins(settings);
         renderTask.submit(
-                () -> GlyphRender.create(font.glyph(selection.glyphId()), font.unitsPerEm(), settings),
+                () -> font.render(selection.glyphId(), settings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }

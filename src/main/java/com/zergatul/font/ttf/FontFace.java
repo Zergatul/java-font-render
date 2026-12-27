@@ -1,0 +1,152 @@
+package com.zergatul.font.ttf;
+
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * A single face of a standalone font or a collection, independent of size. All measurements are in font units.
+ *
+ * <p>{@code head}, {@code maxp} and the tables with outlines are required. Other tables that are missing or malformed
+ * only make their own data unavailable. Glyphs are parsed on every request, so a malformed one does not affect the
+ * others.
+ *
+ * <p>CFF outlines are not supported yet, but such faces still provide everything else. Variable fonts are used at
+ * their default settings.
+ */
+final class FontFace {
+
+    enum OutlineFormat { TRUETYPE, CFF, CFF2 }
+
+    private final int unitsPerEm;
+    private final int numGlyphs;
+    private final OutlineFormat outlineFormat;
+    private final Optional<GlyfTable> glyf; // empty for CFF outlines
+    private final Optional<CmapTable> cmap;
+    private final Optional<HmtxTable> hmtx;
+    private final LineMetrics lineMetrics;
+    private final Optional<String> fullName;
+
+    private FontFace(TableDirectory directory) throws FontFormatException {
+        HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
+        FontReader profile = directory.open(MaxpTable.TAG);
+        MaxpTable maxp = directory.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
+        unitsPerEm = head.unitsPerEm();
+        numGlyphs = maxp.numGlyphs();
+        if (directory.isCff()) {
+            boolean isCff2 = directory.find("CFF2").isPresent();
+            directory.open(isCff2 ? "CFF2" : "CFF "); // only checks that the table is there
+            outlineFormat = isCff2 ? OutlineFormat.CFF2 : OutlineFormat.CFF;
+            glyf = Optional.empty();
+        } else {
+            FontReader glyfReader = directory.open(GlyfTable.TAG);
+            LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
+            outlineFormat = OutlineFormat.TRUETYPE;
+            glyf = Optional.of(new GlyfTable(glyfReader, loca));
+        }
+        cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
+        Optional<HheaTable> hhea = optional(() -> HheaTable.read(directory.open(HheaTable.TAG)));
+        hmtx = hhea.flatMap(table -> optional(
+                () -> HmtxTable.read(directory.open(HmtxTable.TAG), table, maxp)));
+        Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
+        lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
+        fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
+    }
+
+    static FontFace read(TableDirectory directory) throws FontFormatException {
+        return new FontFace(directory);
+    }
+
+    int unitsPerEm() {
+        return unitsPerEm;
+    }
+
+    int numGlyphs() {
+        return numGlyphs;
+    }
+
+    OutlineFormat outlineFormat() {
+        return outlineFormat;
+    }
+
+    /** Returns the preferred full name, or empty if the font has no usable one. */
+    Optional<String> fullName() {
+        return fullName;
+    }
+
+    /** Tells whether the font has a supported Unicode mapping. Without one, every character maps to glyph 0. */
+    boolean hasCharacterMap() {
+        return cmap.isPresent();
+    }
+
+    /** Returns the glyph ID of a Unicode code point, or 0 (.notdef) if the font does not have the character. */
+    int glyphId(int codePoint) {
+        return cmap.map(table -> table.glyphId(codePoint)).orElse(0);
+    }
+
+    /**
+     * Returns a glyph description as stored in the font, without resolving its components.
+     *
+     * @throws FontFormatException       if the glyph is malformed or its outline format is not supported
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    Glyph glyph(int glyphId) throws FontFormatException {
+        Objects.checkIndex(glyphId, numGlyphs);
+        return requireGlyf().glyph(glyphId);
+    }
+
+    /**
+     * Returns the outline of a glyph with all of its components combined.
+     *
+     * @throws FontFormatException       if the glyph is malformed or its outline format is not supported
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    GlyphOutline outline(int glyphId) throws FontFormatException {
+        Objects.checkIndex(glyphId, numGlyphs);
+        return requireGlyf().outline(glyphId);
+    }
+
+    /**
+     * Returns the horizontal metrics of a glyph, or empty if the font has no usable ones. A component of a composite
+     * glyph can provide them, see {@link GlyphOutline#metricsGlyphId()}.
+     *
+     * <p>This resolves the outline to find that component. Use {@link #metrics(GlyphOutline)} if it is already known.
+     *
+     * @throws FontFormatException       if the font has metrics, but the glyph is malformed
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    Optional<GlyphMetrics> metrics(int glyphId) throws FontFormatException {
+        Objects.checkIndex(glyphId, numGlyphs);
+        if (hmtx.isEmpty()) {
+            return Optional.empty();
+        }
+        // CFF glyphs always have their own metrics.
+        int metricsGlyphId = glyf.isPresent() ? glyf.get().outline(glyphId).metricsGlyphId() : glyphId;
+        return Optional.of(hmtx.get().metrics(metricsGlyphId));
+    }
+
+    /** Returns the metrics that apply to an outline of this face, or empty if the font has no usable ones. */
+    Optional<GlyphMetrics> metrics(GlyphOutline outline) {
+        return hmtx.map(table -> table.metrics(outline.metricsGlyphId()));
+    }
+
+    /** Returns the default line metrics. They are always available, see {@link LineMetrics} for their source. */
+    LineMetrics lineMetrics() {
+        return lineMetrics;
+    }
+
+    private GlyfTable requireGlyf() throws FontFormatException {
+        return glyf.orElseThrow(() -> new FontFormatException(outlineFormat + " outlines are not supported"));
+    }
+
+    private static <T> Optional<T> optional(TableParser<T> parser) {
+        try {
+            return Optional.of(parser.parse());
+        } catch (FontFormatException _) {
+            return Optional.empty();
+        }
+    }
+
+    private interface TableParser<T> {
+        T parse() throws FontFormatException;
+    }
+}

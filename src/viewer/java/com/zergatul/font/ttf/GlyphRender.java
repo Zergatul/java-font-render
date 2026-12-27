@@ -26,8 +26,7 @@ record GlyphRender(
     /** Largest number of pixels in a mask. The rasterizer itself allows more than is useful on a screen. */
     static final int MAX_PIXELS = 1 << 24;
 
-    static GlyphRender create(GlyphData glyph, int unitsPerEm, RenderSettings settings) {
-        double scale = (double) settings.pixelsPerEm() / unitsPerEm;
+    static GlyphRender createAtScale(GlyphData glyph, double scale, RenderSettings settings) {
         GlyphPosition position = settings.position();
         PlacedMask placed = position.place(CoverageMask.EMPTY);
         Optional<String> problem = checkWorkload(glyph, scale, settings.samplesPerAxis());

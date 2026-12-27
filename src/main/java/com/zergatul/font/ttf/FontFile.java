@@ -39,4 +39,9 @@ final class FontFile {
         long offset = offsets == null ? 0 : offsets.slice(4L * index, 4, "face offset").readUInt32();
         return TableDirectory.read(file, offset);
     }
+
+    /** Reads a face. A malformed one does not affect the others. */
+    FontFace face(int index) throws FontFormatException {
+        return FontFace.read(directory(index));
+    }
 }
