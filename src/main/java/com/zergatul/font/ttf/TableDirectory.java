@@ -21,11 +21,13 @@ final class TableDirectory {
 
     private final FontReader file;
     private final FontReader header;
+    private final boolean cff;
     private final Map<String, TableRecord> records;
 
-    private TableDirectory(FontReader file, FontReader header, Map<String, TableRecord> records) {
+    private TableDirectory(FontReader file, FontReader header, boolean cff, Map<String, TableRecord> records) {
         this.file = file;
         this.header = header;
+        this.cff = cff;
         this.records = records;
     }
 
@@ -36,7 +38,13 @@ final class TableDirectory {
      */
     static TableDirectory read(FontReader file, long directoryOffset) throws FontFormatException {
         FontReader header = file.slice(directoryOffset, HEADER_SIZE, "table directory header");
-        checkVersion(header);
+        int version = header.readInt32();
+        boolean cff = switch (version) {
+            case VERSION_TRUETYPE, VERSION_APPLE_TRUETYPE -> false;
+            case VERSION_CFF -> true;
+            case VERSION_COLLECTION -> throw header.error(0, "expected a single font, found a font collection");
+            default -> throw header.error(0, String.format("unsupported sfnt version 0x%08X", version));
+        };
         int numTables = header.readUInt16();
         // searchRange, entrySelector and rangeShift are derived from numTables, so there is no need to trust them.
 
@@ -51,17 +59,11 @@ final class TableDirectory {
                 throw reader.error(recordOffset, "duplicate table '" + record.tag() + "'");
             }
         }
-        return new TableDirectory(file, header, Collections.unmodifiableMap(records));
+        return new TableDirectory(file, header, cff, Collections.unmodifiableMap(records));
     }
 
-    private static void checkVersion(FontReader header) throws FontFormatException {
-        int version = header.readInt32();
-        switch (version) {
-            case VERSION_TRUETYPE, VERSION_APPLE_TRUETYPE -> {}
-            case VERSION_CFF -> throw header.error(0, "fonts with CFF outlines are not supported");
-            case VERSION_COLLECTION -> throw header.error(0, "expected a single font, found a font collection");
-            default -> throw header.error(0, String.format("unsupported sfnt version 0x%08X", version));
-        }
+    boolean isCff() {
+        return cff;
     }
 
     /** Returns all records in file order, including tables unknown to this library. */

@@ -46,6 +46,10 @@ final class TestFont {
     }
 
     ViewerFont open() throws FontFormatException {
+        return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
+    }
+
+    byte[] bytes() {
         int size = 12 + tables.size() * 16 + tables.values().stream().mapToInt(ByteBuffer::capacity).sum();
         ByteBuffer file = ByteBuffer.allocate(size);
         file.putInt(0x00010000).putShort((short) tables.size()).position(12);
@@ -56,7 +60,7 @@ final class TestFont {
             file.put(offset, data);
             offset += data.length;
         }
-        return new ViewerFont(Path.of("test.ttf"), new FontReader(file.array()));
+        return file.array();
     }
 
     private static ByteBuffer square(int x, int y, int size) {

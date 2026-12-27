@@ -30,11 +30,14 @@ class InstalledFontsTest {
         Path beta = Files.createFile(system.resolve("beta.ttf"));
         Path gamma = Files.createFile(system.resolve("Gamma.TTF"));
         Path alpha = Files.createFile(user.resolve("Alpha.ttf"));
-        Files.createFile(system.resolve("collection.ttc"));
+        Path collection = Files.createFile(system.resolve("collection.TtC"));
+        Path openType = Files.createFile(user.resolve("OpenType.OTF"));
+        Path mixed = Files.createFile(system.resolve("mixed.otc"));
+        Files.createFile(system.resolve("unsupported.woff"));
         Files.createDirectory(system.resolve("directory.ttf"));
 
         List<Path> fonts = InstalledFonts.list(List.of(system, root.resolve("missing"), user));
-        assertEquals(List.of(alpha, beta, gamma), fonts);
+        assertEquals(List.of(alpha, beta, collection, gamma, mixed, openType), fonts);
         assertEquals(List.of(gamma), InstalledFonts.filter(fonts, " gam"));
         assertEquals(fonts, InstalledFonts.filter(fonts, ""));
     }

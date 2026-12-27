@@ -1,13 +1,14 @@
 package com.zergatul.font.ttf;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
- * Font file opened in the viewer.
+ * A single face opened in the viewer.
  *
  * <p>Only the tables needed for outlines are required. Without a supported character mapping glyphs can still be
  * selected by ID, and without metrics they are shown without an advance.
@@ -17,40 +18,59 @@ final class ViewerFont {
     private static final int NO_CODE_POINT = -1;
     private static final int PREFERRED_CODE_POINT = 'g'; // has curves, a counter and a descender
 
-    private final Path path;
+    private final ViewerFile file;
+    private final int faceIndex;
     private final String name;
     private final HeadTable head;
-    private final GlyfTable glyf;
-    private final Optional<HmtxTable> hmtx;
+    private final GlyphSource glyphs;
+    private final int numGlyphs;
     private final Optional<CmapTable> cmap;
     private final int[] codePoints; // the lowest one of each glyph
     private final GlyphSelection initialSelection;
 
     /** Reads the font and prepares lookups. This can take a while for large fonts. */
     static ViewerFont open(Path path) throws IOException {
-        return new ViewerFont(path, FontReader.open(path));
+        return new ViewerFile(path, Files.readAllBytes(path)).firstReadableFace();
     }
 
-    ViewerFont(Path path, FontReader file) throws FontFormatException {
-        this.path = path;
-        TableDirectory directory = TableDirectory.read(file, 0);
+    ViewerFont(ViewerFile file, int faceIndex, TableDirectory directory) throws FontFormatException {
+        this.file = file;
+        this.faceIndex = faceIndex;
         head = HeadTable.read(directory.open(HeadTable.TAG));
-        MaxpTable maxp = MaxpTable.read(directory.open(MaxpTable.TAG));
-        FontReader glyfReader = directory.open(GlyfTable.TAG);
-        LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
-        glyf = new GlyfTable(glyfReader, loca);
-        hmtx = optional(() -> HmtxTable.read(
+        FontReader profile = directory.open(MaxpTable.TAG);
+        MaxpTable maxp = directory.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
+        numGlyphs = maxp.numGlyphs();
+        var hmtx = optional(() -> HmtxTable.read(
                 directory.open(HmtxTable.TAG), HheaTable.read(directory.open(HheaTable.TAG)), maxp));
+        if (directory.isCff()) {
+            String tag = directory.find("CFF2").isPresent() ? "CFF2" : "CFF ";
+            directory.open(tag);
+            var font = file.cffFont(faceIndex, numGlyphs, head.unitsPerEm());
+            glyphs = id -> CffOutline.read(font, id, tag.strip(), hmtx);
+        } else {
+            FontReader glyfReader = directory.open(GlyfTable.TAG);
+            LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
+            GlyfTable glyf = new GlyfTable(glyfReader, loca);
+            glyphs = id -> GlyphData.read(glyf, hmtx, id);
+        }
         cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
         name = optional(() -> NameTable.read(directory.open(NameTable.TAG)))
                 .flatMap(NameTable::fullName)
-                .orElseGet(() -> path.getFileName().toString());
+                .orElseGet(() -> path().getFileName().toString());
         codePoints = findCodePoints();
         initialSelection = findInitialSelection();
     }
 
     Path path() {
-        return path;
+        return file.path();
+    }
+
+    ViewerFile file() {
+        return file;
+    }
+
+    int faceIndex() {
+        return faceIndex;
     }
 
     String name() {
@@ -62,7 +82,7 @@ final class ViewerFont {
     }
 
     int numGlyphs() {
-        return glyf.numGlyphs();
+        return numGlyphs;
     }
 
     boolean hasCharacters() {
@@ -70,7 +90,7 @@ final class ViewerFont {
     }
 
     GlyphData glyph(int glyphId) throws FontFormatException {
-        return GlyphData.read(glyf, hmtx, glyphId);
+        return glyphs.read(glyphId);
     }
 
     /** Returns a glyph worth showing first, preferably a common letter. */
@@ -141,11 +161,7 @@ final class ViewerFont {
 
     private boolean hasContours(int glyphId) {
         try {
-            return switch (glyf.glyph(glyphId)) {
-                case Glyph.Empty _ -> false;
-                case SimpleGlyph simple -> simple.contourCount() > 0;
-                case CompositeGlyph _ -> true;
-            };
+            return glyph(glyphId).outline().contourCount() > 0;
         } catch (FontFormatException _) {
             return false;
         }
@@ -157,6 +173,10 @@ final class ViewerFont {
         } catch (FontFormatException _) {
             return Optional.empty();
         }
+    }
+
+    private interface GlyphSource {
+        GlyphData read(int glyphId) throws FontFormatException;
     }
 
     private interface TableParser<T> {

@@ -49,14 +49,16 @@ Only the fractions affect rasterization. For the same outline, scale, rasterizer
 
 ## Glyph viewer
 
-The viewer is a desktop tool for inspecting how a single glyph is rasterized. It parses the font file with this library, and everything drawn as pixels is a coverage mask from `SupersamplingRasterizer`. AWT is used only for the interface. The viewer is not part of the library artifact.
+The viewer is a desktop tool for inspecting how a single glyph is rasterized. Every glyph's pixels come from `SupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
 
 ```powershell
 .\gradlew.bat viewer
 .\gradlew.bat viewer --args="'C:\My Fonts\Example.ttf'"
 ```
 
-Without an argument it opens a common Windows font, such as Segoe UI. `Installed fonts…` lists the `.ttf` files in the Windows font directories by file name, and `Open file…` accepts any other one.
+Without an argument it opens a common Windows font, such as Segoe UI. Both `Installed fonts…` and `Open file…` offer `.ttf`, `.otf`, `.ttc` and `.otc` files. For collections the viewer opens the first readable face. The drop-down in the header switches faces while keeping the selected character when possible. The viewer accepts up to 4,096 faces per file.
+
+The viewer checks the format of each face inside the file. For TrueType outlines it uses the library's own `glyf` parser. For CFF and CFF2 it asks AWT for the glyph path at the default variation settings and approximates cubic curves with quadratics. This requires a font the JDK can load. The status line marks converted glyphs. Their points and bounds describe the converted path, and there is no TrueType glyph header box. The conversion adds at most 1/64 pixel of error relative to the AWT path at 1024 pixels per em.
 
 | Action | Input |
 | --- | --- |

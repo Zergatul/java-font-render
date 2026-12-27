@@ -138,8 +138,14 @@ class TableDirectoryTest {
     }
 
     @Test
+    void identifiesCffDirectories() throws IOException {
+        ByteBuffer font = ByteBuffer.allocate(12);
+        putHeader(font, 0x4F54544F, 0);
+        assertTrue(read(font, 0).isCff());
+    }
+
+    @Test
     void rejectsUnsupportedVersions() {
-        assertVersionRejected(0x4F54544F, "CFF");
         assertVersionRejected(0x74746366, "collection");
         assertVersionRejected(0xDEADBEEF, "0xDEADBEEF");
     }

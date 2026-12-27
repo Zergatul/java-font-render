@@ -40,7 +40,7 @@ final class InstalledFonts {
         return directories;
     }
 
-    /** Lists .ttf files sorted by name. Directories that cannot be read are skipped. */
+    /** Lists font files sorted by name. Directories that cannot be read are skipped. */
     static List<Path> list(List<Path> directories) {
         List<Path> fonts = new ArrayList<>();
         for (Path directory : directories) {
@@ -73,7 +73,9 @@ final class InstalledFonts {
     }
 
     private static boolean isFont(Path path) {
-        return lowerCaseName(path).endsWith(".ttf") && Files.isRegularFile(path);
+        String name = lowerCaseName(path);
+        return (name.endsWith(".ttf") || name.endsWith(".ttc") || name.endsWith(".otf") || name.endsWith(".otc"))
+                && Files.isRegularFile(path);
     }
 
     private static String lowerCaseName(Path path) {

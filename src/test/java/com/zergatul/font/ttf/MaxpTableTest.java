@@ -21,6 +21,13 @@ class MaxpTableTest {
     }
 
     @Test
+    void cffUsesTheShortProfile() throws FontFormatException {
+        assertEquals(40000, MaxpTable.readCff(new FontReader(table(0x00005000, 40000, 6))).numGlyphs());
+        assertThrows(FontFormatException.class, () -> MaxpTable.readCff(new FontReader(table(0x00010000, 1, 32))));
+        assertThrows(FontFormatException.class, () -> MaxpTable.readCff(new FontReader(table(0x00005000, 0, 6))));
+    }
+
+    @Test
     void requiresGlyphZero() {
         assertThrows(FontFormatException.class, () -> read(table(0x00010000, 0, 32)));
     }

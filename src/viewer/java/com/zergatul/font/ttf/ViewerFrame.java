@@ -3,7 +3,9 @@ package com.zergatul.font.ttf;
 import javax.swing.AbstractAction;
 import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
+import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -49,6 +51,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private final JLabel fontName = Theme.label("No font", Theme.TEXT);
     private final JLabel fontDetails = Theme.label(" ", Theme.MUTED);
+    private final JComboBox<String> faces = new JComboBox<>();
     private final JLabel status = new JLabel(" ");
     private final JLabel readout = Theme.label(" ", Theme.MUTED);
     private final JLabel zoom = new JLabel("100%", SwingConstants.CENTER);
@@ -67,7 +70,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         controls = new ControlPanel(this);
         controls.showSelection(null, null);
         canvas.setOverlays(controls.visibleOverlays());
-        canvas.clear("Open a .ttf font to begin");
+        canvas.clear("Open a font to begin");
 
         JScrollPane side = new JScrollPane(
                 controls, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
@@ -114,10 +117,19 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         JButton installed = Theme.describe(
                 new JButton("Installed fonts…"), "Installed fonts", "Choose a Windows font file (Ctrl+I)");
         installed.addActionListener(_ -> chooseInstalledFont());
-        JButton open = Theme.describe(new JButton("Open file…"), "Open file", "Open a .ttf file (Ctrl+O)");
+        JButton open = Theme.describe(new JButton("Open file…"), "Open file", "Open a font or collection (Ctrl+O)");
         open.addActionListener(_ -> chooseFile());
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 5));
         buttons.setOpaque(false);
+        Theme.describe(faces, "Collection face", "Choose a face from this collection");
+        faces.setPreferredSize(new Dimension(224, installed.getPreferredSize().height + 4));
+        faces.setVisible(false);
+        faces.addActionListener(_ -> {
+            if (faces.isEnabled() && faces.getSelectedIndex() >= 0) {
+                openFace(faces.getSelectedIndex());
+            }
+        });
+        buttons.add(faces);
         for (JButton button : List.of(installed, open)) {
             button.setMargin(new Insets(4, 12, 4, 12));
             buttons.add(button);
@@ -207,11 +219,12 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         fontTask.submit(
                 () -> InstalledFonts.preferred(listInstalledFonts()),
                 preferred -> preferred.ifPresentOrElse(this::openFont,
-                        () -> showStatus("No installed .ttf files found", Theme.MUTED, Theme.PANEL)),
+                        () -> showStatus("No installed fonts found", Theme.MUTED, Theme.PANEL)),
                 e -> showFontError("Cannot list installed fonts", e));
     }
 
     private void openFont(Path file) {
+        faces.setEnabled(false);
         showStatus("Opening " + file.getFileName() + "…", Theme.MUTED, Theme.PANEL);
         fontTask.submit(
                 () -> ViewerFont.open(file),
@@ -219,12 +232,28 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 e -> showFontError("Cannot open " + file.getFileName(), e));
     }
 
+    private void openFace(int index) {
+        ViewerFile file = font.file();
+        faces.setEnabled(false);
+        showStatus("Opening face " + (index + 1) + "…", Theme.MUTED, Theme.PANEL);
+        fontTask.submit(
+                () -> file.openFace(index),
+                this::fontOpened,
+                e -> showFontError("Cannot open face " + (index + 1), e));
+    }
+
     private void fontOpened(ViewerFont opened) {
         // Keep the character to make it easy to compare fonts. A glyph ID means nothing in another font.
         GlyphSelection next = font == null || !opened.hasCharacters() || selection.codePoint().isEmpty()
                 ? opened.initialSelection()
                 : opened.selectCodePoint(selection.codePoint().getAsInt());
+        if (font == null || font.file() != opened.file()) {
+            List<String> labels = opened.file().faceLabels();
+            faces.setModel(new DefaultComboBoxModel<>(labels.toArray(String[]::new)));
+            faces.setVisible(!labels.isEmpty());
+        }
         font = opened;
+        restoreFaceSelection();
         fontName.setText(font.name());
         fontDetails.setText(String.format(Locale.US, "%s  ·  %,d glyphs  ·  %,d units per em",
                 font.path().getFileName(), font.numGlyphs(), font.unitsPerEm()));
@@ -233,7 +262,16 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         select(next);
     }
 
+    private void restoreFaceSelection() {
+        faces.setEnabled(false);
+        if (faces.getItemCount() > 0) {
+            faces.setSelectedIndex(font.faceIndex());
+        }
+        faces.setEnabled(true);
+    }
+
     private void showFontError(String message, Throwable cause) {
+        restoreFaceSelection();
         showStatus(message + ": " + describe(cause), Theme.ERROR, Theme.ERROR_BACKGROUND);
     }
 
@@ -250,7 +288,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         JFileChooser chooser = new JFileChooser(directory == null ? null : directory.toFile());
         chooser.setDialogTitle("Open font");
         chooser.setAcceptAllFileFilterUsed(true);
-        chooser.setFileFilter(new FileNameExtensionFilter("TrueType fonts (*.ttf)", "ttf"));
+        chooser.setFileFilter(new FileNameExtensionFilter(
+                "Font files (*.ttf, *.ttc, *.otf, *.otc)", "ttf", "ttc", "otf", "otc"));
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             File file = chooser.getSelectedFile();
             directory = file.toPath().toAbsolutePath().getParent();
@@ -260,8 +299,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void chooseInstalledFont() {
         fontTask.submit(ViewerFrame::listInstalledFonts, fonts -> {
+            restoreFaceSelection();
             if (fonts.isEmpty()) {
-                showStatus("No installed .ttf files found", Theme.WARNING, Theme.WARNING_BACKGROUND);
+                showStatus("No installed fonts found", Theme.WARNING, Theme.WARNING_BACKGROUND);
                 return;
             }
             InstalledFontsDialog.choose(this, fonts, font == null ? null : font.path()).ifPresent(this::openFont);
