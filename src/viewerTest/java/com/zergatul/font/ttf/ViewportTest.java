@@ -44,9 +44,19 @@ class ViewportTest {
     }
 
     @Test
-    void fitLimitsTheZoom() {
+    void fitLimitsMagnification() {
         assertEquals(Viewport.MAX_ZOOM, Viewport.fit(new OutlineBounds(1, 1, 1, 1), 300, 120, 10).zoom());
-        assertEquals(Viewport.MIN_ZOOM, Viewport.fit(new OutlineBounds(0, 0, 1e6, 1), 300, 120, 10).zoom());
-        assertEquals(Viewport.MIN_ZOOM, Viewport.fit(new OutlineBounds(0, 0, 100, 100), 5, 5, 10).zoom());
+        assertEquals(0.01, Viewport.fit(new OutlineBounds(0, 0, 100, 100), 5, 5, 10).zoom());
+    }
+
+    @Test
+    void longLinesFitAndCanZoomBackOutAfterPanning() {
+        Viewport fit = Viewport.fit(new OutlineBounds(0, 0, 1e6, 1), 300, 120, 10);
+        assertEquals(10, fit.toScreenX(0), DELTA);
+        assertEquals(290, fit.toScreenX(1e6), DELTA);
+        assertEquals("0.03%", CanvasPainter.percent(fit.zoom()));
+        Viewport closer = fit.zoomTo(fit.zoom() * 1.5, 150, 60).pan(5, 0);
+        assertEquals(fit.zoom() * 1.5, closer.zoom());
+        assertEquals(fit.zoom(), closer.zoomTo(0, 150, 60).zoom());
     }
 }

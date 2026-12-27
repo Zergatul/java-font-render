@@ -1,7 +1,10 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
+
 import javax.swing.BorderFactory;
 import javax.swing.Box;
+import javax.swing.ButtonGroup;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -12,6 +15,7 @@ import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import java.awt.BasicStroke;
@@ -30,19 +34,23 @@ import java.awt.Rectangle;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Side panel with the glyph selection, the rendering parameters and the overlays.
+ * Side panel with the glyph selection, the rendering parameters and the overlays. The parameters keep their values
+ * when the mode changes.
  */
 final class ControlPanel extends JPanel implements Scrollable {
 
@@ -55,7 +63,11 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         void characterStepped(int direction);
 
+        /** Called for the previous or next glyph ID, or for a neighbor in the line, depending on the mode. */
         void glyphStepped(int direction);
+
+        /** Called when the selected glyph of the line should be shown on its own. */
+        void lineGlyphOpened();
 
         void settingsChanged();
 
@@ -80,7 +92,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JTextField glyphId = new JTextField();
     private final JButton previousGlyph = new JButton("‹");
     private final JButton nextGlyph = new JButton("›");
-    private final JTextArea selectionNote = new JTextArea(2, 1);
+    private final JTextArea selectionNote = note();
     private String shownCharacter = "";
     private String shownGlyphId = "";
 
@@ -95,7 +107,24 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JLabel resolvedX = value();
     private final JLabel resolvedY = value();
 
+    private final JButton previousInLine = new JButton("‹");
+    private final JButton nextInLine = new JButton("›");
+    private final JTextArea lineNote = note();
+    private final JLabel lineGlyphId = value();
+    private final JLabel lineAdvance = value();
+    private final JLabel idealX = value();
+    private final JLabel idealY = value();
+    private final JLabel snappedX = value();
+    private final JLabel snappedY = value();
+    private final JLabel shiftX = value();
+    private final JLabel shiftY = value();
+    private final JButton openLineGlyph = new JButton("Open in single glyph view");
+
+    private final Map<LineBackground, JToggleButton> backgrounds = new EnumMap<>(LineBackground.class);
     private final Map<Overlay, JCheckBox> overlays = new EnumMap<>(Overlay.class);
+    private final List<JComponent> positionRows = new ArrayList<>();
+    private final Component filler = Box.createGlue(); // takes the remaining height
+    private final Map<ViewMode, List<JComponent>> modeRows = new EnumMap<>(ViewMode.class); // hidden in other modes
 
     ControlPanel(Listener listener) {
         super(new GridBagLayout());
@@ -115,11 +144,34 @@ final class ControlPanel extends JPanel implements Scrollable {
         offsetY = SliderSpinner.ofFractions(
                 "Offset Y", "Requested baseline in pixels, positive down", 1, 0.05, this::settingsChanged);
 
+        for (ViewMode mode : ViewMode.values()) {
+            modeRows.put(mode, new ArrayList<>());
+        }
         addSelection();
+        addLineSelection();
         addRendering();
         addPositioning();
+        addBackgrounds();
         addOverlays();
+        showLineGlyph(null, OptionalInt.empty());
+        setMode(ViewMode.GLYPH);
         reset();
+    }
+
+    /** Shows the controls of a mode. For a line, the background and the overlays come before the position. */
+    void setMode(ViewMode mode) {
+        modeRows.forEach((rowMode, rows) -> rows.forEach(row -> row.setVisible(rowMode == mode)));
+        GridBagLayout layout = (GridBagLayout) getLayout();
+        for (int i = 0; i < getComponentCount(); i++) {
+            Component row = getComponent(i);
+            GridBagConstraints constraints = layout.getConstraints(row);
+            constraints.gridy = mode == ViewMode.TEXT && positionRows.contains(row) ? getComponentCount() + i : i;
+            if (row == filler) {
+                constraints.gridy = 2 * getComponentCount();
+            }
+            layout.setConstraints(row, constraints);
+        }
+        revalidate();
     }
 
     // Values
@@ -141,7 +193,16 @@ final class ControlPanel extends JPanel implements Scrollable {
         return visible;
     }
 
-    /** Restores the initial parameters and overlays. The selected glyph stays the same. */
+    LineBackground background() {
+        for (var entry : backgrounds.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                return entry.getKey();
+            }
+        }
+        return LineBackground.OFF;
+    }
+
+    /** Restores the initial parameters and overlays. The selected glyph and the text stay the same. */
     void reset() {
         resetting = true;
         pixelsPerEm.setValue(DEFAULT_PIXELS_PER_EM);
@@ -151,6 +212,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         offsetX.setValue(0.0);
         offsetY.setValue(0.0);
         overlays.forEach((overlay, checkBox) -> checkBox.setSelected(overlay.initiallyVisible));
+        backgrounds.get(LineBackground.OFF).setSelected(true);
         resetting = false;
         listener.settingsChanged();
         listener.overlaysChanged();
@@ -181,7 +243,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         } else {
             int codePoint = selection.codePoint().getAsInt();
             String code = GlyphInput.format(codePoint);
-            shownCharacter = isPrintable(codePoint) ? Character.toString(codePoint) : code;
+            shownCharacter = GlyphInput.isPrintable(codePoint) ? Character.toString(codePoint) : code;
             if (selection.isMissing()) {
                 showNote(code + " is not in this font.", Theme.WARNING);
             } else {
@@ -191,6 +253,48 @@ final class ControlPanel extends JPanel implements Scrollable {
         }
         character.setText(shownCharacter);
         (character.isFocusOwner() ? character : glyphId).selectAll();
+    }
+
+    /** Shows a glyph of the line. The line can be null, and the index empty if no glyph is selected. */
+    void showLineGlyph(TextRender render, OptionalInt index) {
+        int count = render == null ? 0 : render.glyphs().size();
+        previousInLine.setEnabled(count > 0 && index.orElse(count) > 0);
+        nextInLine.setEnabled(index.orElse(-1) < count - 1);
+        openLineGlyph.setEnabled(index.isPresent());
+        if (index.isEmpty()) {
+            lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
+            lineNote.setForeground(Theme.MUTED);
+            for (JLabel label : List.of(
+                    lineGlyphId, lineAdvance, idealX, idealY, snappedX, snappedY, shiftX, shiftY)) {
+                label.setText("–");
+            }
+            return;
+        }
+        PlacedGlyph placed = render.glyphs().get(index.getAsInt());
+        int codePoint = placed.glyph().codePoint();
+        String name = Character.getName(codePoint);
+        boolean missing = TextRender.isMissing(placed);
+        lineNote.setText(GlyphInput.describe(codePoint)
+                + (missing ? " is not in this font." : name == null ? "" : "  " + name));
+        lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
+        lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
+                placed.glyph().glyphId(), index.getAsInt() + 1, count));
+        lineAdvance.setText(String.format(Locale.US, "%s px  (%,d units)",
+                formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
+        GlyphPosition position = placed.position();
+        double resolvedX = position.x() + position.fractionX();
+        double resolvedY = position.baselineY() + position.fractionY();
+        idealX.setText(formatPixels(placed.x()));
+        idealY.setText(formatPixels(placed.baselineY()));
+        snappedX.setText(formatPixels(resolvedX));
+        snappedY.setText(formatPixels(resolvedY));
+        shiftX.setText(formatShift(resolvedX - placed.x()));
+        shiftY.setText(formatShift(resolvedY - placed.baselineY()));
+    }
+
+    private static String formatShift(double value) {
+        String text = formatPixels(value);
+        return text.equals("0") || text.startsWith("-") ? text : "+" + text;
     }
 
     /** Explains why the typed text was not accepted. The previous glyph stays selected. */
@@ -212,14 +316,6 @@ final class ControlPanel extends JPanel implements Scrollable {
         return text.equals("-0") ? "0" : text;
     }
 
-    private static boolean isPrintable(int codePoint) {
-        return switch (Character.getType(codePoint)) {
-            case Character.CONTROL, Character.FORMAT, Character.UNASSIGNED, Character.PRIVATE_USE,
-                 Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> false;
-            default -> true;
-        };
-    }
-
     private void showNote(String text, Color color) {
         selectionNote.setText(text);
         selectionNote.setForeground(color);
@@ -234,6 +330,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     // Sections
 
     private void addSelection() {
+        int first = getComponentCount();
         addHeader("GLYPH", null, 0);
         Theme.describe(character, "Character",
                 "One character or a code point such as U+1F600, applied by Enter");
@@ -259,14 +356,43 @@ final class ControlPanel extends JPanel implements Scrollable {
             listener.glyphIdEntered(text);
         });
 
-        selectionNote.setEditable(false);
-        selectionNote.setFocusable(false);
-        selectionNote.setOpaque(false);
-        selectionNote.setLineWrap(true);
-        selectionNote.setWrapStyleWord(true);
-        selectionNote.setBorder(null);
-        selectionNote.setFont(Theme.font(Font.PLAIN, 1));
         addWide(selectionNote, 8);
+        showOnlyIn(ViewMode.GLYPH, first);
+    }
+
+    private void addLineSelection() {
+        int first = getComponentCount();
+        Theme.describe(previousInLine, "Previous glyph in line", "Previous glyph in the line (Alt+Left)");
+        Theme.describe(nextInLine, "Next glyph in line", "Next glyph in the line (Alt+Right)");
+        previousInLine.addActionListener(_ -> listener.glyphStepped(-1));
+        nextInLine.addActionListener(_ -> listener.glyphStepped(1));
+        addHeader("GLYPH IN LINE", buttons(previousInLine, nextInLine), 0);
+        addWide(lineNote, 6);
+        addRow("Glyph ID", lineGlyphId, 4);
+        addRow("Advance", lineAdvance, 4);
+        addRow("", pair(Theme.label("X", Theme.MUTED), Theme.label("Y", Theme.MUTED)), 4);
+        addRow("Ideal", pair(idealX, idealY), 2);
+        addRow("Snapped", pair(snappedX, snappedY), 4);
+        addRow("Shift", pair(shiftX, shiftY), 4);
+        Theme.describe(openLineGlyph, "Open in single glyph view",
+                "Show this glyph on its own, with its points and bounds");
+        openLineGlyph.setMargin(new Insets(2, 8, 2, 8));
+        openLineGlyph.addActionListener(_ -> listener.lineGlyphOpened());
+        addWide(openLineGlyph, 8);
+        showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    /** Hides all rows added since then in other modes. */
+    private void showOnlyIn(ViewMode mode, int firstRow) {
+        modeRows.get(mode).addAll(rowsFrom(firstRow));
+    }
+
+    private List<JComponent> rowsFrom(int first) {
+        List<JComponent> rows = new ArrayList<>();
+        for (int i = first; i < getComponentCount(); i++) {
+            rows.add((JComponent) getComponent(i));
+        }
+        return rows;
     }
 
     private void addRendering() {
@@ -279,6 +405,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     }
 
     private void addPositioning() {
+        int first = getComponentCount();
         addHeader("POSITION", null, 18);
         for (JComboBox<Integer> steps : List.of(stepsX, stepsY)) {
             steps.setRenderer(new StepsRenderer());
@@ -294,6 +421,26 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Offset Y", offsetY, 6);
         addRow("Requested", pair(requestedX, requestedY), 10);
         addRow("Resolved", pair(resolvedX, resolvedY), 4);
+        positionRows.addAll(rowsFrom(first));
+    }
+
+    private void addBackgrounds() {
+        int first = getComponentCount();
+        addHeader("BACKGROUND", null, 18);
+        ButtonGroup group = new ButtonGroup();
+        JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
+        row.setOpaque(false);
+        for (LineBackground background : LineBackground.values()) {
+            JToggleButton button = Theme.describe(
+                    new JToggleButton(background.label), background.label + " background", background.description);
+            button.setMargin(new Insets(2, 2, 2, 2));
+            button.addActionListener(_ -> listener.overlaysChanged());
+            group.add(button);
+            backgrounds.put(background, button);
+            row.add(button);
+        }
+        addWide(row, 6);
+        showOnlyIn(ViewMode.TEXT, first);
     }
 
     private void addOverlays() {
@@ -312,11 +459,14 @@ final class ControlPanel extends JPanel implements Scrollable {
             row.add(checkBox);
             row.add(new Legend(overlay), BorderLayout.LINE_END);
             addWide(row, overlay.ordinal() == 0 ? 6 : 1);
+            if (overlay.modes.size() == 1) {
+                modeRows.get(overlay.modes.iterator().next()).add(row);
+            }
         }
-        GridBagConstraints filler = new GridBagConstraints();
-        filler.gridx = 0;
-        filler.weighty = 1;
-        add(Box.createGlue(), filler);
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.gridx = 0;
+        constraints.weighty = 1;
+        add(filler, constraints);
     }
 
     private static void commitOnEnterOrExit(
@@ -379,18 +529,36 @@ final class ControlPanel extends JPanel implements Scrollable {
     }
 
     private static JPanel withButtons(JTextField field, JButton previous, JButton next) {
+        JPanel panel = new JPanel(new BorderLayout(6, 0));
+        panel.setOpaque(false);
+        panel.add(field);
+        panel.add(buttons(previous, next), BorderLayout.LINE_END);
+        return panel;
+    }
+
+    private static JPanel buttons(JButton previous, JButton next) {
+        int height = new JTextField().getPreferredSize().height + 4;
         JPanel buttons = new JPanel(new GridLayout(1, 2, 4, 0));
         buttons.setOpaque(false);
         for (JButton button : new JButton[] { previous, next }) {
             button.setMargin(new Insets(0, 0, 0, 0));
-            button.setPreferredSize(new Dimension(36, field.getPreferredSize().height + 4));
+            button.setPreferredSize(new Dimension(36, height));
             buttons.add(button);
         }
-        JPanel panel = new JPanel(new BorderLayout(6, 0));
-        panel.setOpaque(false);
-        panel.add(field);
-        panel.add(buttons, BorderLayout.LINE_END);
-        return panel;
+        return buttons;
+    }
+
+    /** Creates a text that wraps instead of being cut off. */
+    private static JTextArea note() {
+        JTextArea note = new JTextArea(2, 1);
+        note.setEditable(false);
+        note.setFocusable(false);
+        note.setOpaque(false);
+        note.setLineWrap(true);
+        note.setWrapStyleWord(true);
+        note.setBorder(null);
+        note.setFont(Theme.font(Font.PLAIN, 1));
+        return note;
     }
 
     private static JLabel value() {
@@ -482,11 +650,30 @@ final class ControlPanel extends JPanel implements Scrollable {
                     graphics.drawString("12", (float) (x - metrics.stringWidth("12") / 2.0),
                             (float) (y + metrics.getAscent() / 2.0 - 1));
                 }
-                case OUTLINE, BASELINE, ADVANCE, COMPUTED_BOUNDS, DECLARED_BOUNDS -> {
-                    boolean dashed = overlay == Overlay.ADVANCE || overlay == Overlay.DECLARED_BOUNDS;
+                case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
+                case MISSING_GLYPHS -> {
+                    graphics.setColor(new Color(
+                            overlay.color.getRed(), overlay.color.getGreen(), overlay.color.getBlue(), 110));
+                    graphics.fill(new Rectangle2D.Double(x - 13, y - 5, 26, 10));
+                }
+                case LINE_ADVANCES -> {
+                    graphics.setStroke(new BasicStroke(1.5f));
+                    graphics.draw(new Line2D.Double(x - 13, y, x + 13, y));
+                    for (int i = -1; i <= 1; i++) {
+                        graphics.draw(new Line2D.Double(x + i * 12, y - 4, x + i * 12, y + 4));
+                    }
+                }
+                case OUTLINE, BASELINE, ADVANCE, COMPUTED_BOUNDS, DECLARED_BOUNDS,
+                     LINE_BASELINE, LINE_EXTENTS, LOGICAL_BOUNDS, INK_BOUNDS, LINE_OUTLINES -> {
+                    boolean dashed = switch (overlay) {
+                        case ADVANCE, DECLARED_BOUNDS, LINE_EXTENTS, INK_BOUNDS -> true;
+                        default -> false;
+                    };
                     graphics.setStroke(dashed
                             ? new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10,
-                                    new float[] { 6, 4 }, 0)
+                                    overlay == Overlay.LINE_EXTENTS
+                                            ? new float[] { 3, 2.25f }
+                                            : new float[] { 6, 4 }, 0)
                             : new BasicStroke(2));
                     graphics.draw(new Line2D.Double(x - 13, y, x + 13, y));
                 }

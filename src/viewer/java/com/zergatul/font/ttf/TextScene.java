@@ -1,0 +1,91 @@
+package com.zergatul.font.ttf;
+
+import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
+
+import java.awt.Graphics2D;
+import java.awt.Point;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+
+/**
+ * Line of text together with what is highlighted in it. Changing the highlights does not require rendering.
+ *
+ * @param selected index of the selected glyph, or empty if there is none
+ */
+record TextScene(TextRender render, LineBackground background, OptionalInt selected) implements CanvasContent {
+
+    /** Room for the names of the baseline and other lines at the left side of the fitted view. */
+    private static final int GUTTER = 44;
+
+    /** Room for the advance widths above the hint at the bottom of the canvas. */
+    private static final int FOOTER = 30;
+
+    @Override
+    public PlacedMask placed() {
+        return render.placed();
+    }
+
+    @Override
+    public Optional<String> problem() {
+        return render.problem();
+    }
+
+    /**
+     * Returns the area with all ink and the logical bounds. Like that of a single glyph, it is relative to the
+     * requested origin and does not depend on the positioning.
+     */
+    @Override
+    public OutlineBounds viewArea() {
+        double originX = render.settings().originX();
+        PixelBounds logical = render.logical();
+        double xMin = 0;
+        double xMax = logical.right() - logical.left();
+        double yMin = logical.top() - render.settings().originY();
+        double yMax = logical.bottom() - render.settings().originY();
+        double scale = render.scale();
+        for (int i = 0; i < render.glyphs().size(); i++) {
+            Optional<OutlineBounds> shape = render.shapes().get(i).bounds();
+            if (shape.isPresent()) {
+                double x = render.glyphs().get(i).x() - originX;
+                xMin = Math.min(xMin, x + scale * shape.get().xMin());
+                xMax = Math.max(xMax, x + scale * shape.get().xMax());
+                yMin = Math.min(yMin, -scale * shape.get().yMax());
+                yMax = Math.max(yMax, -scale * shape.get().yMin());
+            }
+        }
+        // The mask extends to whole pixels.
+        return new OutlineBounds(xMin - 1, yMin - 1, xMax + 1, yMax + 1);
+    }
+
+    @Override
+    public Viewport fit(double width, double height) {
+        return Viewport.fit(viewArea(), width - GUTTER, height - FOOTER, FIT_MARGIN).pan(GUTTER, 0);
+    }
+
+    /** Shows the start of a line that does not fit, so that it can be read from there. */
+    @Override
+    public Viewport actualSize(double width, double height) {
+        Viewport centered = CanvasContent.super.actualSize(width, height);
+        double left = FIT_MARGIN + GUTTER - Math.floor(viewArea().xMin());
+        return centered.originX() >= left ? centered : new Viewport(1, left, centered.originY());
+    }
+
+    @Override
+    public String describe(double x, double y) {
+        String position = String.format(Locale.US, "x %.2f px", x - render.settings().originX());
+        OptionalInt index = render.glyphAt(x, y);
+        if (index.isEmpty()) {
+            return position;
+        }
+        PlacedGlyph glyph = render.glyphs().get(index.getAsInt());
+        return GlyphInput.describe(glyph.glyph().codePoint()) + "  ·  " + position;
+    }
+
+    @Override
+    public void paint(
+            Graphics2D graphics, int width, int height, Viewport viewport, Set<Overlay> overlays, Point hovered) {
+        TextPainter.paint(graphics, width, height, viewport, this, overlays, hovered);
+    }
+}

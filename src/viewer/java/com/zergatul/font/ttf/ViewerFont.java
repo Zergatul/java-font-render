@@ -80,6 +80,20 @@ final class ViewerFont {
         return GlyphRender.createAtScale(glyph(glyphId), font.scale(), settings);
     }
 
+    /** Tells whether the library can lay out lines with this face. It does not read CFF outlines yet. */
+    boolean supportsText() {
+        return outlineFormat() == FontFace.OutlineFormat.TRUETYPE;
+    }
+
+    FontFace.OutlineFormat outlineFormat() {
+        return face.outlineFormat();
+    }
+
+    /** Lays out and draws a line, see {@link TextRender#create}. */
+    TextRender renderText(String text, RenderSettings settings) throws FontFormatException {
+        return TextRender.create(face, text, settings);
+    }
+
     /** Returns a glyph worth showing first, preferably a common letter. */
     GlyphSelection initialSelection() {
         return initialSelection;

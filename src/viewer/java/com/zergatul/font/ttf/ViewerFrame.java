@@ -1,8 +1,11 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.TextLine.LineGlyph;
+
 import javax.swing.AbstractAction;
 import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -20,11 +23,13 @@ import javax.swing.SwingUtilities;
 import javax.swing.border.Border;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.event.ActionEvent;
@@ -32,11 +37,16 @@ import java.io.File;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.OptionalInt;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Main window. It connects the controls with the canvas, and runs file access and rendering in the background.
@@ -56,12 +66,20 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private final JLabel readout = Theme.label(" ", Theme.MUTED);
     private final JLabel zoom = new JLabel("100%", SwingConstants.CENTER);
     private final JToggleButton fit = new JToggleButton("Fit");
-    private final GlyphCanvas canvas = new GlyphCanvas(this);
+    private final Map<ViewMode, JToggleButton> modeButtons = new EnumMap<>(ViewMode.class);
+    private final CardLayout canvasCards = new CardLayout();
+    private final JPanel canvases = new JPanel(canvasCards);
+    private final GlyphCanvas glyphCanvas = new GlyphCanvas("Glyph canvas", this);
+    private final GlyphCanvas textCanvas = new GlyphCanvas("Text canvas", this); // has its own zoom and position
+    private final TextInput textInput = new TextInput(this::textChanged);
+    private final MeasurementBar measurements = new MeasurementBar();
     private ControlPanel controls; // null while it is being created
 
     private ViewerFont font; // null until one is loaded
     private GlyphSelection selection;
-    private GlyphRender render; // null until the selected glyph is rendered, or if it cannot be read
+    private ViewMode mode = ViewMode.GLYPH;
+    private TextRender textRender; // null until the line is rendered, or if that is not possible
+    private LineGlyph lineGlyph; // selected in the line, or null
     private Path directory;
 
     ViewerFrame() {
@@ -69,20 +87,37 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         controls = new ControlPanel(this);
         controls.showSelection(null, null);
-        canvas.setOverlays(controls.visibleOverlays());
-        canvas.clear("Open a font to begin");
+        overlaysChanged();
+        for (GlyphCanvas canvas : List.of(glyphCanvas, textCanvas)) {
+            canvas.clear("Open a font to begin");
+        }
+        canvases.add(glyphCanvas, ViewMode.GLYPH.name());
+        canvases.add(textCanvas, ViewMode.TEXT.name());
 
         JScrollPane side = new JScrollPane(
                 controls, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        side.setBorder(line(0, 1, 0, 0));
-        side.setPreferredSize(new Dimension(SIDE_PANEL_WIDTH, 0));
+        side.setBorder(null);
         side.getViewport().setBackground(Theme.PANEL);
+        JPanel sidePanel = new JPanel(new BorderLayout());
+        sidePanel.setBorder(line(0, 1, 0, 0));
+        sidePanel.setPreferredSize(new Dimension(SIDE_PANEL_WIDTH, 0));
+        sidePanel.add(createModeSwitch(), BorderLayout.PAGE_START);
+        sidePanel.add(side);
 
+        textInput.setBorder(BorderFactory.createCompoundBorder(line(0, 0, 1, 0), textInput.getBorder()));
+        measurements.setBorder(BorderFactory.createCompoundBorder(
+                line(1, 0, 0, 0), BorderFactory.createEmptyBorder(7, 16, 7, 8)));
+        JPanel above = new JPanel(new BorderLayout());
+        above.add(textInput, BorderLayout.PAGE_START);
+        above.add(status);
+        JPanel below = new JPanel(new BorderLayout());
+        below.add(measurements, BorderLayout.PAGE_START);
+        below.add(createViewBar());
         JPanel center = new JPanel(new BorderLayout());
-        center.add(status, BorderLayout.PAGE_START);
-        center.add(canvas);
-        center.add(createViewBar(), BorderLayout.PAGE_END);
+        center.add(above, BorderLayout.PAGE_START);
+        center.add(canvases);
+        center.add(below, BorderLayout.PAGE_END);
         status.setOpaque(true);
         status.setBorder(BorderFactory.createCompoundBorder(
                 line(0, 0, 1, 0), BorderFactory.createEmptyBorder(7, 16, 7, 16)));
@@ -91,16 +126,17 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         JPanel content = new JPanel(new BorderLayout());
         content.add(createHeader(), BorderLayout.PAGE_START);
         content.add(center);
-        content.add(side, BorderLayout.LINE_END);
+        content.add(sidePanel, BorderLayout.LINE_END);
         setContentPane(content);
         addShortcuts();
+        showMode();
 
         setMinimumSize(new Dimension(820, 480));
         pack();
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         setSize(Math.min(1180, screen.width), Math.min(800, screen.height));
         setLocationRelativeTo(null);
-        canvas.requestFocusInWindow();
+        glyphCanvas.requestFocusInWindow();
     }
 
     // Layout
@@ -144,15 +180,32 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         return header;
     }
 
+    private JPanel createModeSwitch() {
+        JPanel panel = new JPanel(new GridLayout(1, 0, 4, 0));
+        panel.setBackground(Theme.PANEL);
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                line(0, 0, 1, 0), BorderFactory.createEmptyBorder(8, 16, 8, 16)));
+        ButtonGroup group = new ButtonGroup();
+        for (ViewMode mode : ViewMode.values()) {
+            JToggleButton button = Theme.describe(new JToggleButton(mode.label), mode.label, mode.description);
+            button.setMargin(new Insets(4, 8, 4, 8));
+            button.addActionListener(_ -> setMode(mode));
+            group.add(button);
+            modeButtons.put(mode, button);
+            panel.add(button);
+        }
+        return panel;
+    }
+
     private JPanel createViewBar() {
         JButton zoomOut = Theme.describe(new JButton("−"), "Zoom out", "Zoom out (Ctrl+Minus)");
-        zoomOut.addActionListener(_ -> canvas.zoomTo(canvas.zoom() / ZOOM_STEP));
+        zoomOut.addActionListener(_ -> canvas().zoomTo(canvas().zoom() / ZOOM_STEP));
         JButton zoomIn = Theme.describe(new JButton("+"), "Zoom in", "Zoom in (Ctrl+Plus)");
-        zoomIn.addActionListener(_ -> canvas.zoomTo(canvas.zoom() * ZOOM_STEP));
-        Theme.describe(fit, "Fit", "Fit the glyph and keep it fitted (Ctrl+0 or double-click)");
-        fit.addActionListener(_ -> canvas.fit());
+        zoomIn.addActionListener(_ -> canvas().zoomTo(canvas().zoom() * ZOOM_STEP));
+        Theme.describe(fit, "Fit", "Fit the content and keep it fitted (Ctrl+0 or double-click)");
+        fit.addActionListener(_ -> canvas().fit());
         JButton actualSize = Theme.describe(new JButton("1:1"), "Actual size", "Show at 100% (Ctrl+1)");
-        actualSize.addActionListener(_ -> canvas.showActualSize());
+        actualSize.addActionListener(_ -> canvas().showActualSize());
 
         zoom.setForeground(Theme.TEXT);
         zoom.setPreferredSize(new Dimension(68, zoom.getPreferredSize().height));
@@ -181,19 +234,21 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void addShortcuts() {
         addShortcut("ctrl O", this::chooseFile);
         addShortcut("ctrl I", this::chooseInstalledFont);
+        addShortcut("ctrl G", () -> setMode(ViewMode.GLYPH));
+        addShortcut("ctrl T", () -> setMode(ViewMode.TEXT));
         addShortcut("alt LEFT", () -> glyphStepped(-1));
         addShortcut("alt RIGHT", () -> glyphStepped(1));
         addShortcut("alt shift LEFT", () -> characterStepped(-1));
         addShortcut("alt shift RIGHT", () -> characterStepped(1));
-        addShortcut("ctrl 0", canvas::fit);
-        addShortcut("ctrl NUMPAD0", canvas::fit);
-        addShortcut("ctrl 1", canvas::showActualSize);
-        addShortcut("ctrl NUMPAD1", canvas::showActualSize);
+        addShortcut("ctrl 0", () -> canvas().fit());
+        addShortcut("ctrl NUMPAD0", () -> canvas().fit());
+        addShortcut("ctrl 1", () -> canvas().showActualSize());
+        addShortcut("ctrl NUMPAD1", () -> canvas().showActualSize());
         for (String key : List.of("ctrl EQUALS", "ctrl shift EQUALS", "ctrl PLUS", "ctrl ADD")) {
-            addShortcut(key, () -> canvas.zoomTo(canvas.zoom() * ZOOM_STEP));
+            addShortcut(key, () -> canvas().zoomTo(canvas().zoom() * ZOOM_STEP));
         }
         for (String key : List.of("ctrl MINUS", "ctrl SUBTRACT")) {
-            addShortcut(key, () -> canvas.zoomTo(canvas.zoom() / ZOOM_STEP));
+            addShortcut(key, () -> canvas().zoomTo(canvas().zoom() / ZOOM_STEP));
         }
     }
 
@@ -205,6 +260,35 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 action.run();
             }
         });
+    }
+
+    // Modes
+
+    private GlyphCanvas canvas() {
+        return mode == ViewMode.GLYPH ? glyphCanvas : textCanvas;
+    }
+
+    private void setMode(ViewMode mode) {
+        if (this.mode != mode) {
+            this.mode = mode;
+            showMode();
+            requestRender();
+        }
+        if (mode == ViewMode.TEXT) {
+            textInput.focus();
+        } else {
+            glyphCanvas.requestFocusInWindow();
+        }
+    }
+
+    private void showMode() {
+        modeButtons.get(mode).setSelected(true);
+        controls.setMode(mode);
+        textInput.setVisible(mode == ViewMode.TEXT);
+        measurements.setVisible(mode == ViewMode.TEXT);
+        canvasCards.show(canvases, mode.name());
+        viewChanged();
+        hoverChanged();
     }
 
     // Fonts
@@ -253,6 +337,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             faces.setVisible(!labels.isEmpty());
         }
         font = opened;
+        // Neither canvas should allow inspection of the previous face while the new one renders.
+        clearText("Rendering…");
+        glyphCanvas.clear("Rendering…");
         restoreFaceSelection();
         fontName.setText(font.name());
         fontDetails.setText(String.format(Locale.US, "%s  ·  %,d glyphs  ·  %,d units per em",
@@ -334,7 +421,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void characterStepped(int direction) {
-        if (font == null) {
+        if (font == null || mode != ViewMode.GLYPH) {
             return;
         }
         int current = selection.codePoint().orElse(direction < 0 ? 0 : -1);
@@ -346,7 +433,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void glyphStepped(int direction) {
-        if (font != null) {
+        if (mode == ViewMode.TEXT) {
+            lineGlyphStepped(direction);
+        } else if (font != null) {
             int next = selection.glyphId() + direction;
             if (next >= 0 && next < font.numGlyphs()) {
                 select(font.selectGlyph(next));
@@ -360,11 +449,59 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         requestRender();
     }
 
+    // Selection in the line
+
+    private void lineGlyphStepped(int direction) {
+        if (textRender != null && !textRender.glyphs().isEmpty()) {
+            int count = textRender.glyphs().size();
+            // Without a selection start at the closer end.
+            int next = selectedInLine().orElse(direction < 0 ? count : -1) + direction;
+            if (next >= 0 && next < count) {
+                selectInLine(OptionalInt.of(next));
+            }
+        }
+    }
+
+    private void selectInLine(OptionalInt index) {
+        lineGlyph = index.isEmpty() ? null : textRender.glyphs().get(index.getAsInt()).glyph();
+        showTextScene();
+    }
+
+    private OptionalInt selectedInLine() {
+        return textRender == null || lineGlyph == null ? OptionalInt.empty() : textRender.find(lineGlyph);
+    }
+
+    @Override
+    public void clicked(double x, double y) {
+        if (mode == ViewMode.TEXT && textRender != null) {
+            selectInLine(textRender.glyphAt(x, y));
+        }
+    }
+
+    @Override
+    public void lineGlyphOpened() {
+        if (selectedInLine().isPresent()) {
+            int codePoint = lineGlyph.codePoint();
+            // An unpaired surrogate is not a character that could be selected.
+            selection = Character.getType(codePoint) == Character.SURROGATE
+                    ? font.selectGlyph(lineGlyph.glyphId())
+                    : font.selectCodePoint(codePoint);
+            controls.showSelection(font, selection);
+            setMode(ViewMode.GLYPH);
+        }
+    }
+
     // Rendering
+
+    private void textChanged() {
+        if (mode == ViewMode.TEXT) {
+            requestRender();
+        }
+    }
 
     @Override
     public void settingsChanged() {
-        if (controls != null && font != null) {
+        if (controls != null) {
             requestRender();
         }
     }
@@ -372,24 +509,122 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     @Override
     public void overlaysChanged() {
         if (controls != null) {
-            canvas.setOverlays(controls.visibleOverlays());
+            glyphCanvas.setOverlays(controls.visibleOverlays());
+            textCanvas.setOverlays(controls.visibleOverlays());
+            if (textRender != null) {
+                showTextScene(); // The background is a part of the scene.
+            }
         }
     }
 
     private void requestRender() {
-        ViewerFont font = this.font;
-        GlyphSelection selection = this.selection;
+        if (font == null) {
+            return;
+        }
         RenderSettings settings = controls.settings();
         controls.showOrigins(settings);
-        renderTask.submit(
+        switch (mode) {
+            case GLYPH -> requestGlyph(settings);
+            case TEXT -> requestText(settings);
+        }
+    }
+
+    private void requestGlyph(RenderSettings settings) {
+        ViewerFont font = this.font;
+        GlyphSelection selection = this.selection;
+        submitRender(
                 () -> font.render(selection.glyphId(), settings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
 
+    private void requestText(RenderSettings settings) {
+        ViewerFont font = this.font;
+        if (!font.supportsText()) {
+            clearText("Text lines need TrueType outlines");
+            showStatus("Use Single glyph to inspect this font’s " + font.outlineFormat() + " outlines.",
+                    Theme.WARNING, Theme.WARNING_BACKGROUND);
+            return;
+        }
+        String text = textInput.text();
+        submitRender(() -> font.renderText(text, settings), this::showText, this::showTextError);
+    }
+
+    /**
+     * Renders in the background. Results for earlier parameters are shown while newer ones are on the way, but not
+     * those for another font or mode.
+     */
+    private <T> void submitRender(Callable<T> task, Consumer<T> onSuccess, Consumer<Throwable> onFailure) {
+        ViewerFont font = this.font;
+        ViewMode mode = this.mode;
+        renderTask.submit(task, result -> {
+            if (this.font == font && this.mode == mode) {
+                onSuccess.accept(result);
+            }
+        }, e -> {
+            if (this.font == font && this.mode == mode) {
+                onFailure.accept(e);
+            }
+        });
+    }
+
+    private void showText(TextRender render) {
+        textRender = render;
+        if (selectedInLine().isEmpty()) {
+            lineGlyph = null;
+        }
+        showTextScene();
+        measurements.show(render);
+        List<Integer> missing = render.missingCodePoints();
+        if (render.problem().isPresent()) {
+            showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
+        } else if (!missing.isEmpty()) {
+            showStatus(describeMissing(missing), Theme.WARNING, Theme.WARNING_BACKGROUND);
+        } else if (render.glyphs().isEmpty()) {
+            showStatus("The line is empty. Type some text above.", Theme.MUTED, Theme.PANEL);
+        } else {
+            showStatus(count(render.glyphs().size(), "glyph")
+                    + (render.ink().isEmpty() ? "  ·  nothing to draw" : "  ·  all characters are in this font")
+                    + "  ·  line metrics from "
+                    + MeasurementBar.source(render.line().line().font().lineMetrics().source()),
+                    Theme.MUTED, Theme.PANEL);
+        }
+    }
+
+    private String describeMissing(List<Integer> codePoints) {
+        if (!font.hasCharacters()) {
+            return "This font has no supported Unicode mapping, so all characters appear as .notdef (glyph 0).";
+        }
+        int shown = Math.min(codePoints.size(), 6);
+        String list = codePoints.stream().limit(shown).map(GlyphInput::describe).collect(Collectors.joining(", "));
+        String more = codePoints.size() > shown ? " and " + (codePoints.size() - shown) + " more" : "";
+        return "Not in this font, shown as .notdef (glyph 0): " + list + more;
+    }
+
+    private void showTextScene() {
+        OptionalInt selected = selectedInLine();
+        textCanvas.show(new TextScene(textRender, controls.background(), selected));
+        controls.showLineGlyph(textRender, selected);
+    }
+
+    private void showTextError(Throwable cause) {
+        clearText("This text cannot be shown");
+        String reason = cause instanceof OutOfMemoryError ? "there is not enough memory" : describe(cause);
+        // Unsuitable text is not a defect, unlike a malformed font.
+        boolean isInput = cause instanceof IllegalArgumentException;
+        showStatus("Cannot lay out the text: " + reason,
+                isInput ? Theme.WARNING : Theme.ERROR, isInput ? Theme.WARNING_BACKGROUND : Theme.ERROR_BACKGROUND);
+    }
+
+    private void clearText(String message) {
+        textRender = null; // The selected glyph can come back with the next line.
+        textCanvas.clear(message);
+        measurements.show(null);
+        controls.showLineGlyph(null, OptionalInt.empty());
+    }
+
     private void showRender(GlyphRender render, GlyphSelection selection) {
-        this.render = render;
-        canvas.show(render);
+        glyphCanvas.show(render);
         if (render.problem().isPresent()) {
             showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (selection.isMissing()) {
@@ -401,8 +636,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     }
 
     private void showGlyphError(Throwable cause, GlyphSelection selection) {
-        render = null;
-        canvas.clear("This glyph cannot be shown");
+        glyphCanvas.clear("This glyph cannot be shown");
         showStatus("Cannot read glyph " + selection.glyphId() + ": " + describe(cause),
                 Theme.ERROR, Theme.ERROR_BACKGROUND);
     }
@@ -435,28 +669,34 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void viewChanged() {
-        zoom.setText(GlyphPainter.percent(canvas.zoom()));
-        fit.setSelected(canvas.isFitting());
+        zoom.setText(CanvasPainter.percent(canvas().zoom()));
+        fit.setSelected(canvas().isFitting());
     }
 
     @Override
     public void hoverChanged() {
-        var pointer = canvas.pointerPosition();
-        if (pointer == null || render == null) {
-            readout.setText("Wheel to zoom  ·  Drag to pan  ·  Hover for coverage");
+        var pointer = canvas().pointerPosition();
+        if (pointer == null) {
+            readout.setText(mode == ViewMode.GLYPH
+                    ? "Wheel to zoom  ·  Drag to pan"
+                    : "Click to inspect  ·  Wheel to zoom");
             return;
         }
         int x = (int) Math.floor(pointer.getX());
         int y = (int) Math.floor(pointer.getY());
-        OptionalInt coverage = render.coverageAt(x, y);
+        OptionalInt coverage = canvas().content().coverageAt(x, y);
         String coverageText = coverage.isEmpty()
                 ? "not rendered"
                 : String.format(Locale.US, "%d/255 (%.1f%%)",
                         coverage.getAsInt(), coverage.getAsInt() / 2.55);
-        readout.setText(String.format(Locale.US, "Pixel %d, %d  ·  %s  ·  units %.0f, %.0f",
-                x, y, coverageText,
-                (pointer.getX() - render.originX()) / render.scale(),
-                (render.originY() - pointer.getY()) / render.scale()));
+        String detail = canvas().content().describe(pointer.getX(), pointer.getY());
+        String full = String.format(Locale.US, "Pixel %d, %d  ·  %s  ·  %s", x, y, coverageText, detail);
+        if (readout.getFontMetrics(readout.getFont()).stringWidth(full) > readout.getWidth()) {
+            coverageText = coverage.isEmpty() ? "–" : coverage.getAsInt() + "/255";
+            readout.setText(x + ", " + y + "  ·  " + coverageText + "  ·  " + detail);
+        } else {
+            readout.setText(full);
+        }
     }
 
     private static Executor worker(String name) {

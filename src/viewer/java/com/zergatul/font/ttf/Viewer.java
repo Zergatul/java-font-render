@@ -7,7 +7,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 /**
- * Desktop tool that shows how a single glyph is rasterized.
+ * Desktop tool that shows how a single glyph or a line of text is rasterized.
  */
 final class Viewer {
 

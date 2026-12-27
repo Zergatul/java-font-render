@@ -1,7 +1,8 @@
 package com.zergatul.font.ttf;
 
 /**
- * Interprets what the user types to select a glyph. The messages of exceptions are shown to the user.
+ * Interprets what the user types to select a glyph, and formats code points. The messages of exceptions are shown to
+ * the user.
  */
 final class GlyphInput {
 
@@ -54,6 +55,22 @@ final class GlyphInput {
 
     static String format(int codePoint) {
         return String.format("U+%04X", codePoint);
+    }
+
+    /** Returns the character and its code point, or only the latter if the character cannot be shown. */
+    static String describe(int codePoint) {
+        return isPrintable(codePoint)
+                ? Character.toString(codePoint) + " " + format(codePoint)
+                : format(codePoint);
+    }
+
+    /** Tells whether the character is visible on its own. */
+    static boolean isPrintable(int codePoint) {
+        return switch (Character.getType(codePoint)) {
+            case Character.CONTROL, Character.FORMAT, Character.UNASSIGNED, Character.PRIVATE_USE, Character.SURROGATE,
+                 Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> false;
+            default -> true;
+        };
     }
 
     private static boolean isSingleCodePoint(String text) {

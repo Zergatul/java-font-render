@@ -7,7 +7,7 @@ package com.zergatul.font.ttf;
  * @param samplesPerAxis supersampling level
  * @param stepsX         horizontal positions per pixel, or {@link #UNRESTRICTED}
  * @param stepsY         vertical positions per pixel, or {@link #UNRESTRICTED}
- * @param originX        requested horizontal position of the glyph origin in pixels
+ * @param originX        requested horizontal position of the glyph origin, or the start of the line, in pixels
  * @param originY        requested position of the baseline in pixels, pointing down
  */
 record RenderSettings(
@@ -16,20 +16,28 @@ record RenderSettings(
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
 
-    /** Applies the positioning of each axis independently. */
+    /** Resolves the requested origin. */
     GlyphPosition position() {
-        if (stepsX != UNRESTRICTED && stepsY != UNRESTRICTED) {
-            return new SubpixelPositioning(stepsX, stepsY).resolve(originX, originY);
-        }
-        GlyphPosition exact = GlyphPosition.unrestricted(originX, originY);
+        return positioning().resolve(originX, originY);
+    }
+
+    /** Returns the positioning of any glyph, which is independent for each axis. */
+    GlyphPositioning positioning() {
         if (stepsX == UNRESTRICTED && stepsY == UNRESTRICTED) {
-            return exact;
+            return GlyphPositioning.UNRESTRICTED;
         }
-        // The library restricts both axes or none, so take each one from the matching result.
-        GlyphPosition rounded = new SubpixelPositioning(Math.max(stepsX, 1), Math.max(stepsY, 1))
-                .resolve(originX, originY);
-        GlyphPosition x = stepsX == UNRESTRICTED ? exact : rounded;
-        GlyphPosition y = stepsY == UNRESTRICTED ? exact : rounded;
-        return new GlyphPosition.Unrestricted(x.x(), y.baselineY(), x.fractionX(), y.fractionY());
+        SubpixelPositioning steps = new SubpixelPositioning(Math.max(stepsX, 1), Math.max(stepsY, 1));
+        if (stepsX != UNRESTRICTED && stepsY != UNRESTRICTED) {
+            return steps;
+        }
+        return (x, baselineY) -> {
+            // The library restricts both axes or none, so take each one from the matching result.
+            GlyphPosition exact = GlyphPosition.unrestricted(x, baselineY);
+            GlyphPosition rounded = steps.resolve(x, baselineY);
+            GlyphPosition horizontal = stepsX == UNRESTRICTED ? exact : rounded;
+            GlyphPosition vertical = stepsY == UNRESTRICTED ? exact : rounded;
+            return new GlyphPosition.Unrestricted(
+                    horizontal.x(), vertical.baselineY(), horizontal.fractionX(), vertical.fractionY());
+        };
     }
 }

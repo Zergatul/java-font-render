@@ -1,0 +1,145 @@
+package com.zergatul.font.ttf;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.Point;
+import java.awt.image.BufferedImage;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.OptionalInt;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Paints into images, with and without display scaling. */
+class TextPainterTest {
+
+    private static final int SIZE = 240;
+    private static final Set<Overlay> NONE = EnumSet.noneOf(Overlay.class);
+
+    @ParameterizedTest
+    @CsvSource({ "20, 1", "17.3, 1", "11.7, 1.5", "2, 1", "1, 2" })
+    void inkCoversTheBackground(double zoom, double displayScale) throws FontFormatException {
+        // The logical bounds go from 0 to 3, the ink from 1 to 6.5 and from -3 to 2.
+        TextRender render = TextRenderTest.font(150).renderText("pp", new RenderSettings(10, 2, 4, 1, 0, 0));
+        Viewport viewport = new Viewport(zoom, 10.4, 180.7);
+        for (LineBackground background : LineBackground.values()) {
+            BufferedImage image = paint(
+                    new TextScene(render, background, OptionalInt.empty()), viewport, displayScale, NONE);
+            int end = switch (background) {
+                case OFF -> 0;
+                case LOGICAL -> 3;
+                case UNION -> 8; // 7.5 rounded up
+            };
+            for (int y = -8; y <= 2; y++) {
+                for (int x = -1; x <= 8; x++) {
+                    int paper = x >= 0 && x < end && y < 2 ? background.color.getRed() : 255;
+                    int coverage = TextRenderTest.coverageAt(render, x, y).orElseThrow();
+                    double expected = paper + (Theme.INK.getRed() - paper) * coverage / 255.0;
+                    Color actual = new Color(image.getRGB(
+                            (int) (viewport.toScreenX(x + 0.5) * displayScale),
+                            (int) (viewport.toScreenY(y + 0.5) * displayScale)));
+                    assertEquals(expected, actual.getRed(), 1.5, background + " at " + x + ", " + y);
+                }
+            }
+        }
+    }
+
+    @Test
+    void highlightsTheSelectedAndMissingGlyphs() throws FontFormatException {
+        TextRender render = TextRenderTest.font(1000).renderText("s?s", new RenderSettings(10, 1, 1, 1, 0, 0));
+        Viewport viewport = new Viewport(7, 10, 100);
+        BufferedImage plain = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()), viewport, 1, NONE);
+        BufferedImage selected = paint(
+                new TextScene(render, LineBackground.OFF, OptionalInt.of(0)), viewport, 1, NONE);
+        BufferedImage missing = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()), viewport, 1,
+                EnumSet.of(Overlay.MISSING_GLYPHS));
+        for (int glyph = 0; glyph < 3; glyph++) {
+            int x = (int) viewport.toScreenX(glyph * 10 + 8.5);
+            int y = (int) viewport.toScreenY(-6.5); // above all ink
+            assertEquals(glyph == 0, plain.getRGB(x, y) != selected.getRGB(x, y));
+            assertEquals(glyph == 1, plain.getRGB(x, y) != missing.getRGB(x, y));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "s", "p", "p?sp" })
+    void paintsAnyTextAtExtremeZoom(String text) throws FontFormatException {
+        TextRender render = TextRenderTest.font(300).renderText(text, new RenderSettings(16, 4, 4, 1, 0.3, 0.3));
+        OptionalInt selected = text.isEmpty() ? OptionalInt.empty() : OptionalInt.of(0);
+        TextScene scene = new TextScene(render, LineBackground.UNION, selected);
+        for (double zoom : new double[] { Viewport.MIN_ZOOM, 1, Viewport.MAX_ZOOM }) {
+            assertNotNull(paint(scene, new Viewport(zoom, 0, 0), 1, EnumSet.allOf(Overlay.class)));
+        }
+        assertNotNull(paint(scene, scene.fit(SIZE, SIZE), 1, EnumSet.allOf(Overlay.class)));
+        assertNotNull(paint(scene, scene.fit(1, 1), 1, EnumSet.allOf(Overlay.class)));
+    }
+
+    /** The boxes of this line are 20 million screen units wide. Dashing all of that would take many seconds. */
+    @Test
+    void paintsOnlyTheVisiblePartOfLongLines() throws FontFormatException {
+        TextRender render = TextRenderTest.font(600).renderText(
+                "p".repeat(TextRender.MAX_LENGTH), new RenderSettings(16, 1, 1, 1, 0, 0));
+        TextScene scene = new TextScene(render, LineBackground.UNION, OptionalInt.of(3));
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            for (double zoom : new double[] { Viewport.MIN_ZOOM, Viewport.MAX_ZOOM }) {
+                Viewport middle = new Viewport(zoom, -9600 * zoom, 100);
+                assertNotNull(paint(scene, middle, 1, EnumSet.allOf(Overlay.class)));
+            }
+        });
+    }
+
+    @Test
+    void theViewKeepsTheWholeLineVisible() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(300);
+        RenderSettings settings = new RenderSettings(10, 1, 1, 1, 0, 0);
+        TextScene scene = scene(font.renderText("pp", settings));
+        // The logical bounds go from 0 to 6 and from -8 to 2. The ink ends at 9.
+        assertEquals(new OutlineBounds(-1, -9, 10, 3), scene.viewArea());
+        assertEquals(scene.viewArea(), scene(font.renderText(
+                "pp", new RenderSettings(10, 1, 1, 1, 1, -1))).viewArea(), "the origin should not move the view");
+
+        Viewport fitted = scene.fit(500, 300);
+        assertTrue(fitted.toScreenX(-1) >= CanvasContent.FIT_MARGIN);
+        assertTrue(fitted.toScreenX(10) <= 500 - CanvasContent.FIT_MARGIN + 1e-9);
+        assertTrue(fitted.toScreenY(3) <= 300 - CanvasContent.FIT_MARGIN + 1e-9);
+
+        // A short line is centered. A longer one is shown from its start.
+        assertEquals(250, scene.actualSize(500, 300).toScreenX(4.5), 1);
+        Viewport longLine = scene(font.renderText("p".repeat(500), settings)).actualSize(500, 300);
+        assertEquals(1, longLine.zoom());
+        assertTrue(longLine.toScreenX(0) > 0 && longLine.toScreenX(0) < 100);
+    }
+
+    @Test
+    void fitIncludesBothEndsOfALineAtTheInputLimit() throws FontFormatException {
+        var settings = new RenderSettings(64, 1, 4, 1, 0, 0);
+        TextScene scene = scene(TextRenderTest.font(300).renderText("p".repeat(TextRender.MAX_LENGTH), settings));
+        Viewport fit = scene.fit(480, 180);
+        assertTrue(fit.toScreenX(scene.viewArea().xMin()) >= CanvasContent.FIT_MARGIN - 1e-9);
+        assertTrue(fit.toScreenX(scene.viewArea().xMax()) <= 480 - CanvasContent.FIT_MARGIN + 1e-9);
+    }
+
+    private static TextScene scene(TextRender render) {
+        return new TextScene(render, LineBackground.OFF, OptionalInt.empty());
+    }
+
+    private static BufferedImage paint(
+            TextScene scene, Viewport viewport, double displayScale, Set<Overlay> overlays) {
+        int size = (int) Math.ceil(SIZE * displayScale);
+        BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        graphics.setColor(Theme.PAPER);
+        graphics.fillRect(0, 0, size, size);
+        graphics.scale(displayScale, displayScale);
+        Point hovered = overlays.isEmpty() ? null : new Point(0, 0);
+        scene.paint(graphics, SIZE, SIZE, viewport, overlays, hovered);
+        graphics.dispose();
+        return image;
+    }
+}

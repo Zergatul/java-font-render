@@ -1,25 +1,52 @@
 package com.zergatul.font.ttf;
 
 import java.awt.Color;
+import java.util.Set;
 
 /**
  * Optional layers of the canvas, in the order of the controls.
  */
 enum Overlay {
 
-    PIXEL_GRID("Pixel grid", new Color(0x8793A3), true, "Shown when pixels are large enough"),
+    PIXEL_GRID("Pixel grid", new Color(0x8793A3), true, "Shown when pixels are large enough",
+            ViewMode.GLYPH, ViewMode.TEXT),
     SAMPLES("Sample locations", new Color(0x586474), false,
-            "N×N points tested in every pixel. Shown when they are far enough apart."),
-    OUTLINE("Bézier outline", new Color(0x1D66D6), true, "Unhinted contours at the resolved position"),
+            "N×N points tested in every pixel. Shown when they are far enough apart.",
+            ViewMode.GLYPH, ViewMode.TEXT),
+
+    OUTLINE("Bézier outline", new Color(0x1D66D6), true, "Unhinted contours at the resolved position",
+            ViewMode.GLYPH),
     POINTS("On-curve and off-curve points", new Color(0x1D66D6), true,
-            "Points stored in the font. Off-curve points are hollow."),
+            "Points stored in the font. Off-curve points are hollow.", ViewMode.GLYPH),
     IMPLIED_POINTS("Implied points", new Color(0x0B7F73), true,
-            "On-curve points halfway between two consecutive off-curve points"),
-    POINT_INDICES("Point indices", new Color(0x1C2430), false, "Point numbers in the combined outline"),
-    BASELINE("Baseline and origin", new Color(0xC22F63), true, "Resolved origin of the glyph"),
-    ADVANCE("Advance", new Color(0x2B7A35), true, "Origin of the next glyph before any positioning"),
-    COMPUTED_BOUNDS("Computed bounds", new Color(0x7A3FD1), false, "Smallest box around the curves"),
-    DECLARED_BOUNDS("Declared bounds", new Color(0xA35A00), false, "Box stored in the glyph header");
+            "On-curve points halfway between two consecutive off-curve points", ViewMode.GLYPH),
+    POINT_INDICES("Point indices", new Color(0x1C2430), false, "Point numbers in the combined outline",
+            ViewMode.GLYPH),
+    BASELINE("Baseline and origin", new Color(0xC22F63), true, "Resolved origin of the glyph", ViewMode.GLYPH),
+    ADVANCE("Advance", new Color(0x2B7A35), true, "Origin of the next glyph before any positioning",
+            ViewMode.GLYPH),
+    COMPUTED_BOUNDS("Computed bounds", new Color(0x7A3FD1), false, "Smallest box around the curves",
+            ViewMode.GLYPH),
+    DECLARED_BOUNDS("Declared bounds", new Color(0xA35A00), false, "Box stored in the glyph header",
+            ViewMode.GLYPH),
+
+    LINE_BASELINE("Baseline", new Color(0xC22F63), true, "Resolved baseline where the glyphs are drawn",
+            ViewMode.TEXT),
+    LINE_EXTENTS("Ascender and descender", new Color(0x0B7F73), true,
+            "Measured from the requested baseline, before any positioning", ViewMode.TEXT),
+    LINE_ADVANCES("Glyph advances", new Color(0x2B7A35), true,
+            "Ideal glyph origins, with the advance widths in pixels below the line", ViewMode.TEXT),
+    LINE_ORIGINS("Ideal and snapped origins", new Color(0xC22F63), false,
+            "Rings are ideal glyph origins. Dots are the resolved ones where the glyphs are drawn.", ViewMode.TEXT),
+    LOGICAL_BOUNDS("Logical bounds", new Color(0x1D66D6), true,
+            "From the start of the line to the end of its advance width, and from the ascender to the descender",
+            ViewMode.TEXT),
+    INK_BOUNDS("Ink bounds", new Color(0xB45309), true, "Smallest box around the outlines where they are drawn",
+            ViewMode.TEXT),
+    LINE_OUTLINES("Glyph outlines", new Color(0x7A3FD1), false,
+            "Unhinted contours at the resolved positions. The selected glyph always shows its own.", ViewMode.TEXT),
+    MISSING_GLYPHS("Missing characters", new Color(0xC98A00), true,
+            "Characters that are not in the font and appear as .notdef", ViewMode.TEXT);
 
     /** Off-curve points need to be easy to tell apart from the ones on the curve. */
     static final Color OFF_CURVE = new Color(0xC2410C);
@@ -28,11 +55,13 @@ enum Overlay {
     final Color color;
     final boolean initiallyVisible;
     final String description;
+    final Set<ViewMode> modes;
 
-    Overlay(String label, Color color, boolean initiallyVisible, String description) {
+    Overlay(String label, Color color, boolean initiallyVisible, String description, ViewMode... modes) {
         this.label = label;
         this.color = color;
         this.initiallyVisible = initiallyVisible;
         this.description = description;
+        this.modes = Set.of(modes);
     }
 }

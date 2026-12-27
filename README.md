@@ -114,7 +114,7 @@ There is no kerning, shaping, bidirectional reordering, line wrapping or font fa
 
 ## Glyph viewer
 
-The viewer is a desktop tool for inspecting how a single glyph is rasterized. Every glyph's pixels come from `SupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
+The viewer is a desktop tool for inspecting how a single glyph or a line of text is rasterized. Every glyph's pixels come from `SupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
 
 ```powershell
 .\gradlew.bat viewer
@@ -127,13 +127,15 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 
 | Action | Input |
 | --- | --- |
+| Switch between a single glyph and a line of text | `Single glyph` and `Text line` at the top right, or Ctrl+G and Ctrl+T |
 | Select a glyph | Type a character, a code point such as `U+1F600` or a glyph ID, then press Enter |
 | Previous or next glyph ID | Alt+Left, Alt+Right |
 | Previous or next character in the font | Alt+Shift+Left, Alt+Shift+Right |
 | Zoom around the pointer | Mouse wheel |
 | Zoom around the center | Ctrl+Plus, Ctrl+Minus |
 | Pan | Drag with the left or middle button |
-| Fit the glyph | Ctrl+0 or double-click |
+| Select a glyph in a line | Click it, or press Alt+Left or Alt+Right |
+| Fit the glyph or line | Ctrl+0 or double-click |
 | Show at 100% | Ctrl+1 |
 | Open a file or an installed font | Ctrl+O, Ctrl+I |
 
@@ -142,6 +144,22 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The overlays use the resolved origin and unhinted font units, so they line up with the mask at any fraction and zoom. The pixel grid, sample locations and crowded point indices need a sufficient zoom, which the canvas mentions when they are hidden.
 - The status line above the canvas tells when a character is missing and `.notdef` is shown instead, or when a glyph or font cannot be read. Fonts without a supported Unicode mapping, such as Wingdings, can be browsed by glyph ID.
 - Sizes go up to 1024 pixels per em. Combinations of size and samples that would take too long are not rendered, but their overlays remain visible.
+
+### Lines in the viewer
+
+`Text line` shows an editable line that `TextLine` lays out and `PlacedTextLine` measures and draws. It starts with a sample that has overhangs, an accent and descenders. The text stays the same when you change the font or face or switch modes. Size, samples, steps and offsets are shared with the single glyph, while each mode has its own zoom and position.
+
+- The offsets are the requested start of the line and its baseline. The steps apply to every glyph separately, always from its ideal position.
+- The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
+- `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
+- `Glyph advances` marks the ideal origins and shows advance widths in pixels below the line. `Ideal and snapped origins` compares the ideal origins (rings) with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
+- The side panel shows the character, glyph ID, advance width, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows its points and bounds.
+- Missing characters are highlighted on the canvas. The status line lists up to six distinct missing characters and reports how many more there are.
+- Overlapping masks are combined as if the glyphs were painted one after another in the same color.
+
+Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Kerning, shaping and font fallback are missing, as described in [Text lines](#text-lines).
+
+The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 
 ## Running tests
 
@@ -164,7 +182,7 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/main/java` | Library code |
 | `src/test/java` | Deterministic unit tests and permanent regressions independent of other renderers and installed fonts |
 | `src/testFixtures/java` | Test helpers shared by the regular and comparison suites |
-| `src/viewer/java` | Glyph viewer, the only non-test code that uses Swing and Java2D |
+| `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
 | `src/comparisonTest/java` | Reference renderer adapters and differential tests |
 

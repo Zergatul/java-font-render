@@ -20,9 +20,9 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Shows a rendered glyph and lets the user zoom, pan and inspect pixels.
+ * Shows a rendered glyph or line of text and lets the user zoom, pan and inspect pixels.
  *
- * <p>The view fits the glyph until the user moves it. From then on it stays as it is, also for other glyphs.
+ * <p>The view fits the content until the user moves it. From then on it stays as it is, also for other content.
  */
 final class GlyphCanvas extends JPanel {
 
@@ -33,25 +33,27 @@ final class GlyphCanvas extends JPanel {
 
         /** Called when another pixel is under the pointer, or the content of that pixel could have changed. */
         void hoverChanged();
+
+        /** Called when the user clicks an exact canvas position without dragging. */
+        void clicked(double x, double y);
     }
 
     private static final double WHEEL_FACTOR = 1.2;
-    private static final int FIT_MARGIN = 36;
 
     private final Listener listener;
     private Set<Overlay> overlays = EnumSet.noneOf(Overlay.class);
-    private GlyphRender render; // null if there is nothing to show
+    private CanvasContent content; // null if there is nothing to show
     private String placeholder = "";
     private Viewport viewport = new Viewport(1, 0, 0);
     private boolean fitting = true;
     private Point pointer; // screen position, or null if it is outside
     private Dimension lastSize = new Dimension();
 
-    GlyphCanvas(Listener listener) {
+    GlyphCanvas(String name, Listener listener) {
         this.listener = listener;
         setFocusable(true);
         setPreferredSize(new Dimension(820, 640));
-        getAccessibleContext().setAccessibleName("Glyph canvas");
+        getAccessibleContext().setAccessibleName(name);
         MouseAdapter mouse = new MouseHandler();
         addMouseListener(mouse);
         addMouseMotionListener(mouse);
@@ -64,8 +66,8 @@ final class GlyphCanvas extends JPanel {
         });
     }
 
-    void show(GlyphRender render) {
-        this.render = render;
+    void show(CanvasContent content) {
+        this.content = content;
         if (fitting) {
             fit();
         } else {
@@ -73,9 +75,9 @@ final class GlyphCanvas extends JPanel {
         }
     }
 
-    /** Removes the glyph and shows a message instead. */
+    /** Removes the content and shows a message instead. */
     void clear(String message) {
-        render = null;
+        content = null;
         placeholder = message;
         contentChanged();
     }
@@ -83,6 +85,11 @@ final class GlyphCanvas extends JPanel {
     void setOverlays(Set<Overlay> overlays) {
         this.overlays = overlays;
         repaint();
+    }
+
+    /** Returns what is shown, or null if there is nothing. */
+    CanvasContent content() {
+        return content;
     }
 
     double zoom() {
@@ -95,15 +102,15 @@ final class GlyphCanvas extends JPanel {
 
     /** Returns the exact canvas position under the pointer, or null if there is none. */
     Point2D pointerPosition() {
-        return pointer == null || render == null ? null : new Point2D.Double(
+        return pointer == null || content == null ? null : new Point2D.Double(
                 viewport.toCanvasX(pointer.x), viewport.toCanvasY(pointer.y));
     }
 
-    /** Shows the whole glyph, and keeps doing so when the glyph or the size of the canvas changes. */
+    /** Shows everything, and keeps doing so when the content or the size of the canvas changes. */
     void fit() {
         fitting = true;
-        if (render != null && getWidth() > 0 && getHeight() > 0) {
-            viewport = Viewport.fit(render.viewArea(), getWidth(), getHeight(), FIT_MARGIN);
+        if (content != null && getWidth() > 0 && getHeight() > 0) {
+            viewport = content.fit(getWidth(), getHeight());
         }
         contentChanged();
     }
@@ -113,20 +120,18 @@ final class GlyphCanvas extends JPanel {
         moveTo(viewport.zoomTo(zoom, getWidth() / 2.0, getHeight() / 2.0));
     }
 
-    /** Shows the glyph at its actual size, one screen unit per pixel, in the center. */
+    /** Shows the content at its actual size, one screen unit per pixel. */
     void showActualSize() {
-        if (render != null) {
-            OutlineBounds area = render.viewArea();
-            moveTo(new Viewport(
-                    1,
-                    Math.round((getWidth() - area.xMin() - area.xMax()) / 2),
-                    Math.round((getHeight() - area.yMin() - area.yMax()) / 2)));
+        if (content != null) {
+            moveTo(content.actualSize(getWidth(), getHeight()));
         }
     }
 
     private void moveTo(Viewport viewport) {
         fitting = false;
         this.viewport = viewport;
+        // A resize event may still be queued for the dimensions already used by this move.
+        lastSize = getSize();
         contentChanged();
     }
 
@@ -152,10 +157,10 @@ final class GlyphCanvas extends JPanel {
         try {
             graphics.setColor(Theme.PAPER);
             graphics.fillRect(0, 0, getWidth(), getHeight());
-            if (render == null) {
+            if (content == null) {
                 paintPlaceholder(graphics);
             } else {
-                GlyphPainter.paint(graphics, getWidth(), getHeight(), viewport, render, overlays, hoveredPixel());
+                content.paint(graphics, getWidth(), getHeight(), viewport, overlays, hoveredPixel());
             }
         } finally {
             graphics.dispose();
@@ -193,7 +198,7 @@ final class GlyphCanvas extends JPanel {
         @Override
         public void mousePressed(MouseEvent e) {
             requestFocusInWindow();
-            if (render != null && (SwingUtilities.isLeftMouseButton(e) || SwingUtilities.isMiddleMouseButton(e))) {
+            if (content != null && (SwingUtilities.isLeftMouseButton(e) || SwingUtilities.isMiddleMouseButton(e))) {
                 dragStart = e.getPoint();
             }
         }
@@ -218,8 +223,13 @@ final class GlyphCanvas extends JPanel {
 
         @Override
         public void mouseClicked(MouseEvent e) {
-            if (SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 2) {
+            if (!SwingUtilities.isLeftMouseButton(e)) {
+                return;
+            }
+            if (e.getClickCount() == 2) {
                 fit();
+            } else if (content != null && e.getClickCount() == 1) {
+                listener.clicked(viewport.toCanvasX(e.getX()), viewport.toCanvasY(e.getY()));
             }
         }
 
@@ -240,7 +250,7 @@ final class GlyphCanvas extends JPanel {
 
         @Override
         public void mouseWheelMoved(MouseWheelEvent e) {
-            if (render != null && e.getPreciseWheelRotation() != 0) {
+            if (content != null && e.getPreciseWheelRotation() != 0) {
                 pointer = e.getPoint();
                 double factor = Math.pow(WHEEL_FACTOR, -e.getPreciseWheelRotation());
                 moveTo(viewport.zoomTo(viewport.zoom() * factor, e.getX(), e.getY()));
