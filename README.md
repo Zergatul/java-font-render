@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The project currently contains the test infrastructure. The parser and renderer are still to come.
+A standalone Java 25 library for TrueType parsing and rendering. It can currently read the table directory and the basic `head` and `maxp` properties. Glyph parsing and rendering are still to come.
 
 ## Running tests
 
