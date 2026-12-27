@@ -52,14 +52,22 @@ class SupersamplingRasterizerTest {
     @Test
     void wholePixelsDoNotAffectCoverage() {
         GlyphOutline outline = outline(contour(on(-13, 7), off(90, 211), on(170, -31), off(33, -90)));
-        CoverageMask expected = rasterize(outline, 0.07, 0.375, 0.625, 8);
+        PlacedMask expected = rasterize(outline, 0.07, 0.375, 0.625, 8);
         for (int offset : new int[] { -MAX_DISTANCE, -1000, -1, 1, 1000, MAX_DISTANCE - 1 }) {
-            CoverageMask actual = rasterize(outline, 0.07, offset + 0.375, 0.625 - offset - 1, 8);
+            PlacedMask actual = rasterize(outline, 0.07, offset + 0.375, 0.625 - offset - 1, 8);
             assertEquals(expected.left() + offset, actual.left());
             assertEquals(expected.top() - offset - 1, actual.top());
-            assertEquals(expected.width(), actual.width());
-            assertArrayEquals(expected.coverage(), actual.coverage());
+            assertEquals(expected.mask().width(), actual.mask().width());
+            assertArrayEquals(expected.mask().coverage(), actual.mask().coverage());
         }
+    }
+
+    @Test
+    void maskIsRelativeToThePixelOfTheOrigin() {
+        Rasterizer rasterizer = new SupersamplingRasterizer(8);
+        assertMask(rasterizer.rasterize(outline(rectangle(-1, -2, 1, 1)), 1, 0, 0), -1, -1,
+                "255 255", "255 255", "255 255");
+        assertMask(rasterizer.rasterize(outline(rectangle(0, 0, 1, 1)), 1, 0.25, 0.5), 0, -1, "96 32", "96 32");
     }
 
     // Lines and coverage
@@ -108,7 +116,7 @@ class SupersamplingRasterizerTest {
     @Test
     void curvesWithExactCrossings() {
         // y = x^2 from 0,0 to 4,16. Sample rows at y = n + 1/2 cross it at sqrt(n + 1/2).
-        CoverageMask mask = rasterize(outline(contour(on(0, 0), off(2, 0), on(4, 16), on(0, 16))), 1, 0, 0, 1);
+        CoverageMask mask = rasterize(outline(contour(on(0, 0), off(2, 0), on(4, 16), on(0, 16))), 1, 0, 0, 1).mask();
         assertEquals(4, mask.width());
         assertEquals(16, mask.height());
         for (int row = 0; row < 16; row++) {
@@ -122,7 +130,7 @@ class SupersamplingRasterizerTest {
     @Test
     void curveTurningBetweenRows() {
         // The curve peaks at 5,5 and is at the height 5 - 5s^2 at x = 5 - 5s and 5 + 5s.
-        CoverageMask mask = rasterize(outline(contour(on(0, 0), off(5, 10), on(10, 0))), 1, 0, 0, 1);
+        PlacedMask mask = rasterize(outline(contour(on(0, 0), off(5, 10), on(10, 0))), 1, 0, 0, 1);
         assertMask(mask, 0, -5,
                 "0 0 0 255 255 255 255 0 0 0",
                 "0 0 255 255 255 255 255 255 0 0",
@@ -144,7 +152,7 @@ class SupersamplingRasterizerTest {
         double triangle = 0.5 * Math.pow(radius * Math.sin(Math.PI / 8), 2) * Math.sin(Math.PI * 3 / 4);
         double expected = 8 * (0.5 * radius * radius * Math.sin(Math.PI / 4) - triangle / 3);
 
-        CoverageMask mask = rasterize(outline(ring), 0.05, 0.3, 0.7, 16);
+        CoverageMask mask = rasterize(outline(ring), 0.05, 0.3, 0.7, 16).mask();
         double sum = 0;
         for (byte value : mask.coverage()) {
             sum += Byte.toUnsignedInt(value) / 255.0;
@@ -165,7 +173,7 @@ class SupersamplingRasterizerTest {
                 contour.add(random.nextInt(3) == 0 ? on(x, y) : off(x, y));
             }
             GlyphOutline outline = outline(contour);
-            CoverageMask mask = rasterize(outline, 1, 0, 0, 1);
+            CoverageMask mask = rasterize(outline, 1, 0, 0, 1).mask();
             List<double[]> lines = flatten(outline);
             for (int row = 0; row < mask.height(); row++) {
                 for (int column = 0; column < mask.width(); column++) {
@@ -225,7 +233,7 @@ class SupersamplingRasterizerTest {
         Random random = new Random(5);
         for (int i = 0; i < 200; i++) {
             List<Point> contour = randomContour(random);
-            CoverageMask mask = rasterize(outline(contour, reversed(contour)), 0.37, 0.1, 0.2, 3);
+            CoverageMask mask = rasterize(outline(contour, reversed(contour)), 0.37, 0.1, 0.2, 3).mask();
             assertArrayEquals(new byte[mask.width() * mask.height()], mask.coverage());
         }
     }
@@ -235,11 +243,11 @@ class SupersamplingRasterizerTest {
         Random random = new Random(3);
         for (int i = 0; i < 200; i++) {
             List<Point> contour = randomContour(random);
-            byte[] expected = rasterize(outline(contour), 0.37, 0.1, 0.2, 3).coverage();
-            assertArrayEquals(expected, rasterize(outline(reversed(contour)), 0.37, 0.1, 0.2, 3).coverage());
+            byte[] expected = rasterize(outline(contour), 0.37, 0.1, 0.2, 3).mask().coverage();
+            assertArrayEquals(expected, rasterize(outline(reversed(contour)), 0.37, 0.1, 0.2, 3).mask().coverage());
             List<Point> rotated = new ArrayList<>(contour.subList(2, contour.size()));
             rotated.addAll(contour.subList(0, 2));
-            assertArrayEquals(expected, rasterize(outline(rotated), 0.37, 0.1, 0.2, 3).coverage());
+            assertArrayEquals(expected, rasterize(outline(rotated), 0.37, 0.1, 0.2, 3).mask().coverage());
         }
     }
 
@@ -255,8 +263,8 @@ class SupersamplingRasterizerTest {
     void adjacentShapesShareNoSamples() {
         List<Point> left = contour(on(0, 0), off(4, 2), on(2, 5), on(3.5, 8), on(0, 8));
         List<Point> right = contour(on(0, 0), off(4, 2), on(2, 5), on(3.5, 8), on(8, 8), on(8, 0));
-        CoverageMask a = rasterize(outline(left), 1, 0, 0, 1);
-        CoverageMask b = rasterize(outline(right), 1, 0, 0, 1);
+        CoverageMask a = rasterize(outline(left), 1, 0, 0, 1).mask();
+        CoverageMask b = rasterize(outline(right), 1, 0, 0, 1).mask();
         assertEquals(a.height(), b.height());
         for (int row = 0; row < 8; row++) {
             for (int column = 0; column < 8; column++) {
@@ -292,7 +300,7 @@ class SupersamplingRasterizerTest {
         // The control can also take the curve past the endpoint and back along the same line.
         for (int control : new int[] { -1, 1, 3 }) {
             GlyphOutline outline = outline(contour(on(0, 0), off(control, control), on(1, 1)));
-            CoverageMask mask = rasterize(outline, 1, 0, 0, 1);
+            CoverageMask mask = rasterize(outline, 1, 0, 0, 1).mask();
             assertArrayEquals(new byte[mask.width() * mask.height()], mask.coverage());
         }
     }
@@ -314,7 +322,7 @@ class SupersamplingRasterizerTest {
 
     @Test
     void outlineWithoutContoursIsEmpty() {
-        assertSame(CoverageMask.EMPTY, rasterize(outline(), 1, 5.5, 5.5, 8));
+        assertSame(CoverageMask.EMPTY, rasterize(outline(), 1, 5.5, 5.5, 8).mask());
     }
 
     @Test
@@ -324,9 +332,9 @@ class SupersamplingRasterizerTest {
                 contour(off(3.5, 4.5)),
                 contour(on(1.5, 0), on(1.5, 9)),
                 contour(on(0, 1.5), off(4, 1.5), on(9, 1.5)))) {
-            assertSame(CoverageMask.EMPTY, rasterize(outline(contour), 1, 0, 0, 1));
+            assertSame(CoverageMask.EMPTY, rasterize(outline(contour), 1, 0, 0, 1).mask());
         }
-        assertSame(CoverageMask.EMPTY, rasterize(outline(rectangle(0, 0, 1, 1)), Double.MIN_VALUE, 0.5, 0.5, 1));
+        assertSame(CoverageMask.EMPTY, rasterize(outline(rectangle(0, 0, 1, 1)), Double.MIN_VALUE, 0.5, 0.5, 1).mask());
     }
 
     @Test
@@ -334,7 +342,7 @@ class SupersamplingRasterizerTest {
         // A slanted line there and back, through samples, a curve that returns the same way, and a point.
         for (List<Point> contour : List.of(
                 contour(on(0, 0), on(3, 3)), contour(on(0, 0), off(6, 6)), contour(on(0, 0), on(0, 0), on(3, 3)))) {
-            CoverageMask mask = rasterize(outline(contour, contour(on(1.5, 1.5))), 1, 0, 0, 1);
+            PlacedMask mask = rasterize(outline(contour, contour(on(1.5, 1.5))), 1, 0, 0, 1);
             assertMask(mask, 0, -3, "0 0 0", "0 0 0", "0 0 0");
         }
     }
@@ -365,6 +373,21 @@ class SupersamplingRasterizerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(doubles = { -1, -Double.MIN_VALUE, 1, 1.5, Double.NaN, Double.POSITIVE_INFINITY })
+    void rejectsInvalidFraction(double fraction) {
+        Rasterizer rasterizer = new SupersamplingRasterizer(8);
+        assertThrows(IllegalArgumentException.class, () -> rasterizer.rasterize(outline(), 1, fraction, 0));
+        assertThrows(IllegalArgumentException.class, () -> rasterizer.rasterize(outline(), 1, 0, fraction));
+    }
+
+    @Test
+    void acceptsAllFractionsBelowOne() {
+        CoverageMask mask = new SupersamplingRasterizer(1)
+                .rasterize(outline(rectangle(0, 0, 1, 1)), 1, Math.nextDown(1.0), -0.0);
+        assertMask(mask, 0, -1, "0 255");
+    }
+
+    @ParameterizedTest
     @ValueSource(doubles = { MAX_DISTANCE + 1.0, -MAX_DISTANCE - 1.0, Double.NaN, Double.POSITIVE_INFINITY })
     void rejectsInvalidOrigin(double position) {
         assertRejected(outline(), 1, position, 0, 8);
@@ -374,13 +397,13 @@ class SupersamplingRasterizerTest {
     @ParameterizedTest
     @ValueSource(ints = { Integer.MIN_VALUE, -1, 0, MAX_SAMPLES_PER_AXIS + 1, Integer.MAX_VALUE })
     void rejectsInvalidSampleCount(int samples) {
-        assertRejected(outline(), 1, 0, 0, samples);
+        assertThrows(IllegalArgumentException.class, () -> new SupersamplingRasterizer(samples));
     }
 
     @Test
     void limitsMaskSize() {
-        assertEquals(MAX_SIZE, rasterize(outline(rectangle(0, 0, MAX_SIZE, 1)), 1, 0, 0, 1).width());
-        assertEquals(MAX_SIZE, rasterize(outline(rectangle(0, 0, 1, MAX_SIZE)), 1, 0, 0, 1).height());
+        assertEquals(MAX_SIZE, rasterize(outline(rectangle(0, 0, MAX_SIZE, 1)), 1, 0, 0, 1).mask().width());
+        assertEquals(MAX_SIZE, rasterize(outline(rectangle(0, 0, 1, MAX_SIZE)), 1, 0, 0, 1).mask().height());
         // A fractional position can require one more pixel.
         assertRejected(outline(rectangle(0, 0, MAX_SIZE, 1)), 1, 0.5, 0, 1);
         assertRejected(outline(rectangle(0, 0, 1, MAX_SIZE)), 1, 0, 0.5, 1);
@@ -389,7 +412,7 @@ class SupersamplingRasterizerTest {
 
     @Test
     void limitsDistance() {
-        CoverageMask mask = rasterize(
+        PlacedMask mask = rasterize(
                 outline(rectangle(MAX_DISTANCE - 1, -MAX_DISTANCE, MAX_DISTANCE, 1 - MAX_DISTANCE)),
                 1, MAX_DISTANCE, MAX_DISTANCE, 8);
         assertMask(mask, Integer.MAX_VALUE, Integer.MAX_VALUE, "255");
@@ -402,7 +425,26 @@ class SupersamplingRasterizerTest {
         assertThrows(IllegalArgumentException.class, () -> rasterize(outline, scale, x, y, samples));
     }
 
+    /** Renders at an unrestricted position on the canvas. */
+    private static PlacedMask rasterize(GlyphOutline outline, double scale, double x, double baselineY, int samples) {
+        GlyphPosition position = GlyphPosition.unrestricted(x, baselineY);
+        Rasterizer rasterizer = new SupersamplingRasterizer(samples);
+        return rasterizer.rasterizeAt(outline, scale, position);
+    }
+
+    private static void assertMask(PlacedMask placed, int left, int top, String... expectedRows) {
+        assertCoverage(placed.mask(), expectedRows);
+        assertEquals(left, placed.left(), "left");
+        assertEquals(top, placed.top(), "top");
+    }
+
     private static void assertMask(CoverageMask mask, int left, int top, String... expectedRows) {
+        assertCoverage(mask, expectedRows);
+        assertEquals(left, mask.left(), "left");
+        assertEquals(top, mask.top(), "top");
+    }
+
+    private static void assertCoverage(CoverageMask mask, String... expectedRows) {
         List<String> rows = new ArrayList<>();
         for (int row = 0; row < mask.height(); row++) {
             List<String> values = new ArrayList<>();
@@ -412,8 +454,6 @@ class SupersamplingRasterizerTest {
             rows.add(String.join(" ", values));
         }
         assertEquals(List.of(expectedRows), rows);
-        assertEquals(left, mask.left(), "left");
-        assertEquals(top, mask.top(), "top");
         assertEquals(mask.width() * mask.height(), mask.coverage().length);
     }
 

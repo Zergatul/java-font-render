@@ -16,52 +16,43 @@ import java.util.Optional;
  * of samples on slanted or curved edges.
  *
  * <p>Curves are intersected with sample rows directly, without converting them to lines.
+ *
+ * @param samplesPerAxis number of sample rows and columns in each pixel, evenly spaced and centered
  */
-final class SupersamplingRasterizer {
+record SupersamplingRasterizer(int samplesPerAxis) implements Rasterizer {
 
     static final int MAX_SAMPLES_PER_AXIS = 64;
 
     /** Largest width and height of a mask, which limits it to 64 MiB. */
     static final int MAX_SIZE = 8192;
 
-    /** Largest distance in pixels from the canvas origin to the glyph origin, and from there to any part of the glyph. */
-    static final int MAX_DISTANCE = 1 << 30;
-
-    private SupersamplingRasterizer() {}
-
-    /**
-     * Renders an outline into a mask just large enough for its bounds, extended to whole pixels. Rows and columns
-     * without coverage are not trimmed. The mask is empty if the bounds have no area.
-     *
-     * @param scale          pixels per font unit
-     * @param originX        horizontal position of the glyph origin on the canvas in pixels, can be fractional
-     * @param baselineY      vertical position of the baseline on the canvas in pixels, pointing down, can be fractional
-     * @param samplesPerAxis number of sample rows and columns in each pixel, evenly spaced and centered
-     * @throws IllegalArgumentException if an argument is out of range, or the result would be too large or too far away
-     */
-    static CoverageMask rasterize(
-            GlyphOutline outline, double scale, double originX, double baselineY, int samplesPerAxis) {
-        if (!(scale > 0 && scale < Double.POSITIVE_INFINITY)) {
-            throw new IllegalArgumentException("Scale must be positive and finite: " + scale);
-        }
-        if (!(Math.abs(originX) <= MAX_DISTANCE && Math.abs(baselineY) <= MAX_DISTANCE)) {
-            throw new IllegalArgumentException("Glyph origin is out of range: " + originX + ", " + baselineY);
-        }
+    SupersamplingRasterizer {
         if (samplesPerAxis < 1 || samplesPerAxis > MAX_SAMPLES_PER_AXIS) {
             throw new IllegalArgumentException("Samples per axis must be between 1 and " + MAX_SAMPLES_PER_AXIS
                     + ": " + samplesPerAxis);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The mask is just large enough for the bounds of the outline, extended to whole pixels. Rows and columns
+     * without coverage are not trimmed. The mask is empty if the bounds have no area.
+     */
+    @Override
+    public CoverageMask rasterize(GlyphOutline outline, double scale, double fractionX, double fractionY) {
+        if (!(scale > 0 && scale < Double.POSITIVE_INFINITY)) {
+            throw new IllegalArgumentException("Scale must be positive and finite: " + scale);
+        }
+        if (!(fractionX >= 0 && fractionX < 1 && fractionY >= 0 && fractionY < 1)) {
+            throw new IllegalArgumentException("Fractions must be at least 0 and less than 1: "
+                    + fractionX + ", " + fractionY);
         }
 
         Optional<OutlineBounds> bounds = outline.bounds();
         if (bounds.isEmpty()) {
             return CoverageMask.EMPTY;
         }
-
-        // Whole pixels are set aside so that they do not affect the precision, and thus the coverage.
-        int wholeX = (int) Math.floor(originX);
-        int wholeY = (int) Math.floor(baselineY);
-        double fractionX = originX - wholeX;
-        double fractionY = baselineY - wholeY;
 
         double xMin = fractionX + scale * bounds.get().xMin();
         double xMax = fractionX + scale * bounds.get().xMax();
@@ -85,11 +76,11 @@ final class SupersamplingRasterizer {
         EdgeSink sink = new EdgeSink(
                 scale, fractionX - left, fractionY - top, samplesPerAxis, (int) height * samplesPerAxis);
         outline.traceTo(sink);
-        byte[] coverage = fill(sink.edges(), (int) width, (int) height, samplesPerAxis);
-        return new CoverageMask(wholeX + left, wholeY + top, (int) width, (int) height, coverage);
+        byte[] coverage = fill(sink.edges(), (int) width, (int) height);
+        return new CoverageMask(left, top, (int) width, (int) height, coverage);
     }
 
-    private static byte[] fill(List<Edge> edges, int width, int height, int samplesPerAxis) {
+    private byte[] fill(List<Edge> edges, int width, int height) {
         List<Edge> pending = new ArrayList<>(edges);
         pending.sort(Comparator.comparingInt(Edge::firstRow));
         List<Edge> active = new ArrayList<>();

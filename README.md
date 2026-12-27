@@ -18,14 +18,34 @@ An outline can be traced as closed paths of straight lines and quadratic curves,
 
 `SupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
 
-- The scale is in pixels per font unit. The glyph origin can be at a fractional pixel position. On the canvas, y points down.
-- The mask covers the outline bounds extended to whole pixels, including overhangs. It is not trimmed, so it can have rows or columns without coverage. Its integer offsets place it on the canvas. Outlines without contours or with zero-area bounds yield an empty mask.
+- The scale is in pixels per font unit. In masks and on the canvas, y points down.
+- It is given only the position of the glyph origin within a pixel, as fractions from 0 up to but not including 1.
+- The mask covers the outline bounds extended to whole pixels, including overhangs. It is not trimmed, so it can have rows or columns without coverage. Its integer offsets are relative to the pixel that contains the glyph origin. Outlines without contours or with zero-area bounds yield an empty mask.
 - Every pixel has N×N evenly spaced, centered samples, with N from 1 to 64. Coverage is the share of samples inside the shape, rounded to the nearest of 255 steps, with halves rounded up. There is no gamma correction.
 - The non-zero winding rule applies to all contours together, regardless of the overlap flag. Overlapping contours merge, while opposite directions cancel out.
 - A sample exactly on an edge belongs to the area to the right of it, or below a horizontal one. Coordinates are `double`, so rounding can decide which side of a slanted or curved edge such a sample is on. The result does not depend on the direction in which the edge is drawn.
 - Curves are intersected with each row of samples directly and are not flattened.
 
-Masks larger than 8192 pixels on either side are rejected before allocation, as are positions more than 2^30 pixels away. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. Large masks with many samples are slow, and total work is not limited.
+Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. Large masks with many samples are slow, and total work is not limited.
+
+## Glyph positioning
+
+Sampling quality and positioning precision are independent. This example uses 8×8 samples per pixel and allows quarter-pixel horizontal positions on whole-pixel baselines.
+
+```java
+Rasterizer rasterizer = new SupersamplingRasterizer(8);
+SubpixelPositioning positioning = new SubpixelPositioning(4, 1);
+var position = positioning.resolve(x, baselineY);
+PlacedMask placed = rasterizer.rasterizeAt(outline, scale, position);
+```
+
+Resolve each glyph from the original pen position. Adding advances to rounded positions accumulates spacing errors.
+
+- `SubpixelPositioning(stepsX, stepsY)` selects the nearest grid position, with 1 to 64 steps per pixel on each axis. Exact ties go right or down, including at negative coordinates. A 1×1 grid gives whole-pixel positioning.
+- `GlyphPosition.unrestricted(x, baselineY)` allows arbitrary fractions. A fraction that rounds to 1 in double precision carries into the next pixel.
+- Each coordinate must be within 2^30 pixels of zero.
+
+Only the fractions affect rasterization. For the same outline, scale, rasterizer and positioning grid, `indexX()` and `indexY()` identify the mask. Call `otherPosition.place(placed.mask())` to reuse it at another whole-pixel location with the same fractions. Placement shares the coverage array, so treat it as read-only. There is no cache yet.
 
 ## Running tests
 

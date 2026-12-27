@@ -38,7 +38,9 @@ class RasterizerComparisonTest {
             }
 
             GlyphOutline outline = new GlyphOutline(ends, onCurve, xs, ys, false, 0);
-            var mask = SupersamplingRasterizer.rasterize(outline, 1, 0.25, -0.375, samples);
+            GlyphPosition position = GlyphPosition.unrestricted(0.25, -0.375);
+            PlacedMask placed = new SupersamplingRasterizer(samples).rasterizeAt(outline, 1, position);
+            CoverageMask mask = placed.mask();
             for (int y = -8; y < 8; y++) {
                 for (int x = -8; x < 8; x++) {
                     int count = 0;
@@ -52,8 +54,8 @@ class RasterizerComparisonTest {
                         }
                     }
                     int expected = (int) Math.round(255.0 * count / (samples * samples));
-                    int col = x - mask.left();
-                    int row = y - mask.top();
+                    int col = x - placed.left();
+                    int row = y - placed.top();
                     int actual = col >= 0 && row >= 0 && col < mask.width() && row < mask.height()
                             ? Byte.toUnsignedInt(mask.coverage()[row * mask.width() + col]) : 0;
                     assertEquals(expected, actual, "case " + i + ", pixel (" + x + ", " + y + ")");
