@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
  * Bounded big-endian cursor over in-memory font data.
@@ -117,6 +118,15 @@ final class FontReader {
     /** Reads a four-byte tag, mapping each byte to one char so that distinct tags stay distinct. */
     String readTag() throws FontFormatException {
         return new String(data, advance(4), 4, StandardCharsets.ISO_8859_1);
+    }
+
+    /** Reads the given number of bytes into a new array. */
+    byte[] readBytes(int count) throws FontFormatException {
+        if (count < 0) {
+            throw error(position, "cannot read " + count + " bytes");
+        }
+        int index = advance(count);
+        return Arrays.copyOfRange(data, index, index + count);
     }
 
     /** Creates an error about this reader's data as a whole. */

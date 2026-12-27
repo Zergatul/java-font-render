@@ -113,6 +113,18 @@ class FontReaderTest {
     }
 
     @Test
+    void readsBytesWithinBounds() throws IOException {
+        FontReader reader = reader(0, 1, 2, 3, 4).slice(1, 3, "test data");
+        reader.skip(1);
+        assertArrayEquals(new byte[] { 2, 3 }, reader.readBytes(2));
+        assertArrayEquals(new byte[0], reader.readBytes(0));
+        reader.seek(1);
+        assertThrows(FontFormatException.class, () -> reader.readBytes(3));
+        assertThrows(FontFormatException.class, () -> reader.readBytes(-1));
+        assertEquals(1, reader.position());
+    }
+
+    @Test
     void opensFile(@TempDir Path directory) throws IOException {
         Path path = directory.resolve("font.ttf");
         Files.write(path, new byte[] { 0x12, 0x34 });

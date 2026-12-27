@@ -1,6 +1,10 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. It can currently read the table directory and the basic `head` and `maxp` properties. Glyph parsing and rendering are still to come.
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, and localized font names (`name`).
+
+The public API, character mapping, glyph outlines, layout and rendering are still to come.
+
+The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
 ## Running tests
 
