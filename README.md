@@ -1,0 +1,36 @@
+# java-font-render
+
+A standalone Java 25 library for TrueType parsing and rendering. The project currently contains the test infrastructure. The parser and renderer are still to come.
+
+## Running tests
+
+Use the Gradle wrapper with JDK 25. On Windows, run the following commands from the project root.
+
+```powershell
+.\gradlew.bat test
+.\gradlew.bat comparisonTest
+```
+
+The default `check` and `build` tasks run only the regular tests. To run both suites in one invocation, use `.\gradlew.bat test comparisonTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+
+## Source layout
+
+All Java sources currently use `com.zergatul.font.ttf`.
+
+| Directory | Purpose |
+| --- | --- |
+| `src/main/java` | Library code |
+| `src/test/java` | Deterministic unit tests and permanent regressions independent of other renderers and installed fonts |
+| `src/testFixtures/java` | Test helpers shared by both suites |
+| `src/comparisonTest/java` | Reference renderer adapters and differential tests |
+
+Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The initial smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
+
+## Investigating a mismatch
+
+1. Use the same font bytes, face index, glyph ID, pixels per em and baseline origin in both renderers. Record these inputs, the font file hash, renderer versions and any hinting or antialiasing settings. For randomized cases, save the seed.
+2. Compare the advance and ink bounds separately. Render onto the same canvas with room for overhangs and descenders. Cropping each image to its ink bounds can hide a positioning bug.
+3. Use `CoverageDiff` on the aligned 8-bit masks. Different antialiasing algorithms can produce valid differences. Inspect the largest discrepancies before deciding what to assert.
+4. Reduce a confirmed bug to a small input and a specific expectation. For example, two identical consecutive offsets in a TrueType `loca` table should yield an empty glyph. Put that case in `src/test` and verify it fails before the fix and passes afterward.
+
+Keep local fonts and generated comparison images out of Git. Only commit font fixtures with appropriate redistribution rights.
