@@ -68,7 +68,7 @@ final class BoundsSink implements PathSink {
      * Measuring from the near end keeps the result accurate and never on the wrong side of that end, even if the
      * curve barely passes it. Since {@code a} and {@code b} have the same sign and are not zero, neither is their sum.
      */
-    private static double extremum(double near, double far, double control) {
+    static double extremum(double near, double far, double control) {
         double a = near - control;
         double b = far - control;
         return near - a * (a / (a + b)); // a * a could underflow

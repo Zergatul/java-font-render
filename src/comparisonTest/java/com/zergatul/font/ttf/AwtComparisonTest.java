@@ -15,7 +15,7 @@ class AwtComparisonTest {
 
     @Test
     void detectsOnePixelBaselineShift() {
-        // Inject a known positioning error to exercise the comparison before we have a renderer.
+        // Inject a known positioning error to exercise the comparison.
         Font font = new Font(Font.SANS_SERIF, Font.PLAIN, 32);
         byte[] reference = render(font, 'g', 40);
         byte[] shifted = render(font, 'g', 41);
