@@ -21,7 +21,7 @@ class GlyfTableTest {
     private static final int OVERLAP = 0x40;
     private static final int RESERVED = 0x80;
 
-    private static final GlyphBounds BOUNDS = new GlyphBounds(-100, -200, 300, 32767);
+    static final GlyphBounds BOUNDS = new GlyphBounds(-100, -200, 300, 32767);
 
     @Test
     void readsEveryDeltaEncoding() throws IOException {
@@ -120,9 +120,9 @@ class GlyfTableTest {
 
     @ParameterizedTest
     @ValueSource(ints = { -1, -2, -32768 })
-    void compositeGlyphIsDistinct(int numberOfContours) throws IOException {
-        // Components are not read, so their absence goes unnoticed.
-        assertEquals(new Glyph.Composite(BOUNDS), read(new Data().header(numberOfContours)));
+    void negativeContourCountDenotesCompositeGlyph(int numberOfContours) throws IOException {
+        Data data = new Data().header(numberOfContours).int16(0x0002).int16(0).int8(0, 0);
+        assertEquals(BOUNDS, assertInstanceOf(CompositeGlyph.class, read(data)).bounds());
     }
 
     @Test
@@ -247,6 +247,17 @@ class GlyfTableTest {
         return table(glyph, 0, glyph.length).glyph(0);
     }
 
+    /** Creates a table with the given glyphs in order. Those without any data are empty. */
+    static GlyfTable table(Data... glyphs) throws FontFormatException {
+        Data table = new Data();
+        int[] offsets = new int[glyphs.length + 1];
+        for (int i = 0; i < glyphs.length; i++) {
+            table.bytes(glyphs[i].toArray());
+            offsets[i + 1] = table.output.size();
+        }
+        return table(table.toArray(), offsets);
+    }
+
     private static GlyfTable table(byte[] table, int... offsets) throws FontFormatException {
         return new GlyfTable(new FontReader(table), LocaTableTest.read(1, table.length, offsets));
     }
@@ -262,7 +273,7 @@ class GlyfTableTest {
         return bytes;
     }
 
-    private static final class Data {
+    static final class Data {
 
         private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 

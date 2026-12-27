@@ -21,7 +21,8 @@ final class GlyfTable {
     }
 
     /**
-     * Parses a glyph description. Data after the end of the description is ignored as padding.
+     * Parses a glyph description without reading the components it refers to.
+     * Data after the end of the description is ignored as padding.
      *
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
@@ -36,7 +37,16 @@ final class GlyfTable {
                 glyph.readInt16(), glyph.readInt16(), glyph.readInt16(), glyph.readInt16());
         // Composite glyphs should use -1, but all negative values denote them.
         return numberOfContours < 0
-                ? new Glyph.Composite(bounds)
+                ? CompositeGlyph.read(glyph, numGlyphs(), bounds)
                 : SimpleGlyph.read(glyph, numberOfContours, bounds);
+    }
+
+    /**
+     * Parses a glyph together with all of its components and combines them into one outline.
+     *
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    GlyphOutline outline(int glyphId) throws FontFormatException {
+        return OutlineResolver.resolve(this, glyphId);
     }
 }
