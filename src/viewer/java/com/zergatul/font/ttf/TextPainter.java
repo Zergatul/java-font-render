@@ -4,18 +4,22 @@ import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Shape;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * Paints one frame of the canvas with a line of text. The glyphs come only from the combined mask, and all positions
@@ -24,7 +28,7 @@ import java.util.Set;
 final class TextPainter extends CanvasPainter {
 
     static final Color SELECTION = new Color(0x7A3FD1);
-    static final Color KERNING = new Color(0xE0561B);
+    static final Color KERNING = Overlay.KERNING_PAIR.color;
 
     /** Smallest average distance on the screen between glyphs with their own marks. */
     private static final double MIN_GLYPH_SPACING = 6;
@@ -35,6 +39,11 @@ final class TextPainter extends CanvasPainter {
     private static final int MAX_VISIBLE_POINTS = 100_000;
     private static final int RULER_GAP = 9; // between the descender and the advance widths
     private static final int RULER_TICK = 4;
+    private static final int PAIR_GAP = 7; // between the arrow of a kerning pair and the ascender
+    private static final int ARROW_HEAD = 5;
+
+    /** Largest size of an outline on the screen that is dashed. Dashing takes long for huge ones. */
+    private static final double MAX_DASHED_SIZE = 5000;
 
     /** How far lines continue outside of the canvas. Dashes of an entire long line could take seconds to paint. */
     private static final int CLIP_MARGIN = 8;
@@ -84,7 +93,11 @@ final class TextPainter extends CanvasPainter {
                 }
             }
         }
+        Optional<KerningPair> pair = scene.pair().filter(_ -> overlays.contains(Overlay.KERNING_PAIR));
         scene.selected().ifPresent(index -> paintCell(index, SELECTION, 45));
+        pair.stream().flatMapToInt(selected -> IntStream.of(selected.left(), selected.right()))
+                .filter(index -> scene.selected().isEmpty() || scene.selected().getAsInt() != index)
+                .forEach(index -> paintCell(index, KERNING, 30));
         paintPixels(scene, Shades.TRANSLUCENT, render.settings().samplesPerAxis(), overlays, hovered);
 
         if (overlays.contains(Overlay.LINE_ADVANCES)) {
@@ -101,6 +114,7 @@ final class TextPainter extends CanvasPainter {
         if (overlays.contains(Overlay.LINE_ORIGINS)) {
             paintOrigins();
         }
+        pair.filter(KerningPair::isAdjusted).ifPresent(this::paintKerningPair);
         paintHint();
     }
 
@@ -298,6 +312,117 @@ final class TextPainter extends CanvasPainter {
         graphics.draw(new Line2D.Double(idealX, idealY, resolvedX, resolvedY));
         graphics.setColor(Overlay.LINE_ORIGINS.color);
         graphics.fill(circle(resolvedX, resolvedY, 2.75));
+    }
+
+    // Kerning pair
+
+    /** Shows where both glyphs would be without the adjustments of the pair, and how these move the glyphs. */
+    private void paintKerningPair(KerningPair pair) {
+        ValueRecord left = pair.leftValue();
+        ValueRecord right = pair.rightValue();
+        paintDisplacement(pair.left(), left.xPlacement(), left);
+        paintDisplacement(pair.right(), left.xAdvance() + right.xPlacement(), right);
+
+        // The marks stay on the canvas when the ascender is above it.
+        double y = Math.max(viewport.toScreenY(logical.top()) - PAIR_GAP, 34);
+        PlacedGlyph glyph = render.glyphs().get(pair.right());
+        paintAdvanceShift(glyph.x(), left.xAdvance(), y);
+        paintAdvanceShift(glyph.x() + glyph.advance(), right.xAdvance(), y);
+        paintLabel(KerningText.summary(render, pair), viewport.toScreenX(glyph.x()), y - PAIR_GAP);
+    }
+
+    /**
+     * Paints the glyph again where it would be without the pair. An arrow shows its placement.
+     *
+     * @param dx distance in font units that the pair moves the glyph to the right, including the advance before it
+     */
+    private void paintDisplacement(int index, int dx, ValueRecord value) {
+        PlacedGlyph glyph = render.glyphs().get(index);
+        // Like the advance arrows, placement arrows show the change before snapping.
+        if (value.xPlacement() != 0 || value.yPlacement() != 0) {
+            paintArrow(viewport.toScreenX(glyph.originX() - render.scale() * value.xPlacement()),
+                    viewport.toScreenY(glyph.originY() + render.scale() * value.yPlacement()),
+                    viewport.toScreenX(glyph.originX()), viewport.toScreenY(glyph.originY()));
+        }
+        if (dx == 0 && value.yPlacement() == 0) {
+            return;
+        }
+        // Remove the pair in font units before resolving the origin, just as in PlacedTextLine.
+        double originX = render.settings().originX() + render.scale() * (glyph.glyph().originX() - dx);
+        double originY = glyph.baselineY() - render.scale() * (glyph.glyph().yPlacement() - value.yPlacement());
+        if (Math.abs(originX) > Rasterizer.MAX_DISTANCE || Math.abs(originY) > Rasterizer.MAX_DISTANCE) {
+            return;
+        }
+        GlyphPosition position = render.settings().positioning().resolve(originX, originY);
+        if (position.equals(glyph.position())) {
+            return;
+        }
+        double scale = render.scale() * viewport.zoom();
+        double x = viewport.toScreenX(position.x() + position.fractionX());
+        double y = viewport.toScreenY(position.baselineY() + position.fractionY());
+        AffineTransform transform = new AffineTransform(scale, 0, 0, -scale, x, y);
+        Shape shape = render.shapes().get(index).path().createTransformedShape(transform);
+        Rectangle2D bounds = shape.getBounds2D();
+        if (bounds.intersects(0, 0, width, height)) {
+            graphics.setColor(new Color(KERNING.getRed(), KERNING.getGreen(), KERNING.getBlue(), 40));
+            graphics.fill(shape);
+            boolean isDashed = Math.max(bounds.getWidth(), bounds.getHeight()) <= MAX_DASHED_SIZE;
+            paintLine(shape, KERNING, isDashed ? dashed(1.5f, 4) : new BasicStroke(1.5f));
+        }
+    }
+
+    /** Marks the position of the pen with an advance, and connects it to the one without. */
+    private void paintAdvanceShift(double penX, int units, double y) {
+        if (units == 0) {
+            return;
+        }
+        double to = viewport.toScreenX(penX);
+        double from = viewport.toScreenX(penX - render.scale() * units);
+        double bottom = Math.min(viewport.toScreenY(logical.bottom()), height + CLIP_MARGIN);
+        for (double x : new double[] { from, to }) {
+            if (x >= -CLIP_MARGIN && x <= width + CLIP_MARGIN && y < bottom) {
+                paintLine(new Line2D.Double(x, y, x, bottom), KERNING,
+                        x == from ? dashed(1.25f, 3) : new BasicStroke(1.25f));
+            }
+        }
+        paintArrow(from, y, to, y);
+    }
+
+    private void paintArrow(double fromX, double fromY, double toX, double toY) {
+        Line2D line = new Line2D.Double(fromX, fromY, toX, toY);
+        double length = line.getP1().distance(line.getP2());
+        if (!line.intersects(-CLIP_MARGIN, -CLIP_MARGIN, width + 2 * CLIP_MARGIN, height + 2 * CLIP_MARGIN)) {
+            return;
+        }
+        paintLine(line, KERNING, new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER));
+        double head = Math.min(ARROW_HEAD, length);
+        if (head > 0) {
+            double dx = (toX - fromX) / length * head;
+            double dy = (toY - fromY) / length * head;
+            Path2D triangle = new Path2D.Double();
+            triangle.moveTo(toX, toY);
+            triangle.lineTo(toX - dx - dy * 0.8, toY - dy + dx * 0.8);
+            triangle.lineTo(toX - dx + dy * 0.8, toY - dy - dx * 0.8);
+            triangle.closePath();
+            graphics.setColor(KERNING);
+            graphics.fill(triangle);
+        }
+    }
+
+    /** Paints a box with text above a position, moved as far as necessary to stay on the canvas. */
+    private void paintLabel(String text, double centerX, double bottom) {
+        graphics.setFont(Theme.font(Font.BOLD, 1));
+        FontMetrics metrics = graphics.getFontMetrics();
+        double boxWidth = metrics.stringWidth(text) + 12;
+        double boxHeight = metrics.getHeight() + 4;
+        double left = Math.max(Math.min(centerX - boxWidth / 2, width - boxWidth - 4), 4);
+        double top = Math.max(Math.min(bottom, height - 4) - boxHeight, 4);
+        Shape box = new RoundRectangle2D.Double(left, top, boxWidth, boxHeight, 8, 8);
+        graphics.setColor(Theme.PAPER);
+        graphics.fill(box);
+        paintStroke(box, KERNING, new BasicStroke(1.5f));
+        graphics.setColor(Theme.TEXT);
+        graphics.drawString(text, (float) (left + 6), (float) (top + 2 + metrics.getAscent()));
     }
 
     /** Tells whether marks of the visible glyphs would run into each other. */

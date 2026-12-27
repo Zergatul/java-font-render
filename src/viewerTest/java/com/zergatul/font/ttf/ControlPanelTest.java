@@ -8,7 +8,9 @@ import java.awt.Container;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -75,6 +77,43 @@ class ControlPanelTest {
     }
 
     @Test
+    void kerningPairsAppearOnlyWithKerning() throws FontFormatException {
+        panel.setMode(ViewMode.TEXT);
+        assertFalse(isShown("Zoom to pair"));
+        ViewerFont font = TextRenderTest.kernedFont(600, -200);
+        TextRender plain = font.renderText("ppp", panel.settings());
+        panel.showKerningPair(plain, Optional.empty());
+        assertFalse(isShown("Zoom to pair"));
+
+        TextRender kerned = font.renderText("ppp", new RenderSettings(10, 4, 4, 1, 0, 0, Kerning.LEGACY));
+        panel.showKerningPair(kerned, Optional.empty());
+        AbstractButton next = described("Next kerning pair");
+        AbstractButton previous = described("Previous kerning pair");
+        assertTrue(isShown(next));
+        assertTrue(next.isEnabled() && previous.isEnabled()); // from either end
+        assertFalse(isShown("Zoom to pair"));
+
+        panel.showKerningPair(kerned, Optional.of(kerned.pairs().getFirst()));
+        assertTrue(isShown("Zoom to pair"));
+        assertFalse(previous.isEnabled());
+        events.clear();
+        next.doClick();
+        button("Zoom to pair").doClick();
+        assertEquals(List.of("pair 1", "zoom"), events);
+
+        // Neither the mode nor another line shows it again without a reason.
+        panel.setMode(ViewMode.GLYPH);
+        assertFalse(isShown(next));
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(next));
+        panel.showKerningPair(null, Optional.empty());
+        assertFalse(isShown(next));
+        panel.setMode(ViewMode.GLYPH);
+        panel.setMode(ViewMode.TEXT);
+        assertFalse(isShown(next));
+    }
+
+    @Test
     void onlyASelectedGlyphCanBeOpened() throws FontFormatException {
         AbstractButton open = button("Open in single glyph view");
         assertFalse(open.isEnabled());
@@ -90,7 +129,11 @@ class ControlPanelTest {
     }
 
     private boolean isShown(String text) {
-        for (Component component = button(text); component != panel; component = component.getParent()) {
+        return isShown(button(text));
+    }
+
+    private boolean isShown(Component button) {
+        for (Component component = button; component != panel; component = component.getParent()) {
             if (!component.isVisible()) {
                 return false;
             }
@@ -99,15 +142,19 @@ class ControlPanelTest {
     }
 
     private AbstractButton button(String text) {
-        return find(panel, text);
+        return find(panel, button -> button.getText().equals(text));
     }
 
-    private static AbstractButton find(Container container, String text) {
+    private AbstractButton described(String name) {
+        return find(panel, button -> name.equals(button.getAccessibleContext().getAccessibleName()));
+    }
+
+    private static AbstractButton find(Container container, Predicate<AbstractButton> condition) {
         for (Component component : container.getComponents()) {
-            if (component instanceof AbstractButton button && button.getText().equals(text)) {
+            if (component instanceof AbstractButton button && condition.test(button)) {
                 return button;
             }
-            if (component instanceof Container child && find(child, text) instanceof AbstractButton button) {
+            if (component instanceof Container child && find(child, condition) instanceof AbstractButton button) {
                 return button;
             }
         }
@@ -131,6 +178,16 @@ class ControlPanelTest {
         @Override
         public void lineGlyphOpened() {
             events.add("open");
+        }
+
+        @Override
+        public void kerningPairStepped(int direction) {
+            events.add("pair " + direction);
+        }
+
+        @Override
+        public void kerningPairZoomed() {
+            events.add("zoom");
         }
 
         @Override

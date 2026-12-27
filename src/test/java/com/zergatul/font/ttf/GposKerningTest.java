@@ -10,7 +10,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -213,6 +215,46 @@ class GposKerningTest {
         assertEquals(Optional.empty(), GposKerning.read(table, Optional.empty(), "thai", "dflt"));
         assertThrows(IllegalArgumentException.class,
                 () -> GposKerning.read(table, Optional.empty(), "latin", "dflt"));
+    }
+
+    // Explanation
+
+    @Test
+    void tracesTheSourceOfEveryPair() throws FontFormatException {
+        byte[] empty = pairs();
+        byte[] both = glyphPairs(X_ADVANCE, 7, coverage(1), words(1, 2, -50, 3, 4, 5));
+        byte[] classes = classPairs(X_ADVANCE, 0, coverage(1, 2), words(1, 1, 2, 0, 1), words(1, 2, 1, 1), 2, 2,
+                0, -7, 0, -9);
+        GdefTable gdef = GdefTable.read(new FontReader(gdef()));
+        GposKerning kerning = tryRead(gpos(
+                lookup(CHAINED_CONTEXT, 0, words(0)), // neither this one nor the empty subtable shifts the indexes
+                lookup(PAIR, 0, empty, both),
+                lookup(EXTENSION, Lookup.IGNORE_MARKS, extension(PAIR, classes))), Optional.of(gdef)).orElseThrow();
+
+        int[] glyphs = { 1, 2, 5, 2 };
+        List<PairAdjustment> trace = new ArrayList<>();
+        ValueRecord[] adjustments = kerning.adjustments(glyphs, trace::add);
+        PairAdjustment.GposSource pair = new PairAdjustment.GposSource(1, 1, false, Optional.empty());
+        assertEquals(List.of(
+                new PairAdjustment(0, 1, new ValueRecord(0, 0, -50), Optional.of(new ValueRecord(3, 4, 5)), pair),
+                new PairAdjustment(0, 1, new ValueRecord(0, 0, -7), Optional.empty(), classSource(0, 1)),
+                new PairAdjustment(1, 3, new ValueRecord(0, 0, -9), Optional.empty(), classSource(1, 1))), trace);
+        assertArrayEquals(kerning.adjustments(glyphs), adjustments);
+        assertArrayEquals(new ValueRecord[] { new ValueRecord(0, 0, -57), new ValueRecord(3, 4, -4),
+                ValueRecord.ZERO, ValueRecord.ZERO }, adjustments);
+    }
+
+    private static PairAdjustment.GposSource classSource(int left, int right) {
+        return new PairAdjustment.GposSource(2, 0, true, Optional.of(new PairAdjustment.ClassPair(left, right)));
+    }
+
+    /** They explain why later subtables have no effect. */
+    @Test
+    void tracesPairsWithZeroValues() throws FontFormatException {
+        List<PairAdjustment> trace = new ArrayList<>();
+        kerning(pairs(1, 2, 0), pairs(1, 2, -50)).adjustments(new int[] { 1, 2 }, trace::add);
+        assertEquals(List.of(new PairAdjustment(0, 1, ValueRecord.ZERO, Optional.empty(),
+                new PairAdjustment.GposSource(0, 0, false, Optional.empty()))), trace);
     }
 
     // Skipped glyphs

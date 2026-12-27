@@ -8,6 +8,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,6 +49,22 @@ class KernTableTest {
         assertEquals(31, table.adjustment(1, 3)); // the override does not list this pair
         assertEquals(-7, table.adjustment(1, 4));
         assertEquals(20, read(table(override, first)).adjustment(1, 2)); // nothing to replace yet
+    }
+
+    @Test
+    void tracesTheValuesOfEverySubtable() throws FontFormatException {
+        KernTable table = read(table(
+                pairs(HORIZONTAL, 1, 2, 20), pairs(HORIZONTAL | MINIMUM, 1, 2, 99),
+                pairs(HORIZONTAL | OVERRIDE, 1, 2, 0), pairs(HORIZONTAL, 1, 3, 5), pairs(HORIZONTAL, 1, 2, -3)));
+        Map<PairAdjustment.LegacySource, Integer> trace = new LinkedHashMap<>();
+        assertEquals(-3, table.adjustment(1, 2, trace::put));
+        assertEquals(List.of(
+                Map.entry(new PairAdjustment.LegacySource(0, false), 20),
+                Map.entry(new PairAdjustment.LegacySource(2, true), 0),
+                Map.entry(new PairAdjustment.LegacySource(4, false), -3)), List.copyOf(trace.entrySet()));
+        trace.clear();
+        assertEquals(0, table.adjustment(2, 1, trace::put));
+        assertEquals(Map.of(), trace);
     }
 
     @Test

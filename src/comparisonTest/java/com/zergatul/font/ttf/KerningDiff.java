@@ -1,0 +1,115 @@
+package com.zergatul.font.ttf;
+
+import com.zergatul.font.ttf.TextLine.LineGlyph;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+/**
+ * Compares lines with the glyphs from HarfBuzz in font units, without any tolerance. Known differences in what both
+ * use as the advance width of a glyph are calculated from the font, so even these glyphs are compared:
+ *
+ * <ul>
+ * <li>The library takes the advance width from the component that a composite glyph selects with USE_MY_METRICS.
+ *     HarfBuzz always uses the one of the glyph itself.
+ * <li>HarfBuzz sets the advance of marks to 0 after positioning, where {@code GDEF} decides what is a mark. The library
+ *     does not position marks yet, and keeps their advance.
+ * </ul>
+ *
+ * <p>HarfBuzz also divides legacy adjustments between both glyphs of a pair and moves the origin of the right one to
+ * make up for it, while the library only adjusts the left advance. The result looks the same, so lines with legacy
+ * kerning are compared by the origins of their glyphs. In all other lines, the placement and advance of every glyph
+ * have to be equal. The end of the line always has to be the same.
+ */
+final class KerningDiff {
+
+    /** Values of one glyph. With legacy kerning, x and y are relative to the start of the line and the rest is 0. */
+    private record Values(int glyphId, int cluster, long x, long y, long xAdvance, long yAdvance) {
+
+        @Override
+        public String toString() {
+            return String.format(Locale.ROOT, "glyph %5d  code point %3d  x %6d  y %6d  advance %6d%s",
+                    glyphId, cluster, x, y, xAdvance, yAdvance == 0 ? "" : ", vertical " + yAdvance);
+        }
+    }
+
+    private final HmtxTable hmtx;
+    private final Optional<GdefTable> gdef;
+
+    /** Reads the tables that explain the differences in advance widths. */
+    KerningDiff(TableDirectory font) throws FontFormatException {
+        MaxpTable maxp = MaxpTable.read(font.open(MaxpTable.TAG));
+        hmtx = HmtxTable.read(font.open(HmtxTable.TAG), HheaTable.read(font.open(HheaTable.TAG)), maxp);
+        gdef = font.find(GdefTable.TAG).isPresent()
+                ? Optional.of(GdefTable.read(font.open(GdefTable.TAG)))
+                : Optional.empty();
+    }
+
+    /**
+     * Describes all differences in one line, or returns an empty string if there are none.
+     *
+     * @param trace kerning of the line, which is listed next to the affected glyphs
+     */
+    String compare(TextLine line, List<PairAdjustment> trace, List<HbShape.Glyph> reference) {
+        boolean legacy = line.kerning() == Kerning.LEGACY;
+        List<Values> actual = new ArrayList<>();
+        long end = 0;
+        long correction = 0; // of the pen position, due to different advance widths
+        for (LineGlyph glyph : line.glyphs()) {
+            long advance = expectedAdvance(glyph);
+            actual.add(legacy
+                    ? new Values(glyph.glyphId(), actual.size(), glyph.originX() + correction, glyph.yPlacement(), 0, 0)
+                    : new Values(glyph.glyphId(), actual.size(), glyph.xPlacement(), glyph.yPlacement(), advance, 0));
+            correction += advance - glyph.advance();
+            end = glyph.x() + glyph.advance() + correction;
+        }
+
+        List<Values> expected = new ArrayList<>();
+        long x = 0;
+        long y = 0;
+        for (HbShape.Glyph glyph : reference) {
+            expected.add(legacy
+                    ? new Values(glyph.id(), glyph.cluster(), x + glyph.xOffset(), y + glyph.yOffset(), 0, 0)
+                    : new Values(glyph.id(), glyph.cluster(), glyph.xOffset(), glyph.yOffset(),
+                            glyph.xAdvance(), glyph.yAdvance()));
+            x += glyph.xAdvance();
+            y += glyph.yAdvance();
+        }
+
+        List<String> rows = new ArrayList<>();
+        for (int i = 0; i < Math.max(actual.size(), expected.size()); i++) {
+            Values ours = i < actual.size() ? actual.get(i) : null;
+            Values theirs = i < expected.size() ? expected.get(i) : null;
+            if (ours != null && ours.equals(theirs)) {
+                continue;
+            }
+            int codePoint = ours == null ? 0 : line.glyphs().get(i).codePoint();
+            rows.add(String.format("  %d: %s", i, ours == null ? "after the end"
+                    : Character.toString(codePoint) + String.format(" U+%04X", codePoint)));
+            rows.add("      library   " + (ours == null ? "nothing" : ours));
+            rows.add("      HarfBuzz  " + (theirs == null ? "nothing" : theirs));
+            for (PairAdjustment pair : trace) {
+                if (pair.left() == i || pair.right() == i) {
+                    rows.add("      kerning   " + pair);
+                }
+            }
+        }
+        if (end != x || y != 0) {
+            rows.add("  end of the line: library " + end + ", HarfBuzz " + x + (y == 0 ? "" : ", vertical " + y));
+        }
+        return rows.isEmpty() ? "" : (legacy ? "Origins from the start of the line" : "Placement and advance")
+                + " in font units, " + line.kerning() + " kerning:\n" + String.join("\n", rows);
+    }
+
+    /** Returns the advance that HarfBuzz should have if the kerning is the same. */
+    private long expectedAdvance(LineGlyph glyph) {
+        if (gdef.isPresent() && gdef.get().classOf(glyph.glyphId()) == GdefTable.MARK) {
+            return 0;
+        }
+        return glyph.outline().metricsGlyphId() == glyph.glyphId()
+                ? glyph.advance()
+                : (long) hmtx.metrics(glyph.glyphId()).advanceWidth() + glyph.kerning();
+    }
+}

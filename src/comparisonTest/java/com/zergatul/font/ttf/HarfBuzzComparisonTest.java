@@ -1,0 +1,286 @@
+package com.zergatul.font.ttf;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.CleanupMode;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Compares the kerning of lines with HarfBuzz, see {@link KerningDiff}. The generated fonts cover what the library
+ * supports. The installed ones show whether this is enough for real fonts, using characters that need no shaping.
+ */
+@Execution(ExecutionMode.CONCURRENT)
+class HarfBuzzComparisonTest {
+
+    /** Fonts with different sources and formats of kerning. Those that are not installed are skipped. */
+    private static final List<String> REPRESENTATIVE_FONTS = List.of(
+            "arial.ttf", "arialbd.ttf", "bahnschrift.ttf", "calibri.ttf", "calibril.ttf", "cambria.ttc", "comic.ttf",
+            "constan.ttf", "ebrima.ttf", "framd.ttf", "gadugi.ttf", "georgiai.ttf", "msyh.ttc", "segoeprb.ttf",
+            "segoeui.ttf", "segoeuii.ttf", "SitkaVF.ttf", "times.ttf", "verdana.ttf", "YuGothR.ttc");
+
+    /** Features of the kerning that the generated fonts have to cover. */
+    private enum Case {
+        GLYPH_PAIR, CLASS_PAIR, EXTENSION, RIGHT_VALUE, PLACEMENT, SKIPPED_GLYPH, HIDDEN_BY_ZERO, SEVERAL_LOOKUPS
+    }
+
+    private static HbShape harfBuzz;
+
+    /** Fonts and exchanged data are kept if a test fails, so that the reported command can be repeated. */
+    @TempDir(cleanup = CleanupMode.ON_SUCCESS)
+    private Path directory;
+
+    @BeforeAll
+    static void findHarfBuzz(@TempDir Path directory) {
+        harfBuzz = HbShape.find();
+        System.out.println("Comparing with " + harfBuzz.version(directory) + ", " + harfBuzz.executable());
+    }
+
+    // Generated fonts
+
+    static LongStream seeds() {
+        return LongStream.rangeClosed(1, 40);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("seeds")
+    void generatedPairAdjustments(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("gpos-" + seed + ".ttc"), random.gposCollection(3));
+        FontFile font = new FontFile(FontReader.open(file));
+        List<String> texts = texts(random);
+        for (int face = 0; face < 3; face++) {
+            Comparison comparison = new Comparison(file, font, face);
+            comparison.compare(texts, Kerning.NONE, "en", LayoutTable.DEFAULT_LANGUAGE);
+            comparison.compare(texts, Kerning.GPOS, "en", LayoutTable.DEFAULT_LANGUAGE);
+            comparison.compare(texts, Kerning.AUTO, "de", "DEU ");
+        }
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6 })
+    void generatedLegacyPairs(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("kern-" + seed + ".ttf"), random.legacyFont());
+        List<String> texts = texts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        comparison.compare(texts, Kerning.NONE, "en", LayoutTable.DEFAULT_LANGUAGE);
+        assertTrue(comparison.compare(texts, Kerning.AUTO, "en", LayoutTable.DEFAULT_LANGUAGE) > 0);
+        assertEquals(Kerning.LEGACY, comparison.used);
+    }
+
+    /** Without this, a change of the generator could silently make the comparison worthless. */
+    @Test
+    void generatedFontsCoverAllCases() throws IOException {
+        Set<Case> covered = EnumSet.noneOf(Case.class);
+        for (long seed : seeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace face = new FontFile(new FontReader(random.gposCollection(1))).face(0);
+            for (String text : texts(random)) {
+                List<PairAdjustment> trace = new ArrayList<>();
+                TextLine.layOut(new ScaledFont(face, 16), text, Kerning.GPOS, "latn", "dflt", trace::add);
+                trace.forEach(pair -> addCases(pair, trace, covered));
+            }
+        }
+        assertEquals(EnumSet.allOf(Case.class), covered);
+    }
+
+    private static void addCases(PairAdjustment pair, List<PairAdjustment> trace, Set<Case> covered) {
+        PairAdjustment.GposSource source = (PairAdjustment.GposSource) pair.source();
+        ValueRecord left = pair.leftValue();
+        ValueRecord right = pair.rightValue().orElse(ValueRecord.ZERO);
+        boolean isZero = left.equals(ValueRecord.ZERO) && right.equals(ValueRecord.ZERO);
+        covered.add(isZero ? Case.HIDDEN_BY_ZERO : source.classes().isPresent() ? Case.CLASS_PAIR : Case.GLYPH_PAIR);
+        if (source.isExtension()) {
+            covered.add(Case.EXTENSION);
+        }
+        if (right.xAdvance() != 0) {
+            covered.add(Case.RIGHT_VALUE);
+        }
+        if (left.xPlacement() != 0 && left.yPlacement() != 0) {
+            covered.add(Case.PLACEMENT);
+        }
+        if (pair.right() > pair.left() + 1) {
+            covered.add(Case.SKIPPED_GLYPH);
+        }
+        if (trace.stream().anyMatch(other -> other != pair && other.left() == pair.left()
+                && other.right() == pair.right())) {
+            covered.add(Case.SEVERAL_LOOKUPS);
+        }
+    }
+
+    private static List<String> texts(RandomFont random) {
+        List<String> texts = new ArrayList<>(List.of("", "A", "?"));
+        for (int i = 0; i < 12; i++) {
+            texts.add(random.text(80));
+        }
+        return texts;
+    }
+
+    // Installed fonts
+
+    static List<Path> installedFonts() throws IOException {
+        String custom = System.getProperty("comparisonFonts");
+        if (custom != null) {
+            try (Stream<Path> files = Files.list(Path.of(custom))) {
+                List<Path> fonts = files.filter(Files::isRegularFile).sorted()
+                        .filter(file -> file.toString().toLowerCase(Locale.ROOT).matches(".*\\.tt[fc]")).toList();
+                assertFalse(fonts.isEmpty(), "There are no .ttf or .ttc files in " + custom);
+                return fonts;
+            }
+        }
+        Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
+        return REPRESENTATIVE_FONTS.stream().map(windows::resolve).toList();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("installedFonts")
+    void installedFont(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (!face.hasCharacterMap() || face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE) {
+                continue;
+            }
+            List<String> texts = pairsOfCharacters(face);
+            if (texts.isEmpty()) {
+                continue;
+            }
+            Comparison comparison = new Comparison(file, font, i);
+            // HarfBuzz has no data for the language "en" other than the system "ENG ", which few fonts have.
+            comparison.compare(texts, Kerning.NONE, "en", "ENG ");
+            comparison.compare(texts, Kerning.AUTO, "en", "ENG ");
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face maps any of the test characters");
+    }
+
+    /**
+     * Combines every printable character of ASCII, Latin-1 and Latin Extended-A with every other one in both orders,
+     * as far as the font has them. None of them needs shaping. Soft hyphens are left out because HarfBuzz hides them.
+     */
+    private static List<String> pairsOfCharacters(FontFace face) {
+        String characters = IntStream.concat(
+                        IntStream.rangeClosed(' ', '~'),
+                        IntStream.concat(IntStream.rangeClosed(0xA1, 0x17F), IntStream.of(0x2013, 0x2019, 0x201C)))
+                .filter(codePoint -> codePoint != 0xAD && face.glyphId(codePoint) != 0)
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+        return pairsOfCharacters(characters);
+    }
+
+    static List<String> pairsOfCharacters(String characters) {
+        List<String> texts = new ArrayList<>();
+        for (int i = 0; i < characters.length(); i++) {
+            // Start with the self-pair, then return to the first character after each new one.
+            char first = characters.charAt(i);
+            StringBuilder text = new StringBuilder().append(first).append(first);
+            for (int j = i + 1; j < characters.length(); j++) {
+                text.append(characters.charAt(j)).append(first);
+            }
+            texts.add(text.toString());
+        }
+        return texts;
+    }
+
+    // Checks of the comparison itself
+
+    /** Compares deliberately different layouts, to be sure that a real error would not go unnoticed. */
+    @Test
+    void detectsWrongKerning() throws IOException {
+        RandomFont random = new RandomFont(1);
+        Path file = Files.write(directory.resolve("font.ttc"), random.gposCollection(2));
+        List<String> texts = texts(random);
+        FontFile font = new FontFile(FontReader.open(file));
+        List<List<HbShape.Glyph>> reference = harfBuzz.shape(file, 0, "en", true, texts, directory);
+
+        KerningDiff diff = new KerningDiff(font.directory(0));
+        assertFalse(differences(diff, font.face(0), Kerning.NONE, "dflt", texts, reference).isEmpty());
+        assertFalse(differences(diff, font.face(0), Kerning.GPOS, "DEU ", texts, reference).isEmpty());
+        assertFalse(differences(diff, font.face(1), Kerning.GPOS, "dflt", texts, reference).isEmpty());
+        assertEquals("", differences(diff, font.face(0), Kerning.GPOS, "dflt", texts, reference));
+    }
+
+    private static String differences(
+            KerningDiff diff, FontFace face, Kerning kerning, String language, List<String> texts,
+            List<List<HbShape.Glyph>> reference) throws FontFormatException {
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < texts.size(); i++) {
+            TextLine line = TextLine.layOut(new ScaledFont(face, 16), texts.get(i), kerning, "latn", language);
+            result.append(diff.compare(line, List.of(), reference.get(i)));
+        }
+        return result.toString();
+    }
+
+    /** Compares lines of one face and fails with all details of the first differences. */
+    private final class Comparison {
+
+        private static final int MAX_REPORTED = 3;
+        private static final int MAX_ROWS = 40;
+
+        private final Path file;
+        private final int index;
+        private final FontFace face;
+        private final KerningDiff diff;
+        private Kerning used; // in the last comparison
+
+        Comparison(Path file, FontFile font, int index) throws FontFormatException {
+            this.file = file;
+            this.index = index;
+            face = font.face(index);
+            diff = new KerningDiff(font.directory(index));
+        }
+
+        /** Returns the number of adjusted pairs. */
+        int compare(List<String> texts, Kerning kerning, String language, String languageTag)
+                throws FontFormatException {
+            boolean isKerned = kerning != Kerning.NONE;
+            List<List<HbShape.Glyph>> reference = harfBuzz.shape(file, index, language, isKerned, texts, directory);
+            List<String> reports = new ArrayList<>();
+            int failures = 0;
+            int pairs = 0;
+            for (int i = 0; i < texts.size(); i++) {
+                List<PairAdjustment> trace = new ArrayList<>();
+                TextLine line = TextLine.layOut(
+                        new ScaledFont(face, 16), texts.get(i), kerning, "latn", languageTag, trace::add);
+                used = line.kerning();
+                pairs += trace.size();
+                String report = diff.compare(line, trace, reference.get(i));
+                if (!report.isEmpty() && failures++ < MAX_REPORTED) {
+                    List<String> rows = report.lines().toList();
+                    reports.add("Text \"" + texts.get(i) + "\"\n" + String.join("\n", rows.subList(
+                            0, Math.min(rows.size(), MAX_ROWS)))
+                            + (rows.size() > MAX_ROWS ? "\n  … " + (rows.size() - MAX_ROWS) + " more rows" : ""));
+                }
+            }
+            if (failures > 0) {
+                fail(failures + " of " + texts.size() + " texts differ in " + file + ", face " + index + ", kerning "
+                        + kerning + ", language " + language + "\nTo repeat, add a text to this command: "
+                        + ExternalProcess.describe(harfBuzz.command(file, index, language, isKerned)) + "\n\n"
+                        + String.join("\n\n", reports));
+            }
+            return pairs;
+        }
+    }
+}

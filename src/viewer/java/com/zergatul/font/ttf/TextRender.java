@@ -5,6 +5,7 @@ import com.zergatul.font.ttf.TextLine.LineGlyph;
 
 import java.awt.geom.Path2D;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,20 +16,25 @@ import java.util.OptionalInt;
  * Line of text laid out, measured and drawn by the library, with all masks combined into one. It does not change, so
  * it can be created in the background.
  *
+ * @param pairs   pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
+ *                if there are too many.
  * @param shapes  shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}
  * @param ink     result of {@link PlacedTextLine#inkBounds()}, which is not cheap to calculate
  * @param placed  combined masks, empty if there is nothing to draw or if there is a problem
  * @param problem reason why the line is not drawn although it can be measured
  */
 record TextRender(
-        RenderSettings settings, PlacedTextLine line, List<GlyphShape> shapes, Optional<PixelBounds> ink,
-        PlacedMask placed, Optional<String> problem) {
+        RenderSettings settings, PlacedTextLine line, List<KerningPair> pairs, List<GlyphShape> shapes,
+        Optional<PixelBounds> ink, PlacedMask placed, Optional<String> problem) {
 
     /** Number of UTF-16 code units, which limits the layout and the number of overlays. */
     static final int MAX_LENGTH = 2000;
 
     /** Limits the memory for outlines. The line keeps a separate one for each occurrence of a glyph. */
     static final int MAX_POINTS = 1 << 20;
+
+    /** Limits the memory for explanations. Real fonts have one or two lookups per pair, but there can be thousands. */
+    static final int MAX_KERNING_STEPS = 1 << 16;
 
     /**
      * Shape of a glyph in font units, shared by all of its occurrences in the line.
@@ -58,8 +64,16 @@ record TextRender(
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
         checkOutlines(face, text);
+        List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOut(
-                new ScaledFont(face, settings.pixelsPerEm()), text, settings.kerning());
+                new ScaledFont(face, settings.pixelsPerEm()), text, settings.kerning(),
+                TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
+                    if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
+                        kerning.add(step);
+                    }
+                });
+        // A part of the steps would not add up to the actual kerning.
+        List<KerningPair> pairs = kerning.size() > MAX_KERNING_STEPS ? List.of() : KerningPair.group(kerning);
         PlacedTextLine line = layout.place(settings.originX(), settings.originY(), settings.positioning());
 
         Map<Integer, GlyphShape> shapesById = new HashMap<>();
@@ -79,7 +93,7 @@ record TextRender(
                 problem = Optional.of(e.getMessage() + ".");
             }
         }
-        return new TextRender(settings, line, List.copyOf(shapes), ink, placed, problem);
+        return new TextRender(settings, line, pairs, List.copyOf(shapes), ink, placed, problem);
     }
 
     /** Reads every different glyph once, before the layout keeps an outline for each occurrence. */
@@ -239,6 +253,54 @@ record TextRender(
 
     private static boolean contains(PixelBounds bounds, double x, double y) {
         return x >= bounds.left() && x <= bounds.right() && y >= bounds.top() && y <= bounds.bottom();
+    }
+
+    /** Finds the pair with these two glyphs, even if it is not adjusted. */
+    Optional<KerningPair> pair(int left, int right) {
+        return pairs.stream().filter(pair -> pair.left() == left && pair.right() == right).findFirst();
+    }
+
+    /**
+     * Returns the pair to show together with a glyph. Pairs that are adjusted come first, and then the ones that
+     * start with the glyph.
+     */
+    Optional<KerningPair> pairOf(int glyph) {
+        return pairs.stream().filter(pair -> pair.left() == glyph || pair.right() == glyph)
+                .min(Comparator.comparing((KerningPair pair) -> !pair.isAdjusted())
+                        .thenComparing(pair -> pair.left() != glyph));
+    }
+
+    /** Returns the closest adjusted pair before or after another one, or from the start or end if there is none. */
+    Optional<KerningPair> nextAdjustedPair(Optional<KerningPair> current, int direction) {
+        Comparator<KerningPair> order = Comparator.comparingInt(KerningPair::left).thenComparing(KerningPair::right);
+        if (direction < 0) {
+            order = order.reversed();
+        }
+        Comparator<KerningPair> ahead = order;
+        return adjustedPairs().stream()
+                .filter(pair -> current.isEmpty() || ahead.compare(pair, current.get()) > 0).min(ahead);
+    }
+
+    /** Returns the area around both glyphs of a pair, over the height of the line. */
+    PixelBounds areaOf(KerningPair pair) {
+        PixelBounds logical = logical();
+        double left = Double.POSITIVE_INFINITY;
+        double right = Double.NEGATIVE_INFINITY;
+        for (int index : new int[] { pair.left(), pair.right() }) {
+            PlacedGlyph glyph = glyphs().get(index);
+            left = Math.min(left, Math.min(glyph.x(), glyph.x() + glyph.advance()));
+            right = Math.max(right, Math.max(glyph.x(), glyph.x() + glyph.advance()));
+        }
+        PixelBounds area = new PixelBounds(left, logical.top(), right, logical.bottom());
+        for (int index : new int[] { pair.left(), pair.right() }) {
+            area = inkOf(index).map(area::union).orElse(area);
+        }
+        return area;
+    }
+
+    /** Returns only the pairs that change the line. */
+    List<KerningPair> adjustedPairs() {
+        return pairs.stream().filter(KerningPair::isAdjusted).toList();
     }
 
     /** Finds a glyph of an earlier line again, if the same character is still at the same place in the text. */

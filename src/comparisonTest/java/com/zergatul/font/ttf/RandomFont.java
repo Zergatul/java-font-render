@@ -1,0 +1,344 @@
+package com.zergatul.font.ttf;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * Generates valid TrueType fonts with random kerning. The glyphs are empty, since only their positions matter. The same
+ * seed always gives the same font.
+ *
+ * <p>The tables are built independently of the helpers for the regular tests, so that a misunderstanding of the format
+ * is less likely to be in both.
+ */
+final class RandomFont {
+
+    /** The characters that have a glyph. No other glyphs exist, except for .notdef. */
+    static final String CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn";
+
+    private static final int NUM_GLYPHS = CHARACTERS.length() + 1;
+
+    private static final int BASE = 1;
+    private static final int LIGATURE = 2;
+    private static final int MARK = 3;
+
+    // Placement on both axes, both advances, and the offset of a device table, which is always null
+    private static final int[] LEFT_FORMATS = { 4, 4, 4, 4, 5, 7, 0xF, 1, 2, 8, 0, 0x44 };
+    private static final int[] RIGHT_FORMATS = { 0, 0, 0, 0, 4, 1, 7, 0xF, 8, 0x44 };
+
+    private final Random random;
+
+    RandomFont(long seed) {
+        random = new Random(seed);
+    }
+
+    /** Creates a collection where all faces have different {@code GPOS} kerning. */
+    byte[] gposCollection(int faces) {
+        List<Map<String, byte[]>> tables = new ArrayList<>();
+        for (int i = 0; i < faces; i++) {
+            Map<String, byte[]> face = commonTables();
+            face.put("GDEF", gdef());
+            face.put("GPOS", gpos());
+            tables.add(face);
+        }
+        int header = 12 + 4 * faces;
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        file.writeBytes(ByteBuffer.allocate(12).put("ttcf".getBytes(StandardCharsets.US_ASCII))
+                .putInt(0x00010000).putInt(faces).array());
+        List<byte[]> contents = new ArrayList<>();
+        int offset = header;
+        for (Map<String, byte[]> face : tables) {
+            file.writeBytes(ByteBuffer.allocate(4).putInt(offset).array());
+            byte[] content = sfnt(face, offset);
+            contents.add(content);
+            offset += content.length;
+        }
+        contents.forEach(file::writeBytes);
+        return file.toByteArray();
+    }
+
+    /** Creates a font with nothing but a {@code kern} table to position the glyphs. */
+    byte[] legacyFont() {
+        Map<String, byte[]> tables = commonTables();
+        int count = 1 + random.nextInt(3);
+        ByteArrayOutputStream kern = new ByteArrayOutputStream();
+        kern.writeBytes(words(0, count));
+        for (int i = 0; i < count; i++) {
+            TreeSet<Integer> pairs = new TreeSet<>();
+            for (int j = 100 + random.nextInt(300); j > 0; j--) {
+                pairs.add(random.nextInt(NUM_GLYPHS) << 16 | random.nextInt(NUM_GLYPHS));
+            }
+            int power = Integer.highestOneBit(pairs.size());
+            kern.writeBytes(words(0, 14 + 6 * pairs.size(), 1, pairs.size(),
+                    6 * power, Integer.numberOfTrailingZeros(power), 6 * (pairs.size() - power)));
+            for (int pair : pairs) {
+                kern.writeBytes(words(pair >> 16, pair, value()));
+            }
+        }
+        tables.put("kern", kern.toByteArray());
+        return sfnt(tables, 0);
+    }
+
+    /** Creates a text that repeats a few characters often enough to have many pairs. Some of them have no glyph. */
+    String text(int length) {
+        String characters = CHARACTERS + "?";
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < length; i++) {
+            text.append(characters.charAt(random.nextInt(characters.length())));
+        }
+        return text.toString();
+    }
+
+    // Positioning
+
+    private byte[] gpos() {
+        List<byte[]> lookups = new ArrayList<>();
+        for (int i = 3 + random.nextInt(3); i > 0; i--) {
+            lookups.add(lookup());
+        }
+        // The first feature is for the default language, the second one for German.
+        byte[] features = struct(2, "kern", feature(lookups.size()), "kern", feature(lookups.size()));
+        byte[] script = struct(struct(0, 0xFFFF, 1, 0), 1, "DEU ", struct(0, 0xFFFF, 1, 1));
+        byte[] scripts = random.nextInt(4) == 0
+                ? struct(1, "DFLT", script)
+                : struct(2, "DFLT", struct(struct(0, 0xFFFF, 0), 0), "latn", script);
+        List<Object> list = new ArrayList<>(List.of(lookups.size()));
+        list.addAll(lookups);
+        return struct(1, 0, scripts, features, struct(list.toArray()));
+    }
+
+    /** Uses most of the lookups. */
+    private byte[] feature(int lookupCount) {
+        List<Object> indexes = new ArrayList<>();
+        for (int i = 0; i < lookupCount; i++) {
+            if (indexes.isEmpty() || random.nextInt(4) != 0) {
+                indexes.add(i);
+            }
+        }
+        indexes.addAll(0, List.of(0, indexes.size()));
+        return struct(indexes.toArray());
+    }
+
+    private byte[] lookup() {
+        // Flags that skip bases, ligatures and marks, or marks outside of a class or set
+        int flags = new int[] { 0, 0, 2, 4, 8, 8, 0xC, 0x100, 0x200, 0x10 }[random.nextInt(10)];
+        boolean extension = random.nextInt(3) == 0;
+        int count = 1 + random.nextInt(3);
+        List<Object> fields = new ArrayList<>(List.of(extension ? 9 : 2, flags, count));
+        for (int i = 0; i < count; i++) {
+            byte[] subtable = random.nextBoolean() ? glyphPairs() : classPairs();
+            fields.add(extension ? concat(words(1, 2, 0, 8), subtable) : subtable);
+        }
+        if ((flags & 0x10) != 0) {
+            fields.add(random.nextInt(2)); // mark filtering set
+        }
+        return struct(fields.toArray());
+    }
+
+    private byte[] glyphPairs() {
+        int leftFormat = pick(LEFT_FORMATS);
+        int rightFormat = pick(RIGHT_FORMATS);
+        TreeSet<Integer> left = glyphs(12);
+        List<Object> fields = new ArrayList<>(List.of(1, coverage(left), leftFormat, rightFormat, left.size()));
+        for (int i = 0; i < left.size(); i++) {
+            TreeSet<Integer> right = glyphs(12);
+            List<Object> set = new ArrayList<>(List.of(right.size()));
+            for (int glyph : right) {
+                set.add(glyph);
+                addValues(set, leftFormat);
+                addValues(set, rightFormat);
+            }
+            fields.add(struct(set.toArray()));
+        }
+        return struct(fields.toArray());
+    }
+
+    private byte[] classPairs() {
+        int leftFormat = pick(LEFT_FORMATS);
+        int rightFormat = pick(RIGHT_FORMATS);
+        int leftCount = 1 + random.nextInt(4);
+        int rightCount = 1 + random.nextInt(4);
+        // One class too many, so that some glyphs can be outside of the matrix
+        List<Object> fields = new ArrayList<>(List.of(2, coverage(glyphs(20)), leftFormat, rightFormat,
+                classes(leftCount + 1), classes(rightCount + 1), leftCount, rightCount));
+        for (int i = 0; i < leftCount * rightCount; i++) {
+            addValues(fields, leftFormat);
+            addValues(fields, rightFormat);
+        }
+        return struct(fields.toArray());
+    }
+
+    private void addValues(List<Object> fields, int format) {
+        for (int bit = 0; bit < 16; bit++) {
+            if ((format & 1 << bit) != 0) {
+                fields.add(bit < 4 ? value() : 0);
+            }
+        }
+    }
+
+    /** Returns a value that is often zero, because even such a pair hides others. */
+    private int value() {
+        return random.nextInt(5) == 0 ? 0 : random.nextInt(-300, 301);
+    }
+
+    private int pick(int[] values) {
+        return values[random.nextInt(values.length)];
+    }
+
+    private TreeSet<Integer> glyphs(int max) {
+        TreeSet<Integer> glyphs = new TreeSet<>();
+        for (int i = 1 + random.nextInt(max); i > 0; i--) {
+            glyphs.add(random.nextInt(NUM_GLYPHS));
+        }
+        return glyphs;
+    }
+
+    // Glyph classes
+
+    private byte[] gdef() {
+        int[] classes = new int[NUM_GLYPHS];
+        for (int i = 1; i < classes.length; i++) {
+            classes[i] = pick(new int[] { 0, BASE, BASE, BASE, BASE, LIGATURE, MARK, MARK });
+        }
+        byte[] first = coverage(glyphs(10));
+        byte[] sets = concat(words(1, 2, 0, 12, 0, 12 + first.length), first, coverage(glyphs(10)));
+        return struct(1, 2, classes(classes), 0, 0, classes(3), sets);
+    }
+
+    private byte[] classes(int count) {
+        int[] classes = new int[NUM_GLYPHS];
+        Arrays.setAll(classes, _ -> random.nextInt(count));
+        return classes(classes);
+    }
+
+    /** Uses either of the two formats. */
+    private byte[] classes(int[] classes) {
+        if (random.nextBoolean()) {
+            return concat(words(1, 0, classes.length), words(classes));
+        }
+        List<Object> ranges = new ArrayList<>();
+        for (int i = 0; i < classes.length; i++) {
+            if (classes[i] != 0) {
+                ranges.addAll(List.of(i, i, classes[i]));
+            }
+        }
+        ranges.addAll(0, List.of(2, ranges.size() / 3));
+        return struct(ranges.toArray());
+    }
+
+    /** Uses either of the two formats. */
+    private byte[] coverage(TreeSet<Integer> glyphs) {
+        List<Object> fields = new ArrayList<>();
+        if (random.nextBoolean()) {
+            fields.addAll(List.of(1, glyphs.size()));
+            fields.addAll(glyphs);
+        } else {
+            fields.addAll(List.of(2, glyphs.size()));
+            int index = 0;
+            for (int glyph : glyphs) {
+                fields.addAll(List.of(glyph, glyph, index++));
+            }
+        }
+        return struct(fields.toArray());
+    }
+
+    // Other tables
+
+    private Map<String, byte[]> commonTables() {
+        List<Integer> glyphIds = new ArrayList<>();
+        for (int i = 1; i < NUM_GLYPHS; i++) {
+            glyphIds.add(i);
+        }
+        Collections.shuffle(glyphIds, random);
+        ByteBuffer cmap = ByteBuffer.allocate(28 + 12 * CHARACTERS.length());
+        cmap.put(words(0, 1, 3, 10, 0, 12, 12, 0)).putInt(cmap.capacity() - 12).putInt(0).putInt(CHARACTERS.length());
+        for (int i = 0; i < CHARACTERS.length(); i++) {
+            cmap.putInt(CHARACTERS.charAt(i)).putInt(CHARACTERS.charAt(i)).putInt(glyphIds.get(i));
+        }
+
+        int[] metrics = new int[2 * NUM_GLYPHS];
+        Arrays.setAll(metrics, i -> i % 2 == 0 ? random.nextInt(1000) : 0);
+        Map<String, byte[]> tables = new TreeMap<>();
+        tables.put("cmap", cmap.array());
+        tables.put("glyf", new byte[4]);
+        tables.put("head", ByteBuffer.allocate(54)
+                .putInt(0, 0x00010000).putInt(12, 0x5F0F3CF5).putShort(18, (short) 1000).array());
+        tables.put("hhea", ByteBuffer.allocate(36).putInt(0, 0x00010000)
+                .putShort(4, (short) 800).putShort(6, (short) -200).putShort(34, (short) NUM_GLYPHS).array());
+        tables.put("hmtx", words(metrics));
+        tables.put("loca", new byte[2 * (NUM_GLYPHS + 1)]);
+        tables.put("maxp", ByteBuffer.allocate(32).putInt(0, 0x00010000).putShort(4, (short) NUM_GLYPHS).array());
+        return tables;
+    }
+
+    /** Combines tables, with offsets from the start of a file that has the font at the given position. */
+    private static byte[] sfnt(Map<String, byte[]> tables, int position) {
+        int count = tables.size();
+        int power = Integer.highestOneBit(count);
+        ByteBuffer header = ByteBuffer.allocate(12 + 16 * count).putInt(0x00010000).put(words(
+                count, 16 * power, Integer.numberOfTrailingZeros(power), 16 * (count - power)));
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        tables.forEach((tag, table) -> {
+            header.put(tag.getBytes(StandardCharsets.US_ASCII)).putInt(0)
+                    .putInt(position + header.capacity() + data.size()).putInt(table.length);
+            data.writeBytes(Arrays.copyOf(table, (table.length + 3) / 4 * 4));
+        });
+        return concat(header.array(), data.toByteArray());
+    }
+
+    // Binary data
+
+    /**
+     * Creates a table from 16-bit numbers and the nested tables that follow it.
+     *
+     * @param fields numbers, tags as strings, or nested tables, which are replaced by their offsets
+     */
+    private static byte[] struct(Object... fields) {
+        int size = 0;
+        for (Object field : fields) {
+            size += field instanceof String ? 4 : 2;
+        }
+        ByteBuffer header = ByteBuffer.allocate(size);
+        ByteArrayOutputStream nested = new ByteArrayOutputStream();
+        for (Object field : fields) {
+            switch (field) {
+                case Integer value -> header.putShort(value.shortValue());
+                case String tag -> header.put(tag.getBytes(StandardCharsets.US_ASCII));
+                case byte[] table -> {
+                    int offset = size + nested.size();
+                    if (offset > 0xFFFF) {
+                        throw new IllegalStateException("Nested table is too far away");
+                    }
+                    header.putShort((short) offset);
+                    nested.writeBytes(table);
+                }
+                default -> throw new IllegalArgumentException("Unexpected field " + field);
+            }
+        }
+        return concat(header.array(), nested.toByteArray());
+    }
+
+    private static byte[] words(int... values) {
+        ByteBuffer buffer = ByteBuffer.allocate(2 * values.length);
+        for (int value : values) {
+            buffer.putShort((short) value);
+        }
+        return buffer.array();
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        for (byte[] part : parts) {
+            result.writeBytes(part);
+        }
+        return result.toByteArray();
+    }
+}

@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.ObjIntConsumer;
 
 /**
  * A single face of a standalone font or a collection, independent of size. All measurements are in font units.
@@ -155,9 +156,18 @@ final class FontFace {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     int legacyKerning(int leftGlyphId, int rightGlyphId) {
+        return legacyKerning(leftGlyphId, rightGlyphId, (_, _) -> {});
+    }
+
+    /**
+     * Returns the same as {@link #legacyKerning(int, int)}.
+     *
+     * @param trace receives the value of every subtable that lists the pair, in the order of application
+     */
+    int legacyKerning(int leftGlyphId, int rightGlyphId, ObjIntConsumer<PairAdjustment.LegacySource> trace) {
         Objects.checkIndex(leftGlyphId, numGlyphs);
         Objects.checkIndex(rightGlyphId, numGlyphs);
-        return kern.map(table -> table.adjustment(leftGlyphId, rightGlyphId)).orElse(0);
+        return kern.map(table -> table.adjustment(leftGlyphId, rightGlyphId, trace)).orElse(0);
     }
 
     /**

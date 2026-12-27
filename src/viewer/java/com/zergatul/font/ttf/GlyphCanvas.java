@@ -120,6 +120,12 @@ final class GlyphCanvas extends JPanel {
         moveTo(viewport.zoomTo(zoom, getWidth() / 2.0, getHeight() / 2.0));
     }
 
+    /** Shows a part of the canvas as large as possible. */
+    void showArea(PixelBounds area) {
+        moveTo(Viewport.fit(new OutlineBounds(area.left(), area.top(), area.right(), area.bottom()),
+                getWidth(), getHeight(), CanvasContent.FIT_MARGIN));
+    }
+
     /** Shows the content at its actual size, one screen unit per pixel. */
     void showActualSize() {
         if (content != null) {

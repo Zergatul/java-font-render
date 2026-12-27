@@ -71,6 +71,27 @@ final class TestFont {
         return this;
     }
 
+    /**
+     * Adds GPOS kerning for Latin text with two lookups for the same pair. The first one lists it, and has the given
+     * values for both glyphs. The second one is an extension with classes, 0 for the left glyph and 1 for the right
+     * one. It only changes the left advance.
+     */
+    TestFont twoLookups(int left, int right, ValueRecord leftValue, ValueRecord rightValue, int secondAdvance) {
+        tables.put("GPOS", shorts(
+                1, 0, 10, 30, 48, // version, offsets of the scripts, features and lookups
+                1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0, // latn with the first feature by default
+                1, 0x6B65, 0x726E, 8, 0, 2, 0, 1, 0, // kern with both lookups, and padding
+                2, 6, 48,
+                2, 0, 1, 8, // pairs
+                1, 12, 7, 7, 1, 18, // format 1
+                1, 1, left, 1, right, leftValue.xPlacement(), leftValue.yPlacement(), leftValue.xAdvance(),
+                rightValue.xPlacement(), rightValue.yPlacement(), rightValue.xAdvance(),
+                9, 0, 1, 8, 1, 2, 0, 8, // extension
+                2, 20, 4, 0, 26, 32, 1, 2, 0, secondAdvance, // format 2
+                1, 1, left, 1, 0, 0, 1, right, 1, 1));
+        return this;
+    }
+
     ViewerFont open() throws FontFormatException {
         return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
     }

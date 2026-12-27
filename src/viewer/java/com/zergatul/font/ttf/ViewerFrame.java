@@ -41,6 +41,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
@@ -80,6 +81,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private ViewMode mode = ViewMode.GLYPH;
     private TextRender textRender; // null until the line is rendered, or if that is not possible
     private LineGlyph lineGlyph; // selected in the line, or null
+    private LineGlyph pairPartner; // the other glyph of the selected kerning pair, or null to choose any
     private Path directory;
 
     ViewerFrame() {
@@ -238,8 +240,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         addShortcut("ctrl T", () -> setMode(ViewMode.TEXT));
         addShortcut("alt LEFT", () -> glyphStepped(-1));
         addShortcut("alt RIGHT", () -> glyphStepped(1));
-        addShortcut("alt shift LEFT", () -> characterStepped(-1));
-        addShortcut("alt shift RIGHT", () -> characterStepped(1));
+        addShortcut("alt shift LEFT", () -> characterOrPairStepped(-1));
+        addShortcut("alt shift RIGHT", () -> characterOrPairStepped(1));
         addShortcut("ctrl 0", () -> canvas().fit());
         addShortcut("ctrl NUMPAD0", () -> canvas().fit());
         addShortcut("ctrl 1", () -> canvas().showActualSize());
@@ -260,6 +262,14 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 action.run();
             }
         });
+    }
+
+    private void characterOrPairStepped(int direction) {
+        if (mode == ViewMode.TEXT) {
+            kerningPairStepped(direction);
+        } else {
+            characterStepped(direction);
+        }
     }
 
     // Modes
@@ -464,7 +474,39 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void selectInLine(OptionalInt index) {
         lineGlyph = index.isEmpty() ? null : textRender.glyphs().get(index.getAsInt()).glyph();
+        pairPartner = null;
         showTextScene();
+    }
+
+    /**
+     * Returns the kerning pair to show. It always includes the selected glyph. After a change of the kerning or the
+     * font, the same pair is shown again if it still exists, which makes it easy to compare the sources.
+     */
+    private Optional<KerningPair> selectedPair() {
+        OptionalInt selected = selectedInLine();
+        if (selected.isEmpty()) {
+            return Optional.empty();
+        }
+        int glyph = selected.getAsInt();
+        OptionalInt partner = pairPartner == null ? OptionalInt.empty() : textRender.find(pairPartner);
+        return partner.isEmpty() ? textRender.pairOf(glyph)
+                : textRender.pair(glyph, partner.getAsInt()).or(() -> textRender.pairOf(glyph));
+    }
+
+    @Override
+    public void kerningPairStepped(int direction) {
+        if (textRender != null) {
+            textRender.nextAdjustedPair(selectedPair(), direction).ifPresent(pair -> {
+                lineGlyph = textRender.glyphs().get(pair.left()).glyph();
+                pairPartner = textRender.glyphs().get(pair.right()).glyph();
+                showTextScene();
+            });
+        }
+    }
+
+    @Override
+    public void kerningPairZoomed() {
+        selectedPair().ifPresent(pair -> textCanvas.showArea(textRender.areaOf(pair)));
     }
 
     private OptionalInt selectedInLine() {
@@ -572,6 +614,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         textRender = render;
         if (selectedInLine().isEmpty()) {
             lineGlyph = null;
+            pairPartner = null;
         }
         showTextScene();
         measurements.show(render);
@@ -603,8 +646,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void showTextScene() {
         OptionalInt selected = selectedInLine();
-        textCanvas.show(new TextScene(textRender, controls.background(), selected));
+        Optional<KerningPair> pair = selectedPair();
+        textCanvas.show(new TextScene(textRender, controls.background(), selected, pair));
         controls.showLineGlyph(textRender, selected);
+        controls.showKerningPair(textRender, pair);
     }
 
     private void showTextError(Throwable cause) {
@@ -621,6 +666,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         textCanvas.clear(message);
         measurements.show(null);
         controls.showLineGlyph(null, OptionalInt.empty());
+        controls.showKerningPair(null, Optional.empty());
     }
 
     private void showRender(GlyphRender render, GlyphSelection selection) {

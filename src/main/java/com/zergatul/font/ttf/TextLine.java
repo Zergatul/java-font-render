@@ -1,9 +1,11 @@
 package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * A single line of text laid out from left to right, not yet placed on a canvas.
@@ -95,6 +97,20 @@ final class TextLine {
      */
     static TextLine layOut(ScaledFont font, String text, Kerning kerning, String script, String language)
             throws FontFormatException {
+        return layOut(font, text, kerning, script, language, _ -> {});
+    }
+
+    /**
+     * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, String, String)}, and explains the kerning.
+     *
+     * @param trace receives the pairs that the kerning comes from, including those with zero values. For each glyph,
+     *              they add up to the adjustments in {@link LineGlyph}, except that a legacy override replaces the
+     *              earlier values of its pair. Pairs in {@code GPOS} are reported lookup by lookup, and legacy ones
+     *              from left to right. If the layout fails, some pairs may already have been reported.
+     */
+    static TextLine layOut(
+            ScaledFont font, String text, Kerning kerning, String script, String language,
+            Consumer<PairAdjustment> trace) throws FontFormatException {
         Objects.requireNonNull(kerning, "kerning");
         LayoutTable.parseTag(script); // also if they are not needed
         LayoutTable.parseTag(language);
@@ -108,7 +124,11 @@ final class TextLine {
 
         // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
         int[] glyphIds = text.codePoints().map(face::glyphId).toArray();
-        ValueRecord[] adjustments = gpos.isPresent() ? gpos.get().adjustments(glyphIds) : null;
+        ValueRecord[] adjustments = switch (source) {
+            case GPOS -> gpos.get().adjustments(glyphIds, trace);
+            case LEGACY -> legacyAdjustments(face, glyphIds, trace);
+            default -> null;
+        };
         List<LineGlyph> glyphs = new ArrayList<>(glyphIds.length);
         long x = 0;
         int textIndex = 0;
@@ -125,11 +145,8 @@ final class TextLine {
                     .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                     .advanceWidth();
             ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
-            int adjustment = usesLegacy && i + 1 < glyphIds.length
-                    ? face.legacyKerning(glyphId, glyphIds[i + 1])
-                    : value.xAdvance();
             LineGlyph glyph = new LineGlyph(codePoint, textIndex, glyphId, outline, x, advanceWidth,
-                    adjustment, value.xPlacement(), value.yPlacement());
+                    value.xAdvance(), value.xPlacement(), value.yPlacement());
             glyphs.add(glyph);
             x += glyph.advance();
             textIndex += Character.charCount(codePoint);
@@ -139,6 +156,18 @@ final class TextLine {
             throw new IllegalArgumentException("Cannot represent the width of the line");
         }
         return new TextLine(font, source, List.copyOf(glyphs), advanceWidth);
+    }
+
+    private static ValueRecord[] legacyAdjustments(FontFace face, int[] glyphIds, Consumer<PairAdjustment> trace) {
+        ValueRecord[] adjustments = new ValueRecord[glyphIds.length];
+        Arrays.fill(adjustments, ValueRecord.ZERO);
+        for (int i = 0; i + 1 < glyphIds.length; i++) {
+            int left = i;
+            int kerning = face.legacyKerning(glyphIds[i], glyphIds[i + 1], (source, value) -> trace.accept(
+                    new PairAdjustment(left, left + 1, new ValueRecord(0, 0, value), Optional.empty(), source)));
+            adjustments[i] = new ValueRecord(0, 0, kerning);
+        }
+        return adjustments;
     }
 
     private static boolean isControl(int codePoint) {

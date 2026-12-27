@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Pair adjustments of the {@code kern} feature in {@code GPOS} for one script and language.
@@ -50,20 +51,22 @@ final class GposKerning {
         for (int index : gpos.lookupIndexes(script, language, FEATURE).stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);
             budget.useBytes(6 + 2L * lookup.subtableCount() + (lookup.markFilteringSet().isPresent() ? 2 : 0));
-            List<Subtable> subtables = readSubtables(lookup, budget);
+            List<IndexedSubtable> subtables = readSubtables(lookup, budget);
             if (!subtables.isEmpty()) {
-                lookups.add(new Lookup(GlyphFilter.create(lookup, gdef, budget), subtables));
+                lookups.add(new Lookup(
+                        index, lookup.type() == EXTENSION, GlyphFilter.create(lookup, gdef, budget), subtables));
             }
         }
         return lookups.isEmpty() ? Optional.empty() : Optional.of(new GposKerning(lookups));
     }
 
     /** Returns the subtables that can match any pair, or an empty list if the type is not supported. */
-    private static List<Subtable> readSubtables(LayoutTable.Lookup lookup, Budget budget) throws FontFormatException {
+    private static List<IndexedSubtable> readSubtables(LayoutTable.Lookup lookup, Budget budget)
+            throws FontFormatException {
         if (lookup.type() != PAIR_ADJUSTMENT && lookup.type() != EXTENSION) {
             return List.of();
         }
-        List<Subtable> subtables = new ArrayList<>();
+        List<IndexedSubtable> subtables = new ArrayList<>();
         for (int i = 0; i < lookup.subtableCount(); i++) {
             budget.useSubtable();
             FontReader reader = lookup.subtable(i);
@@ -85,21 +88,28 @@ final class GposKerning {
             }
             Subtable subtable = Subtable.read(reader, budget);
             if (!subtable.isEmpty()) {
-                subtables.add(subtable);
+                subtables.add(new IndexedSubtable(i, subtable));
             }
         }
         return subtables;
     }
 
+    /** Returns the adjustments without explaining them, see {@link #adjustments(int[], Consumer)}. */
+    ValueRecord[] adjustments(int[] glyphIds) throws FontFormatException {
+        return adjustments(glyphIds, _ -> {});
+    }
+
     /**
      * Returns the sum of the adjustments from all lookups for each glyph of a line. The glyphs are listed from left to
      * right.
+     *
+     * @param trace receives every pair that a lookup matches, in the order of application, even if its values are zero
      */
-    ValueRecord[] adjustments(int[] glyphIds) throws FontFormatException {
+    ValueRecord[] adjustments(int[] glyphIds, Consumer<PairAdjustment> trace) throws FontFormatException {
         ValueRecord[] totals = new ValueRecord[glyphIds.length];
         Arrays.fill(totals, ValueRecord.ZERO);
         for (Lookup lookup : lookups) {
-            lookup.apply(glyphIds, totals);
+            lookup.apply(glyphIds, totals, trace);
         }
         return totals;
     }
@@ -135,9 +145,12 @@ final class GposKerning {
         }
     }
 
-    private record Lookup(GlyphFilter filter, List<Subtable> subtables) {
+    /** Subtable with its index in the lookup, where empty ones are left out. */
+    private record IndexedSubtable(int index, Subtable subtable) {}
 
-        void apply(int[] glyphIds, ValueRecord[] totals) throws FontFormatException {
+    private record Lookup(int index, boolean isExtension, GlyphFilter filter, List<IndexedSubtable> subtables) {
+
+        void apply(int[] glyphIds, ValueRecord[] totals, Consumer<PairAdjustment> trace) throws FontFormatException {
             int left = -1;
             for (int right = 0; right < glyphIds.length; right++) {
                 if (filter.skips(glyphIds[right])) {
@@ -147,12 +160,13 @@ final class GposKerning {
                     left = right;
                     continue;
                 }
-                Optional<PairValues> found = find(glyphIds[left], glyphIds[right]);
+                Optional<PairAdjustment> found = find(glyphIds, left, right);
                 if (found.isPresent()) {
-                    PairValues values = found.get();
-                    totals[left] = totals[left].plus(values.left());
-                    if (values.right().isPresent()) {
-                        totals[right] = totals[right].plus(values.right().get());
+                    PairAdjustment pair = found.get();
+                    trace.accept(pair);
+                    totals[left] = totals[left].plus(pair.leftValue());
+                    if (pair.rightValue().isPresent()) {
+                        totals[right] = totals[right].plus(pair.rightValue().get());
                         left = -1; // The right glyph cannot start another pair.
                         continue;
                     }
@@ -162,11 +176,13 @@ final class GposKerning {
         }
 
         /** Returns the values from the first subtable that has the pair, even if they are all zero. */
-        private Optional<PairValues> find(int left, int right) throws FontFormatException {
-            for (Subtable subtable : subtables) {
-                Optional<PairValues> values = subtable.find(left, right);
-                if (values.isPresent()) {
-                    return values;
+        private Optional<PairAdjustment> find(int[] glyphIds, int left, int right) throws FontFormatException {
+            for (IndexedSubtable indexed : subtables) {
+                Optional<PairValues> found = indexed.subtable().find(glyphIds[left], glyphIds[right]);
+                if (found.isPresent()) {
+                    PairValues values = found.get();
+                    return Optional.of(new PairAdjustment(left, right, values.left(), values.right(),
+                            new PairAdjustment.GposSource(index, indexed.index(), isExtension, values.classes())));
                 }
             }
             return Optional.empty();
@@ -216,18 +232,27 @@ final class GposKerning {
         }
     }
 
-    /** Adjustments of both glyphs of a pair. The right one is only present if the subtable has values for it. */
-    private record PairValues(ValueRecord left, Optional<ValueRecord> right) {
+    /**
+     * Adjustments of both glyphs of a pair.
+     *
+     * @param right   only present if the subtable has values for the right glyph
+     * @param classes only present if the values belong to classes of glyphs
+     */
+    private record PairValues(
+            ValueRecord left, Optional<ValueRecord> right, Optional<PairAdjustment.ClassPair> classes) {
 
         static int size(int leftFormat, int rightFormat) {
             return ValueRecord.size(leftFormat) + ValueRecord.size(rightFormat);
         }
 
-        static PairValues read(FontReader reader, int leftFormat, int rightFormat) throws FontFormatException {
+        static PairValues read(
+                FontReader reader, int leftFormat, int rightFormat, Optional<PairAdjustment.ClassPair> classes)
+                throws FontFormatException {
             ValueRecord left = ValueRecord.read(reader, leftFormat);
-            return new PairValues(left, rightFormat == 0
+            Optional<ValueRecord> right = rightFormat == 0
                     ? Optional.empty()
-                    : Optional.of(ValueRecord.read(reader, rightFormat)));
+                    : Optional.of(ValueRecord.read(reader, rightFormat));
+            return new PairValues(left, right, classes);
         }
     }
 
@@ -299,7 +324,7 @@ final class GposKerning {
             int pair = Arrays.binarySearch(set.rightGlyphs, (char) right);
             return pair < 0
                     ? Optional.empty()
-                    : Optional.of(PairValues.read(set.values(pair), leftFormat, rightFormat));
+                    : Optional.of(PairValues.read(set.values(pair), leftFormat, rightFormat, Optional.empty()));
         }
     }
 
@@ -378,7 +403,8 @@ final class GposKerning {
             }
             int size = PairValues.size(leftFormat, rightFormat);
             long offset = ((long) leftClass * rightCount + rightClass) * size;
-            return Optional.of(PairValues.read(matrix.slice(offset, size, "pair values"), leftFormat, rightFormat));
+            return Optional.of(PairValues.read(matrix.slice(offset, size, "pair values"), leftFormat, rightFormat,
+                    Optional.of(new PairAdjustment.ClassPair(leftClass, rightClass))));
         }
     }
 }

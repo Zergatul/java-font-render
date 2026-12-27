@@ -163,6 +163,7 @@ for (var glyph : kerned.glyphs()) {
 - With `LEGACY`, only glyphs next to each other form a pair. `GPOS` lookups can skip marks, so that letters around a combining mark are kerned. The mark then moves together with the glyphs after it, because marks are not attached to their base yet.
 - The distance to the next glyph can become zero or negative, so glyphs can overlap or go backwards.
 - The lookups are read again for each line, since there is no cache yet.
+- To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` as the last argument of the longest `layOut`. It receives every pair that a subtable matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables.
 
 There is no shaping, bidirectional reordering, line wrapping or font fallback. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -189,6 +190,7 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 | Zoom around the center | Ctrl+Plus, Ctrl+Minus |
 | Pan | Drag with the left or middle button |
 | Select a glyph in a line | Click it, or press Alt+Left or Alt+Right |
+| Previous or next kerning pair in a line | Alt+Shift+Left, Alt+Shift+Right |
 | Fit the glyph or line | Ctrl+0 or double-click |
 | Show at 100% | Ctrl+1 |
 | Open a file or an installed font | Ctrl+O, Ctrl+I |
@@ -212,6 +214,17 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - Missing characters are highlighted on the canvas. The status line lists up to six distinct missing characters and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another in the same color.
 
+#### Kerning pairs
+
+When kerning is on and lists any pair of the line, `Kerning pair` appears below the kerning buttons. Click a glyph to see the pair that it belongs to, or use the arrows to step through all pairs that change the line. The same pair stays selected when you switch between `GPOS` and `Legacy`, so that you can compare them.
+
+- Dashed outlines show where the glyphs would land on the selected pixel grid without this pair, keeping all other kerning. If a glyph snaps to the same position, its dashed outline is hidden. Arrows show the adjustments before snapping, with advance changes above the line and placement changes at the glyphs. `Zoom to pair` enlarges both glyphs.
+- The panel lists every subtable that applies, in order: its lookup and index as stored in the font, whether it lists the pair itself or a pair of classes, and the values for each glyph. `No values` means that the subtable has none for the right glyph, which can then start the next pair. If several lookups apply, their sum is shown after each step.
+- `All kerning before` a glyph is how far the pen has moved up to there because of all pairs in the line.
+- A glyph in a pair with zero values can be selected too, which explains why it is not kerned. If a glyph belongs to two pairs, clicking it prefers one that is adjusted, and then the one on its right.
+- The panel explains the first 12 steps of a pair. If a line has more than 65,536 steps in total, no pairs are listed.
+- `Selected kerning pair` under `Overlays` hides the marks on the canvas.
+
 Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Shaping and font fallback are missing, as described in [Text lines](#text-lines).
 
 The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
@@ -228,6 +241,22 @@ Use the Gradle wrapper with JDK 25. On Windows, run the following commands from 
 
 The default `check` and `build` tasks run the regular and viewer tests. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
+### Comparison with HarfBuzz
+
+`comparisonTest` compares glyph IDs, advances, placement and kerning with the `hb-shape` tool of [HarfBuzz](https://github.com/harfbuzz/harfbuzz), without any tolerance. Nothing else uses or downloads it.
+
+- On 64-bit Windows, Gradle downloads the official build of version 15.2.0 (about 15 MB unpacked) into its cache, and checks its SHA-256 before extracting `hb-shape.exe` and its libraries to `build/harfbuzz`. To update it, change the version and checksum together in `build.gradle.kts`.
+- With `--offline`, only a cached archive is used. Without one, and on platforms that have no pinned build, Gradle prints a warning and skips these tests, while the rest of the suite still runs. A failed download or a wrong checksum is an error.
+- To use another `hb-shape`, for example on Linux, add `-PhbShape=/usr/bin/hb-shape`. Nothing is downloaded then. Other versions can behave differently.
+- The tests use generated fonts with random but reproducible `GPOS` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
+- A failure lists the differing glyphs with the subtables that adjusted them, and the command to repeat it. Generated fonts are kept in the temporary directory that is part of the command.
+
+HarfBuzz is a complete shaper, so all of its default features except for `kern` are turned off, and the texts have no combining characters or others that need shaping. The remaining known differences are not ignored, but calculated from the font:
+
+- The library takes the metrics of a composite glyph from the component marked with USE_MY_METRICS, while HarfBuzz uses the entry in `hmtx`.
+- HarfBuzz sets the advance of glyphs that `GDEF` classifies as marks to zero.
+- HarfBuzz splits legacy kerning between both glyphs of a pair and shifts the right one to make up for it. For these lines, the origins of the glyphs and the end of the line are compared instead of the single values. Legacy subtables with the override flag are not compared.
+
 ## Source layout
 
 All Java sources currently use `com.zergatul.font.ttf`.
@@ -239,7 +268,7 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/testFixtures/java` | Test helpers shared by the regular and comparison suites |
 | `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
-| `src/comparisonTest/java` | Reference renderer adapters and differential tests |
+| `src/comparisonTest/java` | Reference renderer and shaper adapters, and differential tests |
 
 Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
 

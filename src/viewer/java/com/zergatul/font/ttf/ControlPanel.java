@@ -43,6 +43,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -68,6 +69,12 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         /** Called when the selected glyph of the line should be shown on its own. */
         void lineGlyphOpened();
+
+        /** Called for the previous or next adjusted kerning pair of the line. */
+        void kerningPairStepped(int direction);
+
+        /** Called when the selected kerning pair should fill the canvas. */
+        void kerningPairZoomed();
 
         void settingsChanged();
 
@@ -101,6 +108,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final SliderSpinner samples;
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
+    private final KerningPairPanel kerningPair;
     private final JComboBox<Integer> stepsX = new JComboBox<>(STEPS);
     private final JComboBox<Integer> stepsY = new JComboBox<>(STEPS);
     private final SliderSpinner offsetX;
@@ -133,6 +141,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     ControlPanel(Listener listener) {
         super(new GridBagLayout());
         this.listener = listener;
+        kerningPair = new KerningPairPanel(listener);
         setBackground(Theme.PANEL);
         setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
 
@@ -310,6 +319,12 @@ final class ControlPanel extends JPanel implements Scrollable {
         shiftY.setText(formatShift(resolvedY - placed.originY()));
     }
 
+    /** Shows a kerning pair of the line, which can be null. */
+    void showKerningPair(TextRender render, Optional<KerningPair> pair) {
+        kerningPair.show(render, pair);
+        revalidate();
+    }
+
     /** Explains which kerning was used and why it does or does not change the line. */
     static String describeKerning(TextRender render) {
         Kerning requested = render.settings().kerning();
@@ -328,8 +343,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         int count = render.adjustedGlyphs();
         return count == 0
                 ? "No pairs in this line are adjusted (" + source + ")."
-                : String.format(Locale.US, "%,d %s adjusted, %.2f px in total (%s).",
-                        count, count == 1 ? "glyph" : "glyphs", render.kerning(), source);
+                : String.format(Locale.US, "%,d %s adjusted, %.2f px in total (%s).%s",
+                        count, count == 1 ? "glyph" : "glyphs", render.kerning(), source,
+                        render.pairs().isEmpty() ? " There are too many pairs to list them." : "");
     }
 
     private static String formatShift(double value) {
@@ -466,6 +482,12 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Kerning", row, 6);
         kerningNote.setForeground(Theme.MUTED);
         addWide(kerningNote, 2);
+        // Below the buttons, so that they stay in place when the kerning is turned on. The row belongs to the mode,
+        // while the panel inside of it hides itself without any pairs.
+        JPanel pairRow = new JPanel(new BorderLayout());
+        pairRow.setOpaque(false);
+        pairRow.add(kerningPair);
+        addWide(pairRow, 8);
         showOnlyIn(ViewMode.TEXT, first);
     }
 
@@ -604,7 +626,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         return panel;
     }
 
-    private static JPanel buttons(JButton previous, JButton next) {
+    static JPanel buttons(JButton previous, JButton next) {
         int height = new JTextField().getPreferredSize().height + 4;
         JPanel buttons = new JPanel(new GridLayout(1, 2, 4, 0));
         buttons.setOpaque(false);
@@ -618,7 +640,12 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     /** Creates a text that wraps instead of being cut off. */
     private static JTextArea note() {
-        JTextArea note = new JTextArea(2, 1);
+        return note(2);
+    }
+
+    /** Creates a text that wraps and has at least the given number of rows. */
+    static JTextArea note(int rows) {
+        JTextArea note = new JTextArea(rows, 1);
         note.setEditable(false);
         note.setFocusable(false);
         note.setOpaque(false);
@@ -726,6 +753,15 @@ final class ControlPanel extends JPanel implements Scrollable {
                     var metrics = graphics.getFontMetrics();
                     graphics.drawString("12", (float) (x - metrics.stringWidth("12") / 2.0),
                             (float) (y + metrics.getAscent() / 2.0 - 1));
+                }
+                case KERNING_PAIR -> {
+                    graphics.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10,
+                            new float[] { 4, 3 }, 0));
+                    graphics.draw(new Rectangle2D.Double(x + 2, y - 5, 10, 10));
+                    graphics.setStroke(new BasicStroke(2));
+                    graphics.draw(new Line2D.Double(x + 1, y, x - 12, y));
+                    graphics.draw(new Line2D.Double(x - 12, y, x - 8, y - 4));
+                    graphics.draw(new Line2D.Double(x - 12, y, x - 8, y + 4));
                 }
                 case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
                 case MISSING_GLYPHS -> {

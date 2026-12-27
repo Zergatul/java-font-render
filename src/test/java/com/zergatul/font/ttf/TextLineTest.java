@@ -474,6 +474,36 @@ class TextLineTest {
     }
 
     @Test
+    void explainsTheKerningThatIsUsed() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.put("kern", KernTableTest.table(KernTableTest.pairs(1, 1, 1, -2, 1, 2, -1)));
+        tables.put("GPOS", gpos(pairs(1, 1, -3)));
+        ScaledFont font = new ScaledFont(FontFaceTest.face(tables), 16);
+        assertEquals(List.of(), trace(font, Kerning.NONE));
+
+        PairAdjustment.Source gpos = new PairAdjustment.GposSource(0, 0, false, Optional.empty());
+        List<PairAdjustment> expected = List.of(
+                new PairAdjustment(1, 2, new ValueRecord(0, 0, -3), Optional.empty(), gpos));
+        assertEquals(expected, trace(font, Kerning.GPOS));
+        assertEquals(expected, trace(font, Kerning.AUTO));
+
+        PairAdjustment.Source legacy = new PairAdjustment.LegacySource(0, false);
+        assertEquals(List.of(
+                new PairAdjustment(1, 2, new ValueRecord(0, 0, -2), Optional.empty(), legacy),
+                new PairAdjustment(2, 3, new ValueRecord(0, 0, -1), Optional.empty(), legacy)),
+                trace(font, Kerning.LEGACY));
+    }
+
+    /** Indexes refer to glyphs, not to UTF-16 code units. */
+    private static List<PairAdjustment> trace(ScaledFont font, Kerning kerning) throws FontFormatException {
+        List<PairAdjustment> trace = new ArrayList<>();
+        String text = EMOJI + BOX + BOX + HOOK;
+        TextLine line = TextLine.layOut(font, text, kerning, "latn", "dflt", trace::add);
+        assertEquals(TextLine.layOut(font, text, kerning).advanceWidth(), line.advanceWidth());
+        return trace;
+    }
+
+    @Test
     void placementMovesOnlyTheInkOfItsGlyph() throws FontFormatException {
         // The left box moves by 2, 3 and the right one by -1, -5. Their advances change by -2 and 4.
         byte[] subtable = GposKerningTest.glyphPairs(7, 7, CoverageTableTest.words(1, 1, 1),

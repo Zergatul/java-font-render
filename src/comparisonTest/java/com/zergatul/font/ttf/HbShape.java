@@ -1,0 +1,126 @@
+package com.zergatul.font.ttf;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Assumptions;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning is turned off as far as
+ * possible, because the library does not have it.
+ *
+ * @param executable see {@code comparisonTest} in the build script
+ */
+record HbShape(Path executable) {
+
+    /**
+     * One glyph in font units. The y-axis points up.
+     *
+     * @param cluster index of the code point in the text
+     * @param xOffset distance from the pen position to the origin
+     */
+    record Glyph(int id, int cluster, int xAdvance, int yAdvance, int xOffset, int yOffset) {}
+
+    /** Generous, since virus scanners can delay the first start of a program. */
+    private static final Duration TIMEOUT = Duration.ofSeconds(60);
+
+    /**
+     * Substitutions and mark positioning that are on by default. Without {@code rvrn}, variable fonts can replace
+     * glyphs even at their default settings, such as the dollar sign in Bahnschrift.
+     */
+    private static final List<String> OTHER_FEATURES = List.of(
+            "rvrn", "ccmp", "locl", "rlig", "rclt", "calt", "clig", "liga", "dist", "mark", "mkmk");
+
+    /** Finds the tool, or skips the current test if there is none for this platform. */
+    static HbShape find() {
+        String path = System.getProperty("hbShape");
+        Assumptions.assumeTrue(path != null, () -> System.getProperty(
+                "hbShape.unavailable", "The system property hbShape is not set")
+                + ". Use -PhbShape=<path of hb-shape> to compare with another one.");
+        HbShape tool = new HbShape(Path.of(path));
+        if (!Files.isRegularFile(tool.executable)) {
+            throw new AssertionError("There is no hb-shape at " + tool.executable);
+        }
+        return tool;
+    }
+
+    String version(Path directory) {
+        return ExternalProcess.run(List.of(executable.toString(), "--version"), "", directory, TIMEOUT)
+                .lines().findFirst().orElseThrow(() -> new AssertionError("hb-shape does not report its version"));
+    }
+
+    /**
+     * Shapes several texts in one process and returns the glyphs of each.
+     *
+     * @param language  BCP 47 tag
+     * @param texts     without line breaks
+     * @param directory existing directory for temporary files
+     */
+    List<List<Glyph>> shape(
+            Path font, int faceIndex, String language, boolean kerning, List<String> texts, Path directory) {
+        for (String text : texts) {
+            if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+                throw new IllegalArgumentException("Every text has to be a single line");
+            }
+        }
+        List<String> command = command(font, faceIndex, language, kerning);
+        String input = String.join("\n", texts) + "\n";
+        String output = ExternalProcess.run(command, input, directory, TIMEOUT);
+        try {
+            return parse(output, texts.size());
+        } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
+            throw new AssertionError("Unexpected output from " + ExternalProcess.describe(command) + ": "
+                    + e.getMessage(), e);
+        }
+    }
+
+    /** Returns the command that reads texts from the standard input. A single text can be appended instead. */
+    List<String> command(Path font, int faceIndex, String language, boolean kerning) {
+        StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0);
+        OTHER_FEATURES.forEach(feature -> features.append(',').append(feature).append("=0"));
+        return List.of(
+                executable.toString(), "--shapers=ot", "--font-funcs=ot", "--face-index=" + faceIndex,
+                "--direction=ltr", "--script=Latn", "--language=" + language, "--features=" + features,
+                "--no-glyph-names", "--output-format=json", font.toString());
+    }
+
+    /**
+     * Reads one JSON array per line. An empty text has an empty line instead.
+     *
+     * @throws JsonParseException if anything is missing or unexpected
+     */
+    static List<List<Glyph>> parse(String output, int lineCount) {
+        List<String> lines = output.lines().toList();
+        if (lines.size() != lineCount) {
+            throw new JsonParseException("expected " + lineCount + " lines, but there are " + lines.size());
+        }
+        List<List<Glyph>> result = new ArrayList<>();
+        for (String line : lines) {
+            List<Glyph> glyphs = new ArrayList<>();
+            if (!line.isEmpty()) {
+                for (JsonElement element : JsonParser.parseString(line).getAsJsonArray()) {
+                    JsonObject glyph = element.getAsJsonObject();
+                    glyphs.add(new Glyph(number(glyph, "g"), number(glyph, "cl"), number(glyph, "ax"),
+                            number(glyph, "ay"), number(glyph, "dx"), number(glyph, "dy")));
+                }
+            }
+            result.add(glyphs);
+        }
+        return result;
+    }
+
+    private static int number(JsonObject glyph, String name) {
+        JsonElement value = glyph.get(name);
+        if (value == null || !value.isJsonPrimitive()) {
+            throw new JsonParseException("no number \"" + name + "\" in " + glyph);
+        }
+        return Integer.parseInt(value.getAsString()); // also rejects fractions
+    }
+}

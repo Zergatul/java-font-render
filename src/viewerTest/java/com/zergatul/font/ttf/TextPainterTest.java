@@ -11,6 +11,7 @@ import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -126,12 +127,71 @@ class TextPainterTest {
         assertEquals(Color.WHITE.getRGB(), image.getRGB(100, 120)); // the pen position
     }
 
+    @Test
+    void showsWhereTheGlyphWouldBeWithoutThePair() throws FontFormatException {
+        // The second square goes from 13 to 18 instead of 17 to 22, and its pen moves from 16 to 12.
+        TextRender render = TextRenderTest.kernedFont(1600, -400).renderText(
+                "pp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.LEGACY));
+        Viewport viewport = new Viewport(10, 5, 120);
+        KerningPair pair = render.pairs().getFirst();
+        TextScene scene = new TextScene(render, LineBackground.OFF, OptionalInt.of(0), Optional.of(pair));
+        Set<Overlay> overlay = EnumSet.of(Overlay.KERNING_PAIR);
+        BufferedImage hidden = paint(scene, viewport, 1, NONE);
+        BufferedImage shown = paint(scene, viewport, 1, overlay);
+
+        assertEquals(Color.WHITE.getRGB(), hidden.getRGB(205, 115)); // only inside of the square without kerning
+        assertNotEquals(Color.WHITE.getRGB(), shown.getRGB(205, 115));
+        assertEquals(hidden.getRGB(100, 70), shown.getRGB(100, 70)); // away from both glyphs and the marks
+        int arrow = 120 - 80 - 7; // the ascender is at -8
+        assertEquals(TextPainter.KERNING.getRGB(), shown.getRGB(145, Math.max(arrow, 34)));
+        assertEquals(hidden.getRGB(185, 34), shown.getRGB(185, 34));
+
+        // Without a pair, the overlay has no effect.
+        TextScene none = new TextScene(render, LineBackground.OFF, OptionalInt.of(0));
+        assertArrayEquals(pixels(paint(none, viewport, 1, EnumSet.of(Overlay.LINE_BASELINE))),
+                pixels(paint(none, viewport, 1, EnumSet.of(Overlay.LINE_BASELINE, Overlay.KERNING_PAIR))));
+    }
+
+    @Test
+    void snapsTheUnkernedOutlineIndependently() throws FontFormatException {
+        // The second origin snaps from 14.4 to 14 with kerning and from 15.6 to 16 without it.
+        // Undoing the adjustment after snapping would put the dashed square at 16.2..21.2 instead of 17..22.
+        TextRender render = TextRenderTest.kernedFont(1560, -120).renderText(
+                "pp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.LEGACY));
+        TextScene scene = new TextScene(
+                render, LineBackground.OFF, OptionalInt.of(0), Optional.of(render.pairs().getFirst()));
+        BufferedImage image = paint(scene, new Viewport(10, 5, 120), 1, EnumSet.of(Overlay.KERNING_PAIR));
+        assertNotEquals(image.getRGB(231, 115), image.getRGB(221, 115)); // same cell, outside and inside the outline
+    }
+
+    @Test
+    void arrowsShowThePlacementOfBothGlyphs() throws FontFormatException {
+        // The origin of the left glyph moves from 0, 0 to 3, 5, and that of the right one from 10, 0 to 14, 2.
+        TextRender render = TextRenderTest.font(1000, new TestFont().twoLookups(
+                1, 1, new ValueRecord(300, 500, 0), new ValueRecord(400, 200, 0), 0)).renderText(
+                "ss", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.GPOS));
+        TextScene scene = new TextScene(
+                render, LineBackground.OFF, OptionalInt.empty(), Optional.of(render.pairs().getFirst()));
+        BufferedImage image = paint(scene, new Viewport(10, 20, 150), 1, EnumSet.of(Overlay.KERNING_PAIR));
+        for (int[] middle : new int[][] { { 35, 125 }, { 140, 140 } }) {
+            Color actual = new Color(image.getRGB(middle[0], middle[1])); // antialiased
+            assertEquals(TextPainter.KERNING.getRed(), actual.getRed(), 40);
+            assertEquals(TextPainter.KERNING.getGreen(), actual.getGreen(), 40);
+            assertEquals(TextPainter.KERNING.getBlue(), actual.getBlue(), 40);
+        }
+    }
+
+    private static int[] pixels(BufferedImage image) {
+        return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
+    }
+
     @ParameterizedTest
     @ValueSource(ints = { -600, -1000, -30000, 30000 })
     void paintsExtremeKerning(int kerning) throws FontFormatException {
         TextRender render = TextRenderTest.kernedFont(600, kerning).renderText(
                 "pps", new RenderSettings(16, 4, 4, 1, 0.3, 0.3, Kerning.LEGACY));
-        TextScene scene = new TextScene(render, LineBackground.UNION, OptionalInt.of(0));
+        TextScene scene = new TextScene(
+                render, LineBackground.UNION, OptionalInt.of(0), Optional.of(render.pairs().getFirst()));
         for (double zoom : new double[] { Viewport.MIN_ZOOM, 1, Viewport.MAX_ZOOM }) {
             assertNotNull(paint(scene, new Viewport(zoom, 100, 100), 1, EnumSet.allOf(Overlay.class)));
         }

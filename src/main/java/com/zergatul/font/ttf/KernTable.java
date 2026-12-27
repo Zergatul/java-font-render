@@ -3,6 +3,7 @@ package com.zergatul.font.ttf;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.ObjIntConsumer;
 
 /**
  * Horizontal kerning of glyph pairs from the legacy {@code kern} table, version 0 as defined by OpenType.
@@ -72,7 +73,7 @@ final class KernTable {
             if ((coverage & (HORIZONTAL | MINIMUM | CROSS_STREAM)) == HORIZONTAL && pairCount > 0) {
                 FontReader pairs = table.slice(
                         offset + (long) PAIRS_HEADER_SIZE, (long) pairCount * PAIR_SIZE, "kern pairs");
-                subtables.add(Pairs.read(pairs, (coverage & OVERRIDE) != 0));
+                subtables.add(Pairs.read(pairs, i, (coverage & OVERRIDE) != 0));
             }
         }
         return new KernTable(List.copyOf(subtables));
@@ -88,11 +89,21 @@ final class KernTable {
      * Negative values move the glyphs closer together.
      */
     int adjustment(int leftGlyphId, int rightGlyphId) {
+        return adjustment(leftGlyphId, rightGlyphId, (_, _) -> {});
+    }
+
+    /**
+     * Returns the same as {@link #adjustment(int, int)}.
+     *
+     * @param trace receives the value of every subtable that lists the pair, in the order of application
+     */
+    int adjustment(int leftGlyphId, int rightGlyphId, ObjIntConsumer<PairAdjustment.LegacySource> trace) {
         int key = Pairs.key((long) leftGlyphId << 16 | rightGlyphId);
         int total = 0; // cannot overflow, even with the largest number of subtables
         for (Pairs pairs : subtables) {
             int index = Arrays.binarySearch(pairs.keys, key);
             if (index >= 0) {
+                trace.accept(new PairAdjustment.LegacySource(pairs.subtable, pairs.override), pairs.values[index]);
                 total = pairs.override ? pairs.values[index] : total + pairs.values[index];
             }
         }
@@ -102,12 +113,13 @@ final class KernTable {
     /**
      * Pairs of one subtable.
      *
-     * @param keys   see {@link #key}, in ascending order
-     * @param values adjustment for each key
+     * @param subtable index among all subtables of the table
+     * @param keys     see {@link #key}, in ascending order
+     * @param values   adjustment for each key
      */
-    private record Pairs(int[] keys, short[] values, boolean override) {
+    private record Pairs(int subtable, int[] keys, short[] values, boolean override) {
 
-        static Pairs read(FontReader reader, boolean override) throws FontFormatException {
+        static Pairs read(FontReader reader, int subtable, boolean override) throws FontFormatException {
             long[] pairs = new long[reader.length() / PAIR_SIZE];
             for (int i = 0; i < pairs.length; i++) {
                 pairs[i] = reader.readUInt32() << 16 | reader.readUInt16(); // both glyph IDs, then the value
@@ -123,7 +135,7 @@ final class KernTable {
                             + (pairs[i] >>> 32) + " and " + (pairs[i] >>> 16 & 0xFFFF));
                 }
             }
-            return new Pairs(keys, values, override);
+            return new Pairs(subtable, keys, values, override);
         }
 
         /** Converts an unsigned pair, with the left glyph ID in the high half, to a signed key in the same order. */

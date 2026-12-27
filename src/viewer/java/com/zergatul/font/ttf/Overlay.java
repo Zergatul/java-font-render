@@ -37,6 +37,9 @@ enum Overlay {
     LINE_ADVANCES("Glyph advances", new Color(0x2B7A35), true,
             "Pen positions before any rounding, with the distances between them in pixels below the line. Orange"
                     + " numbers include kerning, and bars show how much it is.", ViewMode.TEXT),
+    KERNING_PAIR("Selected kerning pair", new Color(0xE0561B), true,
+            "Dashed outlines show where the glyphs would be without this pair, and arrows how it moves them."
+                    + " Needs kerning and a selected glyph or pair.", ViewMode.TEXT),
     LINE_ORIGINS("Ideal and snapped origins", new Color(0xC22F63), false,
             "Rings are ideal glyph origins. Dots are the resolved ones where the glyphs are drawn.", ViewMode.TEXT),
     LOGICAL_BOUNDS("Logical bounds", new Color(0x1D66D6), true,

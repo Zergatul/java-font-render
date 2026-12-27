@@ -13,14 +13,21 @@ import java.util.Set;
  * Line of text together with what is highlighted in it. Changing the highlights does not require rendering.
  *
  * @param selected index of the selected glyph, or empty if there is none
+ * @param pair     selected kerning pair, or empty if there is none
  */
-record TextScene(TextRender render, LineBackground background, OptionalInt selected) implements CanvasContent {
+record TextScene(TextRender render, LineBackground background, OptionalInt selected, Optional<KerningPair> pair)
+        implements CanvasContent {
 
     /** Room for the names of the baseline and other lines at the left side of the fitted view. */
     private static final int GUTTER = 44;
 
     /** Room for the advance widths above the hint at the bottom of the canvas. */
     private static final int FOOTER = 30;
+
+    /** Creates a scene without a kerning pair. */
+    TextScene(TextRender render, LineBackground background, OptionalInt selected) {
+        this(render, background, selected, Optional.empty());
+    }
 
     @Override
     public PlacedMask placed() {
