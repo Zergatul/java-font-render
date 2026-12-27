@@ -1,5 +1,7 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
+
 /**
  * Contours of a glyph with all of its components combined.
  *
@@ -68,6 +70,16 @@ final class GlyphOutline {
      */
     int metricsGlyphId() {
         return metricsGlyphId;
+    }
+
+    /**
+     * Calculates the smallest box around the paths passed by {@link #traceTo}, without any rounding to pixels.
+     * Contours that enclose no area count too, even single points. The result is empty only if there are no contours.
+     */
+    Optional<OutlineBounds> bounds() {
+        BoundsSink sink = new BoundsSink();
+        traceTo(sink);
+        return sink.bounds();
     }
 
     /**

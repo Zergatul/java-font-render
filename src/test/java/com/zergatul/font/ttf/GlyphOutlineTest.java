@@ -132,22 +132,22 @@ class GlyphOutlineTest {
         }
     }
 
-    private record Point(double x, double y, boolean onCurve) {}
+    record Point(double x, double y, boolean onCurve) {}
 
-    private static Point on(double x, double y) {
+    static Point on(double x, double y) {
         return new Point(x, y, true);
     }
 
-    private static Point off(double x, double y) {
+    static Point off(double x, double y) {
         return new Point(x, y, false);
     }
 
-    private static List<Point> contour(Point... points) {
+    static List<Point> contour(Point... points) {
         return List.of(points);
     }
 
     @SafeVarargs
-    private static GlyphOutline outline(List<Point>... contours) {
+    static GlyphOutline outline(List<Point>... contours) {
         int[] contourEnds = new int[contours.length];
         List<Point> points = new ArrayList<>();
         for (int i = 0; i < contours.length; i++) {

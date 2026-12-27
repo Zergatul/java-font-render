@@ -14,6 +14,8 @@ A glyph can also be resolved into a flat, unhinted outline that combines all nes
 
 An outline can be traced as closed paths of straight lines and quadratic curves, one per contour, still in unhinted font units. This is where implied points are added. Closing a path draws the last straight edge, while a last curve is always explicit. Contours keep their order and direction, and degenerate ones are not filtered out.
 
+`GlyphOutline.bounds()` computes the smallest axis-aligned box around the paths in fractional font units. It accounts for the extrema of quadratic curves and includes single points and other zero-area contours. An outline without contours returns `Optional.empty()`. The calculation runs on each call, independently of the integer bounds stored in the glyph header. Pixel rounding, hinting and antialiasing are outside its scope.
+
 ## Running tests
 
 Use the Gradle wrapper with JDK 25. On Windows, run the following commands from the project root.
