@@ -24,6 +24,7 @@ final class FontFace {
     private final Optional<CmapTable> cmap;
     private final Optional<HmtxTable> hmtx;
     private final Optional<KernTable> kern;
+    private final Optional<LayoutTable> gpos;
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
 
@@ -52,6 +53,7 @@ final class FontFace {
         kern = directory.isCff()
                 ? Optional.empty()
                 : optional(() -> KernTable.read(directory.open(KernTable.TAG)));
+        gpos = optional(() -> LayoutTable.read(directory.open(LayoutTable.GPOS_TAG)));
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
         fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
@@ -154,6 +156,14 @@ final class FontFace {
         Objects.checkIndex(leftGlyphId, numGlyphs);
         Objects.checkIndex(rightGlyphId, numGlyphs);
         return kern.map(table -> table.adjustment(leftGlyphId, rightGlyphId)).orElse(0);
+    }
+
+    /**
+     * Returns the directory of glyph positioning features, or empty if the font has no usable one. It is not applied
+     * anywhere yet. Parts of it are read on request, so they can turn out to be malformed later.
+     */
+    Optional<LayoutTable> gpos() {
+        return gpos;
     }
 
     /** Returns the default line metrics. They are always available, see {@link LineMetrics} for their source. */

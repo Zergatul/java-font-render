@@ -76,6 +76,21 @@ final class FontReader {
         return new FontReader(data, name, start + (int) offset, (int) length);
     }
 
+    /**
+     * Creates an independent reader from the given offset to the end of this one, for data whose length is only known
+     * after reading a part of it.
+     */
+    FontReader sliceFrom(long offset, String name) throws FontFormatException {
+        return slice(offset, length - offset, name);
+    }
+
+    /** Returns an independent reader over the next bytes and advances past them. */
+    FontReader readSlice(long count, String name) throws FontFormatException {
+        FontReader reader = slice(position, count, name);
+        position += reader.length();
+        return reader;
+    }
+
     int readUInt8() throws FontFormatException {
         return Byte.toUnsignedInt(data[advance(1)]);
     }

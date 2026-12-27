@@ -113,6 +113,31 @@ class FontReaderTest {
     }
 
     @Test
+    void readsABoundedSliceAndAdvancesOnlyOnSuccess() throws IOException {
+        FontReader reader = reader(0, 1, 2, 3, 4).slice(1, 3, "parent");
+        reader.skip(1);
+        assertThrows(FontFormatException.class, () -> reader.readSlice(3, "too long"));
+        assertEquals(1, reader.position());
+        FontReader child = reader.readSlice(2, "child");
+        assertEquals(0, reader.remaining());
+        assertEquals(0x0203, child.readUInt16());
+        assertEquals(0, child.remaining());
+    }
+
+    @Test
+    void slicesFromAnOffsetToTheEnd() throws IOException {
+        FontReader reader = reader(0, 1, 2, 3, 4).slice(1, 3, "parent");
+        reader.seek(1);
+        FontReader slice = reader.sliceFrom(2, "child");
+        assertEquals(1, slice.length());
+        assertEquals(3, slice.readUInt8());
+        assertEquals(0, reader.sliceFrom(3, "empty").length());
+        for (long offset : new long[] { -1, 4, 1L << 32, Long.MIN_VALUE, Long.MAX_VALUE }) {
+            assertThrows(FontFormatException.class, () -> reader.sliceFrom(offset, "child"));
+        }
+    }
+
+    @Test
     void readsBytesWithinBounds() throws IOException {
         FontReader reader = reader(0, 1, 2, 3, 4).slice(1, 3, "test data");
         reader.skip(1);

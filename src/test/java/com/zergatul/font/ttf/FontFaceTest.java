@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -86,7 +87,7 @@ class FontFaceTest {
     void optionalTablesCanBeMissingOrMalformed() throws FontFormatException {
         for (boolean missing : new boolean[] { true, false }) {
             Map<String, byte[]> tables = trueType();
-            for (String tag : new String[] { "cmap", "hhea", "hmtx", "kern", "name", "OS/2" }) {
+            for (String tag : new String[] { "cmap", "GPOS", "hhea", "hmtx", "kern", "name", "OS/2" }) {
                 tables.put(tag, new byte[1]);
                 if (missing) {
                     tables.remove(tag);
@@ -102,6 +103,7 @@ class FontFaceTest {
             assertEquals(LineMetrics.Source.EM_SQUARE, face.lineMetrics().source());
             assertFalse(face.hasLegacyKerning());
             assertEquals(0, face.legacyKerning(1, 2));
+            assertEquals(Optional.empty(), face.gpos());
             assertEquals(1, face.outline(3).pointCount());
         }
     }
@@ -126,6 +128,17 @@ class FontFaceTest {
         cff.put("kern", kern);
         assertFalse(face(cff).hasLegacyKerning());
         assertEquals(0, face(cff).legacyKerning(1, 3));
+    }
+
+    @Test
+    void providesGlyphPositioningFeatures() throws FontFormatException {
+        for (Map<String, byte[]> tables : List.of(trueType(), cff("CFF "))) {
+            tables.put("GPOS", LayoutTableTest.kernTable());
+            FontFace face = face(tables);
+            LayoutTable gpos = face.gpos().orElseThrow();
+            assertEquals(1, gpos.lookupIndexes("latn", LayoutTable.DEFAULT_LANGUAGE, "kern").cardinality());
+            assertFalse(face.hasLegacyKerning());
+        }
     }
 
     @Test

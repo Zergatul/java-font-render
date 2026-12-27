@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), and legacy pair kerning (`kern`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), and the directory of glyph positioning features (`GPOS`), which is not applied to text yet.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. The public API, hinting and advanced layout are still to come.
 
@@ -9,6 +9,13 @@ The `name` parser accepts up to 16 MiB of combined string and language-tag data 
 The `cmap` parser selects one Unicode subtable. It prefers format 12 over format 4. Within a format it favors records whose encoding ID matches the format’s Unicode range, then Windows over the Unicode platform. Fonts with only a Windows Symbol mapping are unsupported. Unmapped code points, invalid Unicode scalar values and out-of-range glyph IDs yield glyph 0 (`.notdef`). Variation sequences (format 14) are not supported.
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
+
+The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. A font face currently opens only `GPOS`. Lookup subtables are available as bounded readers. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
+
+- A script that the font does not list uses the features of `DFLT`. A language that the script does not list uses the default language system of this script. If the script has none, it has no features for this language, and there is no further fallback.
+- `gpos.lookupIndexes("latn", "dflt", "kern")` selects the Latin script’s default kerning lookups. The result is a `BitSet` whose ascending indexes give the order of application, with duplicates removed. The required feature of a language system is available separately.
+- Opening a face checks the header and top-level lists. A null list offset is treated as an empty list. Nested tables are checked on demand. To bound work on overlapping data, a request reads each shared feature table once and accepts up to 262,144 lookup references.
+- Feature variations of variable fonts are ignored, and the default features apply.
 
 The `glyf` parser reads one glyph at a time and returns its original numbered points in font units, without adding implied points. Empty, simple and composite glyphs have distinct types. Flag bit 7, which marks cubic curves in newer `glyf` proposals, is reserved in the supported table format, so glyphs that use it are rejected.
 
@@ -47,6 +54,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - A face requires `head`, `maxp` and its outline tables. Other tables that are missing or malformed only make their own data unavailable. Without a supported `cmap`, all characters map to glyph 0. Without usable `hhea` and `hmtx` tables, there are no glyph metrics. Without a usable `kern` table, all adjustments are 0.
 - Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
 - `hasLegacyKerning()` tells whether the `kern` table has usable pairs, and `legacyKerning(left, right)` returns an adjustment in font units. Pairs refer to the glyphs themselves, even if a component provides the metrics.
+- `gpos()` returns the directory of glyph positioning features, if there is a usable one. It has no effect on text lines yet.
 - CFF and CFF2 faces provide everything except outlines and legacy kerning, which OpenType allows only with TrueType outlines.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
