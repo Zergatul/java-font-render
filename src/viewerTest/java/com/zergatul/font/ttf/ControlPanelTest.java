@@ -144,7 +144,39 @@ class ControlPanelTest {
     }
 
     @Test
+    void smallCapsAreIndependentOptionsOfTextLines() {
+        AbstractButton lowercase = described("Small capitals for lowercase letters");
+        AbstractButton uppercase = described("Small capitals for uppercase letters");
+        assertFalse(isShown(lowercase) || isShown(uppercase));
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(lowercase) && isShown(uppercase));
+        events.clear();
+        lowercase.doClick();
+        assertEquals(Substitutions.NONE.withLowercaseSmallCaps(true), panel.settings().substitutions());
+        uppercase.doClick();
+        assertEquals(List.of("smcp", "c2sc"), panel.settings().substitutions().features());
+        lowercase.doClick();
+        assertEquals(Substitutions.NONE.withUppercaseSmallCaps(true), panel.settings().substitutions());
+        assertEquals(List.of("settings", "settings", "settings"), events);
+
+        described("Discretionary ligatures").doClick();
+        choice("Digit style").setSelectedItem(FigureStyle.LINING);
+        panel.setMode(ViewMode.GLYPH);
+        assertFalse(isShown(lowercase) || isShown(uppercase));
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(List.of("dlig", "lnum", "c2sc"), panel.settings().substitutions().features());
+        lowercase.doClick();
+        events.clear();
+        panel.reset();
+        assertEquals(Substitutions.NONE, panel.settings().substitutions());
+        assertFalse(lowercase.isSelected() || uppercase.isSelected());
+        assertEquals(List.of("settings", "overlays"), events);
+    }
+
+    @Test
     void featuresCanBeIdentified() {
+        assertTrue(described("Small capitals for lowercase letters").getToolTipText().contains("smcp "));
+        assertTrue(described("Small capitals for uppercase letters").getToolTipText().contains("c2sc "));
         assertTrue(described("Standard ligatures and substitutions").getToolTipText().contains("liga "));
         assertTrue(described("Discretionary ligatures").getToolTipText().contains("dlig "));
         assertEquals(List.of("Font default", "Proportional (pnum)", "Tabular (tnum)"), labels(choice("Digit width")));

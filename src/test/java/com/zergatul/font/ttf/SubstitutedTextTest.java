@@ -332,6 +332,132 @@ class SubstitutedTextTest {
         }
     }
 
+    // Expansions
+
+    /** Here "b" becomes a box and a wide glyph, while the hook only changes together with it. */
+    private static byte[] expansions() {
+        return table(list(script("latn", langSys(NONE, 0, 1))),
+                list(tagged("liga", feature(1)), tagged("smcp", feature(0))),
+                offsets(lookup(2, 0, MultipleSubstitutionTest.sequences(new int[] { BOX, BOX, WIDE })),
+                        lookup(4, 0, ligatures(new int[] { EMOJI, WIDE, HOOK }))));
+    }
+
+    @Test
+    void expandedGlyphsHaveTheirOwnMetricsAndOutline() throws FontFormatException {
+        ScaledFont font = font(tables(expansions()));
+        Substitutions smallCaps = Substitutions.NONE.withLowercaseSmallCaps(true);
+        TextLine line = TextLine.layOut(font, "jbj", Kerning.NONE, smallCaps);
+        assertGlyphs(line, new Expected("0-1", HOOK, 0), new Expected("1-2", BOX, 3), new Expected("1-2", WIDE, 9),
+                new Expected("2-3", HOOK, 13));
+        assertEquals(16, line.advanceWidth());
+        assertEquals(4, line.runs().getFirst().end());
+        // The first new glyph is the same as before, but it is only a part of the result.
+        assertEquals(List.of(false, true, true, false),
+                line.glyphs().stream().map(LineGlyph::isSubstituted).toList());
+        assertEquals(List.of(false, true, true, false), line.glyphs().stream().map(LineGlyph::isExpanded).toList());
+        assertTrue(line.glyphs().stream().noneMatch(LineGlyph::isLigature));
+        assertEquals(BOX, line.glyphs().get(2).characters().getFirst().glyphId());
+        List<Integer> widths = new ArrayList<>();
+        line.place(0, 0, UNRESTRICTED).draw(
+                new SupersamplingRasterizer(1), (_, mask) -> widths.add(mask.mask().width()));
+        assertEquals(List.of(4, 4, 9, 4), widths);
+
+        // One part of it becomes a part of a ligature.
+        TextLine combined = TextLine.layOut(font, "bj", Kerning.NONE, smallCaps.withStandardLigatures(true));
+        assertGlyphs(combined, new Expected("0-1", BOX, 0), new Expected("0-1 1-2", EMOJI, 6));
+        assertTrue(combined.glyphs().stream().allMatch(glyph -> glyph.isSubstituted() && glyph.isExpanded()));
+        assertEquals(List.of(false, true), combined.glyphs().stream().map(LineGlyph::isLigature).toList());
+        assertGlyphs(TextLine.layOut(font, "bj", Kerning.NONE, Substitutions.STANDARD),
+                new Expected("0-1", BOX, 0), new Expected("1-2", HOOK, 6));
+    }
+
+    @Test
+    void kerningUsesExpandedGlyphs() throws FontFormatException {
+        Map<String, byte[]> tables = tables(expansions());
+        tables.put("GPOS", gpos(lookup(2, 0, pairs(BOX, HOOK, 100, BOX, WIDE, -1, WIDE, HOOK, -2))));
+        List<PairAdjustment> trace = new ArrayList<>();
+        TextLine line = TextLine.layOut(font(tables), FontFallback.NONE, "bj", Kerning.GPOS,
+                Substitutions.NONE.withLowercaseSmallCaps(true), "latn", "dflt", trace::add);
+        assertGlyphs(line, new Expected("0-1", BOX, 0), new Expected("0-1", WIDE, 5), new Expected("1-2", HOOK, 7));
+        assertEquals(List.of(List.of(0, 1), List.of(1, 2)),
+                trace.stream().map(pair -> List.of(pair.left(), pair.right())).toList());
+    }
+
+    /** The parts belong to the same run, code units and variation as the glyph that they come from. */
+    @Test
+    void expansionsWorkWithFallbackAndVariations() throws FontFormatException {
+        Map<String, byte[]> primary = tables(expansions());
+        primary.put("cmap", TextLineTest.cmap(new int[][] { { 'j', HOOK } }));
+        Map<String, byte[]> other = tables(expansions());
+        other.put("cmap", VariationSequencesTest.cmap(TextLineTest.cmap(new int[][] { { 0x1F600, EMOJI } }),
+                VariationSequencesTest.subtable(new Selector(0xE0100, null, new int[][] { { 0x1F600, BOX } }))));
+        other.put("COLR", ColrTableTest.table(0, new int[][] { { WIDE, 0, 1 } }, new int[][] { { BOX, 0 } }));
+        other.put("CPAL", CpalTableTest.table(0, 1, new int[] { 0 }, 0xFFFF0000));
+        ScaledFont font = font(primary);
+        FontFallback fallback = FontFallback.of(FontFaceTest.face(other));
+        Substitutions all = Substitutions.STANDARD.withLowercaseSmallCaps(true);
+        TextLine line = TextLine.layOut(
+                font, fallback, "j" + GRIN + SUPPLEMENTARY_SELECTOR + "j" + GRIN, Kerning.NONE, all);
+        // The hook after it is in another font, so there is no ligature.
+        assertGlyphs(line, new Expected("0-1", HOOK, 0), new Expected("1-5", BOX, 0), new Expected("1-5", WIDE, 6),
+                new Expected("5-6", HOOK, 0), new Expected("6-8", EMOJI, 0));
+        assertEquals(List.of(List.of(0, 1), List.of(1, 3), List.of(3, 4), List.of(4, 5)),
+                line.runs().stream().map(run -> List.of(run.start(), run.end())).toList());
+        assertEquals(Optional.of(new Variation(0xE0100, Support.ALTERNATE)), line.glyphs().get(2).variation());
+        assertFalse(line.glyphs().get(1).colorGlyph().isColored());
+        assertTrue(line.glyphs().get(2).colorGlyph().isColored());
+    }
+
+    @Test
+    void textPresentationAppliesToAllParts() throws FontFormatException {
+        Map<String, byte[]> tables = tables(expansions());
+        tables.put("COLR", ColrTableTest.table(0, new int[][] { { BOX, 0, 1 }, { WIDE, 0, 1 } },
+                new int[][] { { BOX, 0 } }));
+        tables.put("CPAL", CpalTableTest.table(0, 1, new int[] { 0 }, 0xFFFF0000));
+        for (String text : new String[] { "b", "b" + TEXT_SELECTOR }) {
+            List<LineGlyph> glyphs = TextLine.layOut(font(tables), text, Kerning.NONE,
+                    Substitutions.NONE.withLowercaseSmallCaps(true)).glyphs();
+            assertEquals(2, glyphs.size());
+            for (LineGlyph glyph : glyphs) {
+                assertEquals(text.length() == 2, glyph.isText());
+                assertEquals(text.length() == 1, glyph.colorGlyph().isColored());
+            }
+        }
+    }
+
+    @Test
+    void fallbackRunsShareTheExtraSpaceForExpansions() throws FontFormatException {
+        // Alternating fonts can create as many runs as there are characters. A fresh allowance for every
+        // run would let even a short line grow by a factor of thousands.
+        int[] many = new int[3001];
+        Arrays.fill(many, WIDE);
+        many[0] = BOX;
+        byte[] expand = gsub(lookup(2, 0, MultipleSubstitutionTest.sequences(many, new int[] { HOOK, BOX, WIDE })));
+        Map<String, byte[]> primary = tables(expand);
+        primary.put("cmap", TextLineTest.cmap(new int[][] { { 'b', BOX }, { 'j', HOOK } }));
+        Map<String, byte[]> fallback = tables(expand);
+        fallback.put("cmap", TextLineTest.cmap(new int[][] { { 'B', BOX } }));
+        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary),
+                FontFallback.of(FontFaceTest.face(fallback)), "bBj", Substitutions.STANDARD, "latn", "dflt");
+        assertEquals(List.of(3000, 1, 2), runs.stream().map(run -> run.glyphs().size()).toList());
+        assertEquals(List.of(false, true, false), runs.stream().map(ResolvedRun::substitutionLimitReached).toList());
+        assertTrue(runs.get(1).effectiveFeatures().isEmpty());
+        assertEquals(BOX, runs.get(1).glyphs().getFirst().glyphId());
+    }
+
+    @Test
+    void excessiveExpansionsLeaveTheRunUnchanged() throws FontFormatException {
+        byte[] twice = lookup(2, 0, MultipleSubstitutionTest.sequences(new int[] { BOX, BOX, BOX }));
+        byte[][] lookups = new byte[20][];
+        Arrays.fill(lookups, twice);
+        lookups[0] = lookup(1, 0, singles(HOOK, WIDE));
+        TextLine line = layOut(font(tables(gsub(lookups))), "jb");
+        assertGlyphs(line, new Expected("0-1", HOOK, 0), new Expected("1-2", BOX, 3));
+        assertTrue(line.runs().getFirst().substitutionLimitReached());
+        assertEquals(Substitutions.NONE, line.runs().getFirst().substitutions());
+        assertTrue(line.glyphs().stream().noneMatch(LineGlyph::isSubstituted));
+    }
+
     /**
      * One glyph of a line.
      *

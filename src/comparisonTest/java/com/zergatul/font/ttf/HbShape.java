@@ -39,7 +39,8 @@ record HbShape(Path executable) {
             "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mark", "mkmk");
 
     /** Everything that {@link Substitutions#features()} can have. HarfBuzz enables only {@code liga} by default. */
-    private static final List<String> OPTIONAL_FEATURES = List.of("liga", "dlig", "pnum", "tnum", "lnum", "onum");
+    private static final List<String> OPTIONAL_FEATURES = List.of(
+            "liga", "dlig", "pnum", "tnum", "lnum", "onum", "smcp", "c2sc");
 
     /** Finds the tool, or skips the current test if there is none for this platform. */
     static HbShape find() {

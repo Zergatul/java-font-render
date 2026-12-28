@@ -8,8 +8,15 @@ import java.util.List;
  * @param characters characters that the glyph stands for, in the order of the text. There is at least one, and more for
  *                   a ligature. They are not always next to each other, because lookups can skip marks in between. Each
  *                   one has the glyph from before the substitutions.
+ * @param isExpanded whether other glyphs stand for any of these characters as well, because a glyph was replaced by
+ *                   several ones. Those can still have been combined with different characters afterwards.
  */
-record SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters) {
+record SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters, boolean isExpanded) {
+
+    /** Creates a glyph that has its characters for itself. */
+    SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters) {
+        this(glyphId, characters, false);
+    }
 
     /** Creates the glyph of a character without any substitution. */
     static SubstitutedGlyph of(ResolvedGlyph character) {

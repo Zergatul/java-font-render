@@ -132,7 +132,10 @@ final class KerningText {
         return String.format(Locale.US, "%+,d", value);
     }
 
-    /** Returns the character, or its code point if it is not visible on its own. A ligature has several of them. */
+    /**
+     * Returns the character, or its code point if it is not visible on its own. A ligature has several of them. If the
+     * character has several glyphs, their number tells them apart.
+     */
     private static String name(TextRender render, int index) {
         List<ResolvedGlyph> characters = render.glyphs().get(index).glyph().characters();
         StringBuilder name = new StringBuilder();
@@ -141,6 +144,7 @@ final class KerningText {
             name.append(GlyphInput.isPrintable(codePoint)
                     ? Character.toString(codePoint) : GlyphInput.format(codePoint));
         }
-        return characters.size() > MAX_CHARACTERS ? name + "…" : name.toString();
+        return (characters.size() > MAX_CHARACTERS ? name + "…" : name.toString())
+                + render.part(index).map(part -> " (" + part + ")").orElse("");
     }
 }

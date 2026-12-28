@@ -28,6 +28,9 @@ final class RandomFont {
     /** Optional features of {@link #featureFont}. */
     static final List<String> FEATURES = List.of("dlig", "liga", "lnum", "onum", "pnum", "tnum");
 
+    /** Features of {@link #expansionFont} in addition to the {@link #FEATURES}. */
+    static final List<String> SMALL_CAPS = List.of("c2sc", "smcp");
+
     private static final int NUM_GLYPHS = CHARACTERS.length() + 1;
 
     private static final int BASE = 1;
@@ -59,6 +62,10 @@ final class RandomFont {
     private List<Integer> common = List.of();
 
     private Set<ContextPart> omitted = Set.of();
+
+    /** Whether contexts use lookups that replace a glyph by several ones, and whether these have any effect. */
+    private boolean usesSequences;
+    private boolean hasNestedSequences;
 
     RandomFont(long seed) {
         random = new Random(seed);
@@ -150,8 +157,64 @@ final class RandomFont {
             }
         }
 
-        // The language systems have the same features. The one for German has the second half, with other lookups.
+        tables.put("GSUB", gsub(lookups, count, FEATURES));
+        return sfnt(tables, 0);
+    }
+
+    /**
+     * Creates a font where many lookups replace a glyph by several ones, on their own and in contexts, while others
+     * combine glyphs. Each of the {@link #FEATURES}, the {@link #SMALL_CAPS} and {@code rlig} uses some of them.
+     *
+     * @param hasSequences       whether lookups of features expand glyphs. Everything else is the same without them for
+     *                           the same seed.
+     * @param hasNestedSequences the same for lookups in contexts
+     */
+    byte[] expansionFont(boolean hasSequences, boolean hasNestedSequences) {
+        usesSequences = true;
+        this.hasNestedSequences = hasNestedSequences;
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 7));
+        tables.put("GDEF", gdef());
+        tables.put("GPOS", gpos());
+        int count = 6 + random.nextInt(4);
+        List<Object> lookups = new ArrayList<>(Collections.nCopies(count, 0)); // nested ones follow
+        for (int i = 0; i < count; i++) {
+            lookups.set(i, switch (random.nextInt(5)) {
+                case 0, 1 -> sequenceLookup(hasSequences);
+                case 2, 3 -> contextualLookup(lookups, filter(), 4, 0);
+                default -> substitutionLookup();
+            });
+        }
         List<String> tags = new ArrayList<>(FEATURES);
+        tags.addAll(SMALL_CAPS);
+        tables.put("GSUB", gsub(lookups, count, tags));
+        return sfnt(tables, 0);
+    }
+
+    /** Creates a lookup that replaces glyphs by one or more, or one of the same type that never matches. */
+    private byte[] sequenceLookup(boolean hasSequences) {
+        List<byte[]> subtables = new ArrayList<>();
+        for (int i = 1 + random.nextInt(2); i > 0; i--) {
+            TreeSet<Integer> covered = commonGlyphs(3);
+            List<Object> fields = new ArrayList<>(List.of(1, coverage(covered), covered.size()));
+            for (int j = 0; j < covered.size(); j++) {
+                int length = pick(new int[] { 1, 2, 2, 2, 3, 3, 4 });
+                List<Object> sequence = new ArrayList<>(List.of(length));
+                for (int k = 0; k < length; k++) {
+                    sequence.add(result());
+                }
+                fields.add(struct(sequence.toArray()));
+            }
+            subtables.add(struct(fields.toArray()));
+        }
+        byte[] lookup = lookup(2, filter(), subtables);
+        return hasSequences ? lookup : struct(2, 0, 0);
+    }
+
+    /** Assigns some of the lookups at the start to each of the features and to {@code rlig}. */
+    private byte[] gsub(List<Object> lookups, int count, List<String> optional) {
+        // The language systems have the same features. The one for German has the second half, with other lookups.
+        List<String> tags = new ArrayList<>(optional);
         tags.add("rlig");
         Collections.sort(tags);
         List<Object> features = new ArrayList<>(List.of(2 * tags.size()));
@@ -166,9 +229,7 @@ final class RandomFont {
         }
         byte[] script = struct(struct(standard.toArray()), 1, "DEU ", struct(german.toArray()));
         lookups.addFirst(lookups.size());
-        tables.put("GSUB", struct(
-                1, 0, struct(1, "latn", script), struct(features.toArray()), struct(lookups.toArray())));
-        return sfnt(tables, 0);
+        return struct(1, 0, struct(1, "latn", script), struct(features.toArray()), struct(lookups.toArray()));
     }
 
     /** Uses about a third of the lookups, possibly none, so that several features only share some of them. */
@@ -365,14 +426,25 @@ final class RandomFont {
      * so later actions can apply to other glyphs, and the lookup can even match its own result. The library follows the
      * glyphs instead. Nested ligatures and contexts therefore stay within the input here. They skip the same glyphs as
      * the outer lookup, and as long as any are skipped, they do not follow an action that can change their classes.
+     *
+     * <p>If a nested context expands a glyph, HarfBuzz assumes that this was its first one. This makes no difference
+     * unless glyphs are skipped, so there are no such lookups in nested contexts then.
      */
     private byte[] context(List<Object> lookups, Filter filter, boolean isChained, int maxInput, int level) {
         int inputCount = 1 + random.nextInt(maxInput);
         List<Object> actions = new ArrayList<>();
         int minCount = inputCount; // that is left after the actions so far
         boolean isChanged = false;
+        int maxCount = inputCount; // that the expansions so far often reach
         for (int i = pick(new int[] { 0, 1, 1, 1, 2, 2, 3 }); i > 0; i--) {
-            int index = random.nextInt(inputCount);
+            int index = random.nextInt(maxCount);
+            if (usesSequences && (level == 0 || filter.flags == 0) && random.nextInt(3) != 0) {
+                actions.addAll(List.of(index, lookups.size()));
+                lookups.add(sequenceLookup(hasNestedSequences));
+                isChanged = true;
+                maxCount++; // Later actions can apply to the new glyphs.
+                continue;
+            }
             int remaining = filter.flags != 0 && isChanged ? 0 : minCount - index;
             int kind = remaining <= 0 ? 0 : random.nextInt(level < 2 ? 3 : 2);
             ContextPart part = switch (kind) {

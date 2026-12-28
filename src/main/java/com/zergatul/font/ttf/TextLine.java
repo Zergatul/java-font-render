@@ -12,12 +12,13 @@ import java.util.function.Consumer;
 /**
  * A single line of text laid out from left to right, not yet placed on a canvas.
  *
- * <p>Every character becomes one glyph, in the order of the text. A variation selector after it can only change which
- * glyph this is, see {@link ResolvedGlyph}. If {@link Substitutions} are enabled, the font can then replace glyphs and
- * combine several of them into a ligature. Each glyph starts where the advance width of the previous one ends, moved by
- * kerning if it is enabled. There is no complete shaping or bidirectional reordering, so scripts that need them are not
- * displayed properly. Combining marks and invisible format characters are treated like any others. They also separate
- * the glyphs around them for substitutions and kerning, except where a lookup of the font skips them.
+ * <p>Every character becomes one glyph at first, in the order of the text. A variation selector after it can only
+ * change which glyph this is, see {@link ResolvedGlyph}. If {@link Substitutions} are enabled, the font can then
+ * replace glyphs, combine several of them into a ligature, or expand one into several. Each glyph starts where the
+ * advance width of the previous one ends, moved by kerning if it is enabled. There is no complete shaping or
+ * bidirectional reordering, so scripts that need them are not displayed properly. Combining marks and invisible format
+ * characters are treated like any others. They also separate the glyphs around them for substitutions and kerning,
+ * except where a lookup of the font skips them.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
@@ -40,7 +41,8 @@ final class TextLine {
      * @param start         index of the first glyph in the line, after substitutions
      * @param end           index after the last glyph
      * @param x             distance in pixels from the start of the line to the start of the run, not rounded
-     * @param substitutionLimitReached whether matching exceeded the step limit for this run
+     * @param substitutionLimitReached whether the run was left unchanged because substitutions exceeded a limit, see
+     *                      {@link GsubSubstitution}
      */
     record Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
                boolean substitutionLimitReached) {
@@ -56,7 +58,8 @@ final class TextLine {
      *
      * @param run          run that the glyph belongs to
      * @param characters   characters that the glyph stands for, see {@link SubstitutedGlyph}. There is exactly one
-     *                     unless the glyph is a ligature.
+     *                     unless the glyph is a ligature, or comes from one.
+     * @param isExpanded   whether other glyphs of the line stand for any of these characters as well
      * @param glyphId      glyph after substitutions, or 0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
      * @param x            distance from the start of the run to the pen position of the glyph, negative if kerning
@@ -70,7 +73,7 @@ final class TextLine {
      * @param yPlacement   distance from the baseline to the glyph origin, positive up, otherwise like xPlacement
      */
     record LineGlyph(
-            Run run, List<ResolvedGlyph> characters, int glyphId, GlyphOutline outline,
+            Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, GlyphOutline outline,
             long x, int advanceWidth, int kerning, int xPlacement, int yPlacement) {
 
         /** Returns the first code point from the text, or the value of an unpaired surrogate. */
@@ -88,14 +91,20 @@ final class TextLine {
             return characters.getFirst().textIndex();
         }
 
-        /** Tells whether the glyph stands for several characters. */
+        /**
+         * Tells whether the glyph stands for several characters. If a ligature was expanded into several glyphs, this
+         * applies to each of them, see {@link #isExpanded()}.
+         */
         boolean isLigature() {
             return characters.size() > 1;
         }
 
-        /** Tells whether the glyph is a ligature or differs from the one that the font has for the character. */
+        /**
+         * Tells whether the glyph is a ligature, does not stand for its character alone, or differs from the one that
+         * the font has for the character.
+         */
         boolean isSubstituted() {
-            return isLigature() || glyphId != characters.getFirst().glyphId();
+            return isLigature() || isExpanded || glyphId != characters.getFirst().glyphId();
         }
 
         /** Returns the font that the glyph comes from. All measurements of the glyph are in its units. */
@@ -305,8 +314,9 @@ final class TextLine {
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();
                 ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
+                SubstitutedGlyph substituted = resolved.glyphs().get(i);
                 LineGlyph glyph = new LineGlyph(
-                        run, resolved.glyphs().get(i).characters(), glyphIds[i], outline,
+                        run, substituted.characters(), substituted.isExpanded(), glyphIds[i], outline,
                         x, advanceWidth, value.xAdvance(), value.xPlacement(), value.yPlacement());
                 glyphs.add(glyph);
                 x += glyph.advance();

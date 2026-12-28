@@ -168,6 +168,130 @@ class SubstitutionRenderTest {
         assertTrue(GlyphInput.describe(render.glyphs().getFirst().glyph()).endsWith("s U+0073 + 8 more"));
     }
 
+    // Expansions. The space becomes two squares here, and the square a space and itself with c2sc.
+
+    private static final RenderSettings EXPANDED = settings(
+            Kerning.NONE, Substitutions.NONE.withLowercaseSmallCaps(true));
+
+    private static TestFont expanding() {
+        return new TestFont().replace("smcp", EMPTY, SQUARE, 0, SQUARE).replace("c2sc", SQUARE, SQUARE, EMPTY);
+    }
+
+    @Test
+    void drawsAndExplainsExpandedGlyphs() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, expanding());
+        TextRender render = font.renderText("psp", EXPANDED);
+        assertEquals(List.of(SQUARE, SQUARE, 0, SQUARE, SQUARE),
+                render.glyphs().stream().map(glyph -> glyph.glyph().glyphId()).toList());
+        assertEquals(30, render.logical().right(), 1e-12);
+        assertEquals(OptionalInt.of(3), render.glyphAt(20, 0));
+        assertEquals("1 character expanded into 3 glyphs (GSUB).", SubstitutionText.summary(render));
+        // The other feature expands both squares of each character again.
+        assertEquals("2 characters expanded into 10 glyphs (GSUB).",
+                summary(font, "ss", Substitutions.NONE.withLowercaseSmallCaps(true).withUppercaseSmallCaps(true)));
+        assertEquals("1 single glyph substituted, 1 character expanded into 2 glyphs (GSUB). "
+                + "No usable dlig in this font. No effect on this text: liga.",
+                summary(TextRenderTest.font(600, new TestFont().replace("c2sc", SQUARE, SQUARE, SQUARE)
+                        .replace("smcp", EMPTY, 0).replace("liga", 0, 0)), "ps", Substitutions.STANDARD
+                        .withDiscretionaryLigatures(true).withLowercaseSmallCaps(true).withUppercaseSmallCaps(true)));
+    }
+
+    @Test
+    void aLigatureCanShareOnlyItsSecondCharacter() throws FontFormatException {
+        // The first part of s joins p. Only s belongs to both output glyphs.
+        ViewerFont font = TextRenderTest.font(600, new TestFont()
+                .replace("smcp", EMPTY, EMPTY, SQUARE).ligature(SQUARE, SQUARE, EMPTY));
+        TextRender render = font.renderText("ps", settings(Kerning.NONE,
+                Substitutions.STANDARD.withLowercaseSmallCaps(true)));
+        assertEquals(Optional.empty(), render.part(0));
+        assertEquals(Optional.of("2 of 2"), render.part(1));
+        assertEquals(OptionalInt.of(1), render.find(render.selectionAt(1)));
+        assertEquals("2 glyphs share source characters (GSUB).", SubstitutionText.summary(render));
+    }
+
+    @Test
+    void sidePanelTellsPartsApart() throws FontFormatException {
+        ControlPanel panel = new ControlPanel((ControlPanel.Listener) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { ControlPanel.Listener.class }, (_, _, _) -> null));
+        TextRender render = TextRenderTest.font(600, expanding()).renderText("ps\uFE0E", EXPANDED);
+        for (int part = 1; part <= 3; part++) {
+            panel.showLineGlyph(render, OptionalInt.of(part));
+            String text = texts(panel).stream().filter(note -> note.contains("Expanded")).findFirst().orElseThrow();
+            assertTrue(text.startsWith("s\uFE0E U+0073 U+FE0E  LATIN SMALL LETTER S\n"), text);
+            assertTrue(text.endsWith(
+                    "\nExpanded from glyph 1.\nGlyph " + part + " of 3 for s\uFE0E U+0073 U+FE0E."), text);
+        }
+        panel.showLineGlyph(render, OptionalInt.of(0)); // not a part of anything
+        assertTrue(texts(panel).stream().noneMatch(note -> note.contains("Expanded") || note.contains("Glyph 1 of")));
+    }
+
+    @Test
+    void countsMissingCharactersOnce() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().replace("smcp", 0, 0, 0, SQUARE));
+        TextRender render = font.renderText("?p!?", EXPANDED);
+        assertEquals(10, render.glyphs().size());
+        assertEquals(List.of((int) '?', (int) '!'), render.missingCodePoints());
+        assertEquals(List.of(true, true, true, false, true, true, true, true, true, true),
+                render.glyphs().stream().map(TextRender::isMissing).toList());
+        assertEquals(Optional.of("Not in this font: ? U+003F, ! U+0021"), FallbackText.missing(render));
+        assertEquals("3 characters expanded into 9 glyphs (GSUB).", SubstitutionText.summary(render));
+    }
+
+    @Test
+    void selectionReturnsToTheSamePart() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, expanding());
+        TextRender on = font.renderText("pssp", EXPANDED);
+        TextRender off = font.renderText("pssp", OFF);
+        int[] characters = { 0, 1, 1, 1, 2, 2, 2, 3 };
+        assertEquals(characters.length, on.glyphs().size());
+        for (int i = 0; i < characters.length; i++) {
+            TextRender.Selection selected = on.selectionAt(i);
+            assertEquals(OptionalInt.of(i), on.find(selected)); // also makes stepping through the line work
+            assertEquals(OptionalInt.of(i), font.renderText("pssp", EXPANDED).find(selected));
+            assertEquals(OptionalInt.of(characters[i]), off.find(selected));
+        }
+        assertEquals(OptionalInt.of(4), on.find(off.selectionAt(2))); // the first part
+        assertEquals(OptionalInt.empty(), font.renderText("ppp", EXPANDED).find(on.selectionAt(3)));
+        // Another font can have fewer parts.
+        TextRender fewer = TextRenderTest.font(600, new TestFont().replace("smcp", EMPTY, 0, SQUARE))
+                .renderText("pssp", EXPANDED);
+        assertEquals(OptionalInt.of(2), fewer.find(on.selectionAt(3)));
+    }
+
+    @Test
+    void opensExactlyTheSelectedPart() throws FontFormatException {
+        // The second part is the original glyph, but the first one is not.
+        ViewerFont font = TextRenderTest.font(600, new TestFont().replace("smcp", EMPTY, SQUARE, EMPTY, 0));
+        TextRender render = font.renderText("s", EXPANDED);
+        assertEquals(List.of(new GlyphSelection(SQUARE, OptionalInt.of('p')),
+                new GlyphSelection(EMPTY, OptionalInt.of('s')), new GlyphSelection(0, OptionalInt.empty())),
+                render.glyphs().stream().map(glyph -> font.select(glyph.glyph())).toList());
+        assertTrue(font.renderText("s\uFE0E", EXPANDED).glyphs().stream()
+                .allMatch(glyph -> font.select(glyph.glyph()).isText()));
+    }
+
+    @Test
+    void kerningPairsNumberTheParts() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().replace("smcp", EMPTY, EMPTY, SQUARE)
+                .kern(EMPTY, SQUARE, -200, SQUARE, SQUARE, -100));
+        TextRender render = font.renderText("sp", settings(
+                Kerning.LEGACY, Substitutions.NONE.withLowercaseSmallCaps(true)));
+        assertEquals(List.of("s (1 of 2) + s (2 of 2):  -200 units (-2.00 px)",
+                        "s (2 of 2) + p:  -100 units (-1.00 px)"),
+                render.pairs().stream().map(pair -> KerningText.summary(render, pair)).toList());
+        assertEquals(OptionalInt.of(1), render.find(render.selectionAt(render.pairs().getFirst().right())));
+    }
+
+    @Test
+    void fallbackFontsExpandTheirOwnGlyphs() throws FontFormatException {
+        ViewerFont fallback = new TestFont().map('f', 'f', EMPTY).replace("smcp", EMPTY, SQUARE, SQUARE).open();
+        TextRender render = TextRenderTest.font(600).renderText("sfs", EXPANDED, Optional.of(fallback));
+        assertEquals(List.of(false, true, true, false), render.glyphs().stream().map(render::isFallback).toList());
+        assertEquals(Optional.of("2 glyphs from " + fallback.name()), FallbackText.used(render));
+        assertEquals("Primary  ·  This font has no usable smcp for Latin.\n"
+                + "Fallback  ·  1 character expanded into 2 glyphs (GSUB).", SubstitutionText.summary(render));
+    }
+
     private static List<String> texts(Container container) {
         List<String> texts = new ArrayList<>();
         for (Component component : container.getComponents()) {

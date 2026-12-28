@@ -19,10 +19,9 @@ final class TestFont {
 
     final Map<String, ByteBuffer> tables = new LinkedHashMap<>();
 
-    /** Tag, glyph and replacement of each feature with a single substitution. */
-    private record Replacement(String tag, int glyph, int replacement) {}
+    private record Feature(String tag, ByteBuffer lookup) {}
 
-    private final List<Replacement> replacements = new ArrayList<>();
+    private final List<Feature> substitutions = new ArrayList<>();
 
     TestFont() {
         ByteBuffer square = square(0, 0, 500);
@@ -129,31 +128,39 @@ final class TestFont {
         return this;
     }
 
-    /** Adds a standard ligature for Latin text to a GSUB table, which has no others. */
+    /** Adds a standard ligature for Latin text. */
     TestFont ligature(int ligature, int... components) {
         int[] table = {
-                1, 0, 10, 30, 44, // version, offsets of the scripts, features and lookups
-                1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0, // latn with the first feature by default
-                1, 0x6C69, 0x6761, 8, 0, 1, 0, // liga with the first lookup
-                1, 4, 4, 0, 1, 8, // one subtable for ligatures
+                4, 0, 1, 8, // one subtable for ligatures
                 1, 8, 1, 14, // format 1 with one set
                 1, 1, components[0], 1, 4, ligature, components.length };
         int[] values = Arrays.copyOf(table, table.length + components.length - 1);
         System.arraycopy(components, 1, values, table.length, components.length - 1);
-        tables.put("GSUB", shorts(values));
-        return this;
+        return feature("liga", shorts(values));
     }
 
     /**
-     * Adds a feature for Latin text that replaces one glyph. It can be used several times with different tags, but not
-     * together with other GSUB tables. The lookups are in the order of the calls.
+     * Adds a feature for Latin text that replaces one glyph by one or several others. It can be used several times
+     * with different tags and together with ligatures. The lookups are in the order of the calls.
      */
-    TestFont replace(String tag, int glyph, int replacement) {
-        replacements.add(new Replacement(tag, glyph, replacement));
-        int count = replacements.size();
+    TestFont replace(String tag, int glyph, int... replacement) {
+        if (replacement.length == 1) {
+            return feature(tag, shorts(1, 0, 1, 8, 2, 8, 1, replacement[0], 1, 1, glyph));
+        }
+        int[] table = Arrays.copyOf(
+                new int[] { 2, 0, 1, 8, 1, 8, 1, 14, 1, 1, glyph, replacement.length }, 12 + replacement.length);
+        System.arraycopy(replacement, 0, table, 12, replacement.length);
+        return feature(tag, shorts(table));
+    }
+
+    private TestFont feature(String tag, ByteBuffer data) {
+        substitutions.add(new Feature(tag, data));
+        int count = substitutions.size();
+        List<ByteBuffer> tables = substitutions.stream().map(feature -> feature.lookup().duplicate()).toList();
         int features = 28 + 2 * count;
         int lookups = features + 2 + 12 * count;
-        ByteBuffer table = ByteBuffer.allocate(lookups + 2 + 24 * count);
+        ByteBuffer table = ByteBuffer.allocate(
+                lookups + 2 + 2 * count + tables.stream().mapToInt(ByteBuffer::limit).sum());
         table.put(shorts(1, 0, 10, features, lookups)); // version, offsets of the scripts, features and lookups
         table.put(shorts(1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, count)); // latn with all features by default
         for (int i = 0; i < count; i++) {
@@ -161,20 +168,20 @@ final class TestFont {
         }
         table.putShort((short) count);
         for (int i = 0; i < count; i++) {
-            table.put(replacements.get(i).tag.getBytes(StandardCharsets.US_ASCII));
+            table.put(substitutions.get(i).tag.getBytes(StandardCharsets.US_ASCII));
             table.putShort((short) (2 + 6 * count + 6 * i));
         }
         for (int i = 0; i < count; i++) {
             table.put(shorts(0, 1, i)); // one lookup for each
         }
         table.putShort((short) count);
-        for (int i = 0; i < count; i++) {
-            table.putShort((short) (2 + 2 * count + 22 * i));
+        int offset = 2 + 2 * count;
+        for (ByteBuffer lookup : tables) {
+            table.putShort((short) offset);
+            offset += lookup.limit();
         }
-        for (Replacement value : replacements) {
-            table.put(shorts(1, 0, 1, 8, 2, 8, 1, value.replacement, 1, 1, value.glyph));
-        }
-        tables.put("GSUB", table.flip());
+        tables.forEach(table::put);
+        this.tables.put("GSUB", table.flip());
         return this;
     }
 

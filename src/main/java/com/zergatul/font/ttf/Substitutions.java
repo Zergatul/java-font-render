@@ -18,10 +18,15 @@ import java.util.Objects;
  * @param discretionaryLigatures whether to apply {@code dlig}, which has rather decorative ligatures, such as "st"
  * @param figureSpacing          widths of the digits
  * @param figureStyle            heights of the digits
+ * @param lowercaseSmallCaps     whether to apply {@code smcp}, which replaces lowercase letters by small capitals. One
+ *                               letter can become several glyphs, such as two for "ß".
+ * @param uppercaseSmallCaps     whether to apply {@code c2sc}, which replaces capital letters by small capitals. With
+ *                               both, all letters look the same. Neither changes the text, and small capitals are never
+ *                               made up from other glyphs if the font has none.
  */
 record Substitutions(
         boolean standardLigatures, boolean discretionaryLigatures, FigureSpacing figureSpacing,
-        FigureStyle figureStyle) {
+        FigureStyle figureStyle, boolean lowercaseSmallCaps, boolean uppercaseSmallCaps) {
 
     /**
      * Widths of the digits. The font decides which glyphs change. If it does not have the feature, its digits can
@@ -59,20 +64,41 @@ record Substitutions(
         Objects.requireNonNull(figureStyle, "figureStyle");
     }
 
+    /** Creates choices without small capitals. */
+    Substitutions(
+            boolean standardLigatures, boolean discretionaryLigatures, FigureSpacing figureSpacing,
+            FigureStyle figureStyle) {
+        this(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle, false, false);
+    }
+
     Substitutions withStandardLigatures(boolean standardLigatures) {
-        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle);
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
     }
 
     Substitutions withDiscretionaryLigatures(boolean discretionaryLigatures) {
-        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle);
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
     }
 
     Substitutions with(FigureSpacing figureSpacing) {
-        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle);
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
     }
 
     Substitutions with(FigureStyle figureStyle) {
-        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle);
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
+    }
+
+    Substitutions withLowercaseSmallCaps(boolean lowercaseSmallCaps) {
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
+    }
+
+    Substitutions withUppercaseSmallCaps(boolean uppercaseSmallCaps) {
+        return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
+                lowercaseSmallCaps, uppercaseSmallCaps);
     }
 
     /**
@@ -96,6 +122,12 @@ record Substitutions(
             case DEFAULT -> {}
             case LINING -> features.add("lnum");
             case OLD_STYLE -> features.add("onum");
+        }
+        if (lowercaseSmallCaps) {
+            features.add("smcp");
+        }
+        if (uppercaseSmallCaps) {
+            features.add("c2sc");
         }
         return List.copyOf(features);
     }

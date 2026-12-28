@@ -33,7 +33,10 @@ record TextRender(
         List<KerningPair> pairs, List<GlyphShape> shapes, Optional<PixelBounds> ink, PlacedMask placed,
         Optional<ColorImage> image, Optional<String> problem) {
 
-    /** Number of UTF-16 code units, which limits the layout and the number of overlays. */
+    /**
+     * Number of UTF-16 code units, which limits the layout and the number of overlays. Substitutions can add glyphs,
+     * but only up to the limits in {@link GsubSubstitution}.
+     */
     static final int MAX_LENGTH = 2000;
 
     /** Limits the memory for outlines. The line keeps a separate one for each occurrence of a glyph. */
@@ -385,26 +388,61 @@ record TextRender(
         return pairs.stream().filter(KerningPair::isAdjusted).toList();
     }
 
-    /** Remembers the first character of a glyph across renders without keeping its old run and font file alive. */
-    record Selection(int textIndex, int codePoint) {}
+    /**
+     * Remembers the first character of a glyph across renders without keeping its old run and font file alive.
+     *
+     * @param part number of earlier glyphs in the line that stand for the same character, which is only possible if
+     *             substitutions made several glyphs from one
+     */
+    record Selection(int textIndex, int codePoint, int part) {}
 
     Selection selectionAt(int index) {
         LineGlyph glyph = glyphs().get(index).glyph();
-        return new Selection(glyph.textIndex(), glyph.codePoint());
+        int part = glyph.isExpanded() ? glyphsOf(glyph.textIndex()).indexOf(index) : 0;
+        return new Selection(glyph.textIndex(), glyph.codePoint(), part);
     }
 
     /**
      * Finds a glyph of an earlier line again, if the same character is still at the same place in the text. If the
-     * character is now a part of a ligature, this is the glyph of the ligature.
+     * character is now a part of a ligature, this is the glyph of the ligature. If it has fewer glyphs than before,
+     * this can be the last one of them.
      */
     OptionalInt find(Selection earlier) {
+        List<Integer> glyphs = glyphsOf(earlier.textIndex());
+        if (glyphs.isEmpty()) {
+            return OptionalInt.empty();
+        }
+        int index = glyphs.get(Math.min(earlier.part(), glyphs.size() - 1));
+        return glyphs().get(index).glyph().characters().stream().anyMatch(
+                character -> character.textIndex() == earlier.textIndex()
+                        && character.codePoint() == earlier.codePoint())
+                ? OptionalInt.of(index) : OptionalInt.empty();
+    }
+
+    /** Returns the indices of all glyphs that stand for the character at a place in the text, from left to right. */
+    private List<Integer> glyphsOf(int textIndex) {
+        List<Integer> indices = new ArrayList<>();
         for (int i = 0; i < glyphs().size(); i++) {
             for (ResolvedGlyph character : glyphs().get(i).glyph().characters()) {
-                if (character.textIndex() == earlier.textIndex()) {
-                    return character.codePoint() == earlier.codePoint() ? OptionalInt.of(i) : OptionalInt.empty();
+                if (character.textIndex() == textIndex) {
+                    indices.add(i);
+                    break;
                 }
             }
         }
-        return OptionalInt.empty();
+        return indices;
+    }
+
+    /**
+     * Returns the number of a glyph among those that stand for its first character, such as "2 of 3", or empty if it is
+     * it is the only glyph for its first character. A later character can still be shared.
+     */
+    Optional<String> part(int index) {
+        LineGlyph glyph = glyphs().get(index).glyph();
+        if (!glyph.isExpanded()) {
+            return Optional.empty();
+        }
+        List<Integer> glyphs = glyphsOf(glyph.textIndex());
+        return glyphs.size() == 1 ? Optional.empty() : Optional.of(glyphs.indexOf(index) + 1 + " of " + glyphs.size());
     }
 }

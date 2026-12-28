@@ -128,6 +128,8 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JCheckBox discretionaryLigatures = checkBox("Discretionary");
     private final JComboBox<FigureSpacing> figureSpacing = new JComboBox<>(FigureSpacing.values());
     private final JComboBox<FigureStyle> figureStyle = new JComboBox<>(FigureStyle.values());
+    private final JCheckBox lowercaseSmallCaps = checkBox("Lowercase");
+    private final JCheckBox uppercaseSmallCaps = checkBox("Uppercase");
     private final JTextArea substitutionNote = note();
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
@@ -312,7 +314,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private Substitutions substitutions() {
         return new Substitutions(standardLigatures.isSelected(), discretionaryLigatures.isSelected(),
-                (FigureSpacing) figureSpacing.getSelectedItem(), (FigureStyle) figureStyle.getSelectedItem());
+                (FigureSpacing) figureSpacing.getSelectedItem(), (FigureStyle) figureStyle.getSelectedItem(),
+                lowercaseSmallCaps.isSelected(), uppercaseSmallCaps.isSelected());
     }
 
     private Kerning kerning() {
@@ -352,6 +355,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         discretionaryLigatures.setSelected(false);
         figureSpacing.setSelectedItem(FigureSpacing.DEFAULT);
         figureStyle.setSelectedItem(FigureStyle.DEFAULT);
+        lowercaseSmallCaps.setSelected(false);
+        uppercaseSmallCaps.setSelected(false);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
@@ -443,10 +448,13 @@ final class ControlPanel extends JPanel implements Scrollable {
                         + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse(""));
         if (placed.glyph().isLigature()) {
             character = SubstitutionText.ligature(placed.glyph());
+        } else if (placed.glyph().isExpanded()) {
+            character += "\nExpanded from glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
         } else if (placed.glyph().isSubstituted()) {
             character += "\nSubstituted for glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
         }
-        lineNote.setText(character);
+        lineNote.setText(character + render.part(index.getAsInt())
+                .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse(""));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
@@ -705,14 +713,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                         + "such as fi ligatures and letters that change next to certain others");
         Theme.describe(discretionaryLigatures, "Discretionary ligatures",
                 "Apply dlig from the GSUB table for Latin, such as decorative ligatures for ct and st");
-        JPanel ligatures = new JPanel(new BorderLayout(10, 0));
-        ligatures.setOpaque(false);
-        ligatures.add(standardLigatures, BorderLayout.LINE_START);
-        ligatures.add(discretionaryLigatures);
-        for (JCheckBox checkBox : List.of(standardLigatures, discretionaryLigatures)) {
-            checkBox.addActionListener(_ -> settingsChanged());
-        }
-        addRow("Ligatures", ligatures, 6);
+        addCheckBoxes("Ligatures", standardLigatures, discretionaryLigatures);
 
         Theme.describe(figureSpacing, "Digit width",
                 "Digits meant to have the same width (tnum), or individual widths (pnum), if the font has them");
@@ -728,6 +729,23 @@ final class ControlPanel extends JPanel implements Scrollable {
             case LINING -> "Lining (lnum)";
             case OLD_STYLE -> "Old-style (onum)";
         });
+
+        Theme.describe(lowercaseSmallCaps, "Small capitals for lowercase letters",
+                "Apply smcp from the GSUB table for Latin, if the font has small capitals. The text stays the same");
+        Theme.describe(uppercaseSmallCaps, "Small capitals for uppercase letters",
+                "Apply c2sc from the GSUB table for Latin, if the font has small capitals. The text stays the same");
+        addCheckBoxes("Small caps", lowercaseSmallCaps, uppercaseSmallCaps);
+    }
+
+    private void addCheckBoxes(String text, JCheckBox first, JCheckBox second) {
+        JPanel row = new JPanel(new BorderLayout(10, 0));
+        row.setOpaque(false);
+        row.add(first, BorderLayout.LINE_START);
+        row.add(second);
+        for (JCheckBox checkBox : List.of(first, second)) {
+            checkBox.addActionListener(_ -> settingsChanged());
+        }
+        addRow(text, row, 6);
     }
 
     private <T> void addChoice(String text, JComboBox<T> choice, Function<T, String> label) {

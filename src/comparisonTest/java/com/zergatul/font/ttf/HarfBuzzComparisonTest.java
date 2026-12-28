@@ -59,6 +59,8 @@ class HarfBuzzComparisonTest {
 
     private static final Substitutions DISCRETIONARY = Substitutions.NONE.withDiscretionaryLigatures(true);
     private static final Substitutions TABULAR = Substitutions.NONE.with(FigureSpacing.TABULAR);
+    private static final Substitutions LOWERCASE_SMALL_CAPS = Substitutions.NONE.withLowercaseSmallCaps(true);
+    private static final Substitutions UPPERCASE_SMALL_CAPS = Substitutions.NONE.withUppercaseSmallCaps(true);
     private static final Substitutions PROPORTIONAL = Substitutions.NONE.with(FigureSpacing.PROPORTIONAL);
 
     /** Every feature on its own, except for the standard ligatures, and in combination with others. */
@@ -67,7 +69,9 @@ class HarfBuzzComparisonTest {
             Substitutions.NONE.with(FigureStyle.OLD_STYLE), TABULAR.with(FigureStyle.LINING),
             PROPORTIONAL.with(FigureStyle.OLD_STYLE), DISCRETIONARY.withStandardLigatures(true),
             new Substitutions(true, true, FigureSpacing.TABULAR, FigureStyle.OLD_STYLE),
-            new Substitutions(true, false, FigureSpacing.PROPORTIONAL, FigureStyle.LINING));
+            new Substitutions(true, false, FigureSpacing.PROPORTIONAL, FigureStyle.LINING),
+            LOWERCASE_SMALL_CAPS, UPPERCASE_SMALL_CAPS, LOWERCASE_SMALL_CAPS.withUppercaseSmallCaps(true),
+            new Substitutions(true, true, FigureSpacing.PROPORTIONAL, FigureStyle.OLD_STYLE, true, true));
 
     /** Features of the kerning that the generated fonts have to cover. */
     private enum Case {
@@ -241,6 +245,70 @@ class HarfBuzzComparisonTest {
         assertEquals(Set.of("dlig", "lnum", "onum", "pnum", "tnum"), effective.keySet());
         assertTrue(effective.values().stream().allMatch(count -> count >= 20), effective.toString());
         assertTrue(affectedByAlternates >= 50, "alternates matter only for " + affectedByAlternates + " fonts");
+    }
+
+    static LongStream expansionSeeds() {
+        return LongStream.rangeClosed(1, 300);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("expansionSeeds")
+    void generatedExpansions(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("expansions-" + seed + ".ttf"), random.expansionFont(true, true));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        comparison.compare(texts, Kerning.GPOS, smallCapsCombination(seed), "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.NONE, smallCapsCombination(seed + 1), "de", "DEU ");
+    }
+
+    /** Expansions have to matter in both places, and their results have to be used by ligatures and kerning. */
+    @Test
+    void generatedFontsCoverAllExpansions() throws IOException {
+        assertEquals(144, LongStream.range(0, 144).mapToObj(HarfBuzzComparisonTest::smallCapsCombination)
+                .distinct().count());
+        Map<String, Integer> fonts = new TreeMap<>();
+        for (long seed : expansionSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace complete = new FontFile(new FontReader(random.expansionFont(true, true))).face(0);
+            List<String> texts = commonTexts(random);
+            FontFace onlyNested = new FontFile(new FontReader(
+                    new RandomFont(seed).expansionFont(false, true))).face(0);
+            FontFace notNested = new FontFile(new FontReader(
+                    new RandomFont(seed).expansionFont(true, false))).face(0);
+            Substitutions requested = smallCapsCombination(seed);
+            Set<String> found = new TreeSet<>();
+            for (String text : texts) {
+                List<Integer> glyphs = glyphs(complete, text, requested);
+                if (!glyphs.equals(glyphs(onlyNested, text, requested))) {
+                    found.add("lookup");
+                }
+                if (!glyphs.equals(glyphs(notNested, text, requested))) {
+                    found.add("nested lookup");
+                }
+                ResolvedRun.resolve(complete, FontFallback.NONE, text, requested, "latn", "dflt")
+                        .forEach(run -> found.addAll(run.effectiveFeatures()));
+                for (TextLine.LineGlyph glyph : TextLine.layOut(
+                        new ScaledFont(complete, 16), text, Kerning.GPOS, requested).glyphs()) {
+                    if (glyph.isExpanded()) {
+                        found.add("expanded");
+                        found.add(glyph.isLigature() ? "ligature" : "single character");
+                        found.add(glyph.kerning() != 0 ? "kerned" : "not kerned");
+                    }
+                }
+            }
+            found.forEach(name -> fonts.merge(name, 1, Integer::sum));
+        }
+        for (String name : List.of(
+                "lookup", "nested lookup", "expanded", "ligature", "single character", "kerned", "smcp", "c2sc")) {
+            assertTrue(fonts.getOrDefault(name, 0) >= 30, name + " in " + fonts);
+        }
+    }
+
+    /** Goes through all 144 combinations, where the small capitals change with every step. */
+    private static Substitutions smallCapsCombination(long index) {
+        return combination((int) (index / 4 % 36)).withLowercaseSmallCaps((index & 1) != 0)
+                .withUppercaseSmallCaps((index & 2) != 0);
     }
 
     private static List<Integer> glyphs(FontFace face, String text) throws FontFormatException {
@@ -420,13 +488,15 @@ class HarfBuzzComparisonTest {
             texts.addAll(words(face));
             Stream.of("HP 1,234/5,678  +90%", "Action first star, ctst; Thanks Quick")
                     .filter(text -> hasCharacters(face, text)).forEach(texts::add);
+            texts.addAll(letters(face));
             if (texts.isEmpty()) {
                 continue;
             }
             Comparison comparison = new Comparison(file, font, i);
             for (Substitutions substitutions : COMBINATIONS) {
                 if (hasOnlySupportedSubstitutions(font.directory(i), substitutions)) {
-                    comparison.compare(texts, Kerning.AUTO, substitutions, "en", "ENG ");
+                    comparison.compare(withoutPositioned(font.directory(i), face, texts, substitutions),
+                            Kerning.AUTO, substitutions, "en", "ENG ");
                     compared = true;
                 }
             }
@@ -453,6 +523,24 @@ class HarfBuzzComparisonTest {
                 "latn", "dflt", oldStyle.with(FigureSpacing.TABULAR)).orElseThrow().features());
     }
 
+    /** Letters without a small capital of their own become several glyphs, which all stand for the same character. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Candara.ttf", "SitkaVF.ttf", "calibri.ttf", "cambria.ttc", "constan.ttf", "corbel.ttf", "pala.ttf" })
+    void smallCapsExpandLetters(String name) throws IOException {
+        FontFace face = featureFace(name);
+        ScaledFont font = new ScaledFont(face, 16);
+        List<TextLine.LineGlyph> glyphs = TextLine.layOut(
+                font, "Straße", Kerning.NONE, LOWERCASE_SMALL_CAPS).glyphs();
+        assertEquals(List.of(0, 1, 2, 3, 4, 4, 5), glyphs.stream().map(TextLine.LineGlyph::textIndex).toList());
+        assertEquals(face.glyphId('S'), glyphs.getFirst().glyphId());
+        assertTrue(glyphs.stream().skip(1).allMatch(TextLine.LineGlyph::isSubstituted));
+        assertTrue(glyphs.get(4).isExpanded() && glyphs.get(5).isExpanded());
+        // With both features, capital and lowercase letters have the same glyphs.
+        Substitutions all = LOWERCASE_SMALL_CAPS.withUppercaseSmallCaps(true);
+        assertEquals(glyphs(face, "STRASSE", all), glyphs(face, "Straße", all));
+    }
+
     /** These fonts keep the width of a number, and their proportional digits do not. */
     @ParameterizedTest
     @ValueSource(strings = { "Candara.ttf", "calibri.ttf", "segoeui.ttf" })
@@ -473,6 +561,56 @@ class HarfBuzzComparisonTest {
         Path file = featureFonts().stream().filter(path -> path.endsWith(name)).findFirst().orElse(null);
         Assumptions.assumeTrue(file != null && Files.exists(file), name + " is not installed");
         return new FontFile(FontReader.open(file)).face(0);
+    }
+
+    /**
+     * Leaves out characters whose glyphs the font also moves with a selected feature. The library only uses the
+     * substitutions of these features, but HarfBuzz applies the tag to both tables. For example, small capitals in
+     * Palatino Linotype come with subscript digits that {@code GPOS} raises.
+     */
+    private static List<String> withoutPositioned(
+            TableDirectory font, FontFace face, List<String> texts, Substitutions substitutions)
+            throws FontFormatException {
+        if (font.find("GPOS").isEmpty()) {
+            return texts;
+        }
+        LayoutTable gpos = LayoutTable.read(font.open("GPOS"));
+        Optional<LayoutTable.LanguageSystem> system = gpos.languageSystem("latn", "ENG ");
+        BitSet lookups = new BitSet();
+        if (system.isPresent()) {
+            for (String feature : substitutions.features()) {
+                lookups.or(system.get().lookupIndexes(feature));
+            }
+        }
+        if (lookups.isEmpty()) {
+            return texts;
+        }
+        List<CoverageTable> positioned = new ArrayList<>();
+        for (int index : lookups.stream().toArray()) {
+            LayoutTable.Lookup lookup = gpos.lookup(index);
+            assertEquals(1, lookup.type(), "Only single adjustments are expected");
+            for (int i = 0; i < lookup.subtableCount(); i++) {
+                FontReader table = lookup.subtable(i);
+                table.readUInt16(); // format
+                positioned.add(CoverageTable.read(table.sliceFrom(table.readUInt16(), "coverage")));
+            }
+        }
+        String characters = String.join("", texts).codePoints().distinct()
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+        Set<Integer> moved = new TreeSet<>();
+        for (int codePoint : characters.codePoints().toArray()) {
+            for (int glyph : glyphs(face, Character.toString(codePoint), substitutions)) {
+                if (positioned.stream().anyMatch(coverage -> coverage.index(glyph) != CoverageTable.NOT_COVERED)) {
+                    moved.add(codePoint);
+                }
+            }
+        }
+        List<String> remaining = texts.stream().map(text -> text.codePoints()
+                .filter(codePoint -> !moved.contains(codePoint))
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+                .toString()).toList();
+        assertTrue(remaining.stream().mapToInt(String::length).sum() > 200, "Too few characters remain");
+        return remaining;
     }
 
     /** The library leaves out some lookups, so lines cannot be compared if a font uses them for a selected feature. */
@@ -516,7 +654,7 @@ class HarfBuzzComparisonTest {
                 type = table.readUInt16();
                 table = table.sliceFrom(table.readUInt32(), "extension");
             }
-            if (type == 1 || type == 3 || type == 4) {
+            if (type <= 4) {
                 continue;
             }
             if (type != 5 && type != 6 || table.readUInt16() != 3) {
@@ -546,6 +684,20 @@ class HarfBuzzComparisonTest {
         return Stream.of("office affluent fjord", "ffi ffl fff fffi ffj fft", "Afflict, stuffing; ruffle: fifty.",
                         "The attic settings", "Offenbach auffinden fluffig")
                 .filter(text -> hasCharacters(face, text)).toList();
+    }
+
+    /** All Latin letters and presentation forms of the font, also in reverse order for other kerning pairs. */
+    private static List<String> letters(FontFace face) {
+        String letters = characters(face, IntStream.concat(IntStream.rangeClosed('A', 0x24F), IntStream.concat(
+                IntStream.rangeClosed(0x1E00, 0x1EFF), IntStream.rangeClosed(0xFB00, 0xFB06)))
+                .filter(Character::isLetter));
+        List<String> texts = new ArrayList<>();
+        for (int i = 0; i < letters.length(); i += 100) {
+            String part = letters.substring(i, Math.min(i + 100, letters.length()));
+            texts.add(part);
+            texts.add(new StringBuilder(part).reverse().toString());
+        }
+        return texts;
     }
 
     private static boolean hasCharacters(FontFace face, String text) {

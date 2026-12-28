@@ -12,7 +12,8 @@ import java.util.Set;
  *
  * @param substitutions the ones that were applied. If the font has nothing usable, or if applying them would take too
  *                      long, this is {@link Substitutions#NONE}. Some of the features can still be missing.
- * @param substitutionLimitReached whether the run was left unchanged because matching took too many steps
+ * @param substitutionLimitReached whether the run was left unchanged because applying the substitutions exceeded any
+ *                                 of the limits in {@link GsubSubstitution}
  * @param usableFeatures    tags of the requested features that the font supports, see
  *                          {@link GsubSubstitution#features()}
  * @param effectiveFeatures tags of those that changed any glyph of the run
@@ -23,7 +24,8 @@ record ResolvedRun(
 
     /**
      * Selects the fonts and glyphs for a line of text, see {@link ResolvedGlyph#resolve}, and applies substitutions to
-     * the glyphs of each run. They never combine glyphs of different runs, even if these have the same font.
+     * the glyphs of each run, which can change their number. They never combine glyphs of different runs, even
+     * if these have the same font.
      *
      * @param script   see {@link LayoutTable#languageSystem}
      * @param language see {@link LayoutTable#languageSystem}
@@ -35,6 +37,7 @@ record ResolvedRun(
         List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary, fallback, text);
         // The substitutions are read only once for each face, no matter how many runs it has.
         Map<FontFace, Optional<GsubSubstitution>> substitutionByFace = new HashMap<>();
+        GsubSubstitution.ExpansionBudget budget = new GsubSubstitution.ExpansionBudget();
         List<ResolvedRun> runs = new ArrayList<>();
         int end;
         for (int start = 0; start < characters.size(); start = end) {
@@ -52,7 +55,7 @@ record ResolvedRun(
                 continue;
             }
             List<String> effective = new ArrayList<>();
-            Optional<List<SubstitutedGlyph>> substituted = rules.get().apply(glyphs, effective::add);
+            Optional<List<SubstitutedGlyph>> substituted = rules.get().apply(glyphs, effective::add, budget);
             runs.add(new ResolvedRun(face, substituted.isPresent() ? requested : Substitutions.NONE,
                     substituted.isEmpty(), Set.copyOf(rules.get().features()),
                     Set.copyOf(effective), substituted.orElse(glyphs)));

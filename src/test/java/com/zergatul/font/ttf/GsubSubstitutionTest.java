@@ -28,7 +28,6 @@ import static org.junit.jupiter.api.Assertions.*;
 class GsubSubstitutionTest {
 
     private static final int SINGLE = 1;
-    private static final int MULTIPLE = 2;
     private static final int LIGATURE = 4;
     private static final int REVERSE_CHAINED_CONTEXT = 8;
     private static final int EXTENSION = 7;
@@ -129,7 +128,7 @@ class GsubSubstitutionTest {
         byte[] garbage = words(0xFFFF, 0xFFFF, 0xFFFF);
         assertResult("5[0]", read(gsub(
                 lookup(REVERSE_CHAINED_CONTEXT, 0, garbage),
-                lookup(MULTIPLE, Lookup.USE_MARK_FILTERING_SET, garbage),
+                lookup(REVERSE_CHAINED_CONTEXT, Lookup.USE_MARK_FILTERING_SET, garbage),
                 lookup(EXTENSION, 0, words(1, REVERSE_CHAINED_CONTEXT, 0xFFFF, 0xFFFF), garbage),
                 lookup(EXTENSION, 0, extension(EXTENSION, extension(SINGLE, singles(5, 6)))),
                 lookup(SINGLE, 0, singles(1, 5)))), 1);

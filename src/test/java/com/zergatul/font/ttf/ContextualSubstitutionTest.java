@@ -21,11 +21,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class ContextualSubstitutionTest {
 
     private static final int SINGLE = 1;
-    private static final int MULTIPLE = 2;
     private static final int LIGATURE = 4;
     private static final int CONTEXT = 5;
     private static final int CHAINED = 6;
     private static final int EXTENSION = 7;
+    private static final int REVERSE_CHAINED_CONTEXT = 8;
 
     private static final int[][] NOTHING = {};
 
@@ -259,7 +259,8 @@ class ContextualSubstitutionTest {
         byte[] garbage = words(0xFFFF, 0xFFFF);
         byte[] single = lookup(SINGLE, 0, singles(1, 11));
         for (byte[] unsupported : new byte[][] {
-                lookup(MULTIPLE, 0, garbage), lookup(EXTENSION, 0, words(1, 8, 0xFFFF, 0xFFFF)),
+                lookup(REVERSE_CHAINED_CONTEXT, 0, garbage),
+                lookup(EXTENSION, 0, words(1, REVERSE_CHAINED_CONTEXT, 0xFFFF, 0xFFFF)),
                 lookup(CONTEXT, 0, words(1, 0xFFFF)), lookup(CHAINED, 0, words(2, 0xFFFF)) }) {
             // The first context still hides the second one.
             GsubSubstitution substitution = read(gsubWithNested(1,

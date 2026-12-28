@@ -19,6 +19,7 @@ import java.util.function.Consumer;
  *
  * <ul>
  * <li>Single substitutions (type 1) replace one glyph.
+ * <li>Multiple substitutions (type 2) replace one glyph by a sequence of one or more.
  * <li>Alternates (type 3) offer several glyphs for one. The first one is used, since a feature is either on or off.
  * <li>Ligatures (type 4) combine several glyphs.
  * <li>Contextual (type 5) and chained contextual ones (type 6) in format 3 apply other lookups to certain glyphs of a
@@ -31,7 +32,8 @@ import java.util.function.Consumer;
  * <p>The lookups that are used are checked in advance, including nested ones. For alternate sets only the first
  * glyph ID is checked, since the others are never selected. If any part of the data used is malformed or
  * refers to a glyph that does not exist, reading fails instead of returning a part of the substitutions. Applying them
- * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups.
+ * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups,
+ * or if it creates too many glyphs.
  */
 final class GsubSubstitution {
 
@@ -39,6 +41,7 @@ final class GsubSubstitution {
     private static final String REQUIRED_LIGATURES = "rlig";
 
     private static final int SINGLE = 1;
+    private static final int MULTIPLE = 2;
     private static final int ALTERNATE = 3;
     private static final int LIGATURE = 4;
     private static final int CONTEXT = 5;
@@ -52,10 +55,32 @@ final class GsubSubstitution {
 
     /**
      * Limits the work for a run in proportion to its length. Trying a subtable, a ligature, or a glyph of a ligature or
-     * context is a step, and so is skipping a glyph during this or applying a nested lookup. Icon fonts can have
-     * hundreds of ligatures with the same first glyph, but not as many as this.
+     * context is a step, and so is skipping a glyph during this, applying a nested lookup, or creating a glyph of a
+     * sequence. Icon fonts can have hundreds of ligatures with the same first glyph, but not as many as this.
      */
     static final int MAX_STEPS_PER_GLYPH = 1 << 12;
+
+    /**
+     * Limits how many glyphs multiple substitutions can add to a run in total, even if ligatures remove them again.
+     * This is the number for each original glyph, in addition to {@link #MIN_ADDITIONS} for the whole line. Fonts
+     * rarely add more than two or three, but a few characters stand for entire phrases.
+     */
+    static final int MAX_ADDITIONS_PER_GLYPH = 8;
+    static final int MIN_ADDITIONS = 1 << 12;
+
+    /**
+     * Limits the total number of characters that the resulting glyphs refer to, and the work to find them. After an
+     * expansion, several glyphs can stand for all characters of a long ligature. This is the number for each original
+     * glyph, in addition to {@link #MIN_SOURCES} for the whole line.
+     */
+    static final int MAX_SOURCES_PER_GLYPH = 16;
+    static final int MIN_SOURCES = 1 << 16;
+
+    /** The fixed allowances are shared across a line. Splitting it into fallback runs must not multiply them. */
+    static final class ExpansionBudget {
+        long additions = MIN_ADDITIONS;
+        long sources = MIN_SOURCES;
+    }
 
     /**
      * Number of levels below a lookup of a feature. Contextual lookups can refer to each other in a cycle, which is
@@ -132,7 +157,8 @@ final class GsubSubstitution {
      * of the previous ones once, and does not look at its own output again, except as the context before a glyph.
      *
      * @return empty if this would take more than {@link #MAX_STEPS_PER_GLYPH} for each glyph on average, or more than
-     *         {@link #MAX_NESTING}. The run should then be used without any substitutions.
+     *         {@link #MAX_NESTING}, {@link #MAX_ADDITIONS_PER_GLYPH} or {@link #MAX_SOURCES_PER_GLYPH}. The run should
+     *         then be used without any substitutions.
      */
     Optional<List<SubstitutedGlyph>> apply(List<SubstitutedGlyph> glyphs) {
         return apply(glyphs, _ -> {});
@@ -145,7 +171,12 @@ final class GsubSubstitution {
      *              If several features share the lookup, all of them count. Receives nothing if the result is empty.
      */
     Optional<List<SubstitutedGlyph>> apply(List<SubstitutedGlyph> glyphs, Consumer<String> trace) {
-        Application application = new Application(glyphs);
+        return apply(glyphs, trace, new ExpansionBudget());
+    }
+
+    Optional<List<SubstitutedGlyph>> apply(
+            List<SubstitutedGlyph> glyphs, Consumer<String> trace, ExpansionBudget budget) {
+        Application application = new Application(glyphs, budget);
         BitSet effective = new BitSet();
         for (Lookup lookup : lookups) {
             int changes = application.buffer.changes();
@@ -154,12 +185,15 @@ final class GsubSubstitution {
             }
             effective.set(lookup.index, application.buffer.changes() != changes);
         }
-        features.forEach((feature, indexes) -> {
-            if (indexes.intersects(effective)) {
-                trace.accept(feature);
-            }
-        });
-        return Optional.of(application.buffer.glyphs());
+        Optional<List<SubstitutedGlyph>> result = application.buffer.glyphs(budget);
+        if (result.isPresent()) {
+            features.forEach((feature, indexes) -> {
+                if (indexes.intersects(effective)) {
+                    trace.accept(feature);
+                }
+            });
+        }
+        return result;
     }
 
     private record Lookup(int index, GlyphFilter filter, List<Subtable> subtables) {}
@@ -167,21 +201,31 @@ final class GsubSubstitution {
     /**
      * What a subtable does with the current glyph and the ones after it that are not skipped.
      *
-     * @param length  number of these glyphs, including the current one
-     * @param glyphId the glyph that replaces all of them, unless there are actions
-     * @param actions nested lookups to apply instead, or null
+     * @param length   number of these glyphs, including the current one
+     * @param glyphId  the glyph that replaces all of them, unless there is a sequence or actions
+     * @param sequence at least 2 glyphs that replace the current one instead, or null
+     * @param actions  nested lookups to apply instead, or null
      */
-    private record Match(int length, int glyphId, Action[] actions) {
+    private record Match(int length, int glyphId, char[] sequence, Action[] actions) {
 
         static Match replacement(int length, int glyphId) {
-            return new Match(length, glyphId, null);
+            return new Match(length, glyphId, null, null);
+        }
+
+        static Match expansion(char[] sequence) {
+            return sequence.length == 1 ? replacement(1, sequence[0]) : new Match(1, 0, sequence, null);
+        }
+
+        static Match context(int length, Action[] actions) {
+            return new Match(length, 0, null, actions);
         }
     }
 
     /**
      * Application of a nested lookup.
      *
-     * @param sequenceIndex index of the glyph in the input, as the previous actions have left it
+     * @param sequenceIndex index of the glyph in the input, as the previous actions have left it. They can also have
+     *                      added glyphs, so the index can be greater than the original length allows.
      */
     private record Action(int sequenceIndex, int lookupIndex) {}
 
@@ -195,8 +239,9 @@ final class GsubSubstitution {
         private final SubstitutionBuffer buffer;
         private final List<SubstitutionBuffer.Cursor> cursors = new ArrayList<>(); // by level of nesting
 
-        Application(List<SubstitutedGlyph> glyphs) {
-            buffer = new SubstitutionBuffer(glyphs, (long) MAX_STEPS_PER_GLYPH * glyphs.size());
+        Application(List<SubstitutedGlyph> glyphs, ExpansionBudget budget) {
+            buffer = new SubstitutionBuffer(glyphs, (long) MAX_STEPS_PER_GLYPH * glyphs.size(),
+                    budget.additions + (long) MAX_ADDITIONS_PER_GLYPH * glyphs.size());
         }
 
         /** Goes over the run once. Returns false if it has to be given up. */
@@ -207,7 +252,7 @@ final class GsubSubstitution {
                 if (buffer.isExhausted()) {
                     return false;
                 }
-                // Nested lookups can also remove glyphs after the match.
+                // This is after all glyphs that were added to the match. Nested lookups can also remove some after it.
                 next = matchEnd == NO_MATCH ? buffer.next(position) : buffer.remaining(matchEnd);
             }
             return true;
@@ -237,6 +282,8 @@ final class GsubSubstitution {
                     int matchEnd = buffer.next(cursor.positionAfter(match.length - 1));
                     if (match.actions != null) {
                         applyActions(match, cursor, level);
+                    } else if (match.sequence != null) {
+                        cursor.expand(match.sequence);
                     } else if (match.length == 1) {
                         cursor.replace(match.glyphId);
                     } else {
@@ -266,12 +313,23 @@ final class GsubSubstitution {
                     continue; // It cannot match anything, or ligatures have shortened the input.
                 }
                 int size = buffer.size();
+                int positionCount = buffer.positionCount();
                 // The outer lookup chose this glyph, so it does not matter whether the nested one would skip it.
                 apply(lookup, input[action.sequenceIndex], level + 1);
                 if (buffer.isExhausted()) {
                     return;
                 }
-                if (buffer.size() != size) {
+                int added = buffer.positionCount() - positionCount;
+                if (added > 0) { // The size can still be the same, if a ligature followed.
+                    if (!buffer.useSteps(count + added)) {
+                        return;
+                    }
+                    input = buffer.follow(input, count, positionCount);
+                    count = input.length;
+                    if (buffer.isExhausted()) {
+                        return;
+                    }
+                } else if (buffer.size() != size) {
                     if (!buffer.useSteps(count)) {
                         return;
                     }
@@ -337,7 +395,7 @@ final class GsubSubstitution {
             LayoutTable.Lookup lookup = gsub.lookup(index);
             budget.useHeader(lookup);
             Optional<LookupSubtables> subtables = LookupSubtables.open(lookup, EXTENSION, type -> switch (type) {
-                case SINGLE, ALTERNATE, LIGATURE, CONTEXT, CHAINED_CONTEXT -> true;
+                case SINGLE, MULTIPLE, ALTERNATE, LIGATURE, CONTEXT, CHAINED_CONTEXT -> true;
                 default -> false;
             }, budget);
             Optional<Header> header = subtables.isEmpty() || hasUnsupportedContext(subtables.get())
@@ -370,6 +428,7 @@ final class GsubSubstitution {
             for (FontReader reader : opened.readers()) {
                 Subtable subtable = switch (opened.type()) {
                     case SINGLE -> SingleSubstitution.read(reader, numGlyphs, budget);
+                    case MULTIPLE -> MultipleSubstitution.read(reader, numGlyphs, budget);
                     case ALTERNATE -> AlternateSubstitution.read(reader, numGlyphs, budget);
                     case LIGATURE -> LigatureSubstitution.read(reader, numGlyphs, budget);
                     default -> readContext(reader, opened.type() == CHAINED_CONTEXT);
@@ -404,7 +463,7 @@ final class GsubSubstitution {
                     isChained ? readCoverages(table, before, "backtrack") : new CoverageTable[0],
                     readCoverages(table, input, "input"),
                     isChained ? readCoverages(table, after, "lookahead") : new CoverageTable[0],
-                    new Match(inputCount, 0, readActions(records, actionCount, inputCount)));
+                    Match.context(inputCount, readActions(records, actionCount, inputCount)));
         }
 
         private static FontReader readOffsets(FontReader table, int count, String name) throws FontFormatException {
@@ -424,11 +483,16 @@ final class GsubSubstitution {
         /** Returns no actions if any of the lookups is not supported. Requests the lookups otherwise. */
         private Action[] readActions(FontReader records, int count, int inputCount) throws FontFormatException {
             Action[] actions = new Action[count];
+            boolean canGrow = false;
             for (int i = 0; i < count; i++) {
                 int sequenceIndex = records.readUInt16();
-                if (sequenceIndex >= inputCount) {
-                    throw records.error(records.position() - 2, "sequence index " + sequenceIndex
-                            + " is out of range, input glyph count is " + inputCount);
+                // Once growth is possible, later actions need only the runtime check against the updated input.
+                if (sequenceIndex >= inputCount && !canGrow) {
+                    canGrow = canAddGlyphs(actions, i);
+                    if (!canGrow) {
+                        throw records.error(records.position() - 2, "sequence index " + sequenceIndex
+                                + " is out of range, input glyph count is " + inputCount);
+                    }
                 }
                 int lookupIndex = records.readUInt16();
                 if (lookupIndex >= gsub.lookupCount()) {
@@ -446,6 +510,23 @@ final class GsubSubstitution {
                 request(action.lookupIndex);
             }
             return actions;
+        }
+
+        /**
+         * Tells whether any of the first actions can make the input longer. For a nested context, this only means that
+         * it could have such actions. If it does not, later actions beyond the input have no effect.
+         */
+        private boolean canAddGlyphs(Action[] actions, int count) throws FontFormatException {
+            for (int i = 0; i < count; i++) {
+                Optional<Header> header = open(actions[i].lookupIndex);
+                if (header.isPresent()) {
+                    int type = header.get().subtables.type();
+                    if (type == MULTIPLE || type == CONTEXT || type == CHAINED_CONTEXT) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
     }
 
@@ -550,6 +631,67 @@ final class GsubSubstitution {
             int index = coverage.index(glyphId);
             return index == CoverageTable.NOT_COVERED ? null
                     : Match.replacement(1, substitutes == null ? glyphId + delta & 0xFFFF : substitutes[index]);
+        }
+    }
+
+    /**
+     * Type 2: a sequence of glyphs for each covered glyph.
+     *
+     * @param matches replacements by coverage index
+     */
+    private record MultipleSubstitution(CoverageTable coverage, Match[] matches) implements Subtable {
+
+        static MultipleSubstitution read(FontReader table, int numGlyphs, LayoutBudget budget)
+                throws FontFormatException {
+            int format = table.readUInt16();
+            if (format != 1) {
+                throw table.error(0, "unsupported multiple substitution format " + format);
+            }
+            int coverageOffset = table.readUInt16();
+            int count = table.readUInt16();
+            FontReader offsets = table.readSlice(count * 2L, "sequence offsets");
+            budget.useBytes(table.position());
+            CoverageTable coverage = budget.readCoverage(
+                    LayoutTable.open(table, coverageOffset, table.position(), "coverage"));
+            if (coverage.size() > count) {
+                throw table.error(coverage.size() + " glyphs are covered, but there are only " + count
+                        + " sequences");
+            }
+            Map<Integer, Match> matchesByOffset = new HashMap<>(); // can be shared
+            Match[] matches = new Match[coverage.size()];
+            for (int i = 0; i < matches.length; i++) {
+                int offset = offsets.readUInt16();
+                Match match = matchesByOffset.get(offset);
+                if (match == null) {
+                    match = readSequence(
+                            LayoutTable.open(table, offset, table.position(), "sequence " + i), numGlyphs, budget);
+                    matchesByOffset.put(offset, match);
+                }
+                matches[i] = match;
+            }
+            return new MultipleSubstitution(coverage, matches);
+        }
+
+        /** OpenType does not allow a sequence without glyphs, although some shapers delete the glyph then. */
+        private static Match readSequence(FontReader table, int numGlyphs, LayoutBudget budget)
+                throws FontFormatException {
+            int count = table.readUInt16();
+            if (count == 0) {
+                throw table.error(0, "sequence without glyphs");
+            }
+            FontReader glyphs = table.readSlice(count * 2L, "sequence glyphs");
+            budget.useBytes(table.position());
+            char[] sequence = new char[count];
+            for (int i = 0; i < count; i++) {
+                sequence[i] = (char) checkGlyph(glyphs, glyphs.readUInt16(), numGlyphs);
+            }
+            return Match.expansion(sequence);
+        }
+
+        @Override
+        public Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            int index = coverage.index(cursor.glyphId());
+            return index == CoverageTable.NOT_COVERED ? null : matches[index];
         }
     }
 

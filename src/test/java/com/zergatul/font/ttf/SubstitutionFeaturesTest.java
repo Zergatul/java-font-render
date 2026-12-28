@@ -63,6 +63,47 @@ class SubstitutionFeaturesTest {
         assertEquals(Substitutions.STANDARD, TABULAR.withStandardLigatures(true).with(FigureSpacing.DEFAULT));
     }
 
+    @Test
+    void smallCapsAreIndependentChoices() {
+        assertEquals(List.of("smcp"), Substitutions.NONE.withLowercaseSmallCaps(true).features());
+        assertEquals(List.of("c2sc"), Substitutions.NONE.withUppercaseSmallCaps(true).features());
+        Substitutions all = new Substitutions(true, true, FigureSpacing.TABULAR, FigureStyle.LINING, true, true);
+        assertEquals(List.of("liga", "dlig", "tnum", "lnum", "smcp", "c2sc"), all.features());
+        assertEquals(all, new Substitutions(true, true, FigureSpacing.TABULAR, FigureStyle.LINING)
+                .withUppercaseSmallCaps(true).withLowercaseSmallCaps(true));
+        // The other choices keep them, and the other way around.
+        assertEquals(List.of("onum", "smcp", "c2sc"), all.withStandardLigatures(false)
+                .withDiscretionaryLigatures(false).with(FigureSpacing.DEFAULT).with(FigureStyle.OLD_STYLE).features());
+        assertEquals(List.of("liga", "dlig", "tnum", "lnum", "c2sc"), all.withLowercaseSmallCaps(false).features());
+        assertEquals(List.of("liga", "dlig", "tnum", "lnum", "smcp"), all.withUppercaseSmallCaps(false).features());
+        // They are not a part of the constants.
+        for (Substitutions constant : List.of(Substitutions.NONE, Substitutions.STANDARD)) {
+            assertFalse(constant.lowercaseSmallCaps() || constant.uppercaseSmallCaps());
+        }
+    }
+
+    /** Here 1 and 2 are lowercase letters, 3 and 4 the capital ones, and 11 and 12 their small capitals. */
+    @Test
+    void smallCapsReplaceTheirOwnLetters() throws FontFormatException {
+        byte[] gsub = table(list(script("latn", langSys(NONE, 0, 1, 2))),
+                list(tagged("c2sc", feature(2)), tagged("liga", feature(1)), tagged("smcp", feature(0, 3))),
+                offsets(lookup(2, 0, MultipleSubstitutionTest.sequences(new int[] { 9, 11, 11 })),
+                        lookup(LIGATURE, 0, ligatures(new int[] { 9, 1, 2 }, new int[] { 9, 11, 12 })),
+                        lookup(SINGLE, 0, singles(3, 11, 4, 12)), lookup(SINGLE, 0, singles(1, 11, 2, 12))));
+        Substitutions lowercase = Substitutions.NONE.withLowercaseSmallCaps(true);
+        Substitutions uppercase = Substitutions.NONE.withUppercaseSmallCaps(true);
+        int[] text = { 1, 2, 3, 4, 9 };
+        assertResult("11[0] 12[1] 3[2] 4[3] 11[4] 11[4]", select(gsub, lowercase), text);
+        assertResult("1[0] 2[1] 11[2] 12[3] 9[4]", select(gsub, uppercase), text);
+        assertResult("11[0] 12[1] 11[2] 12[3] 11[4] 11[4]",
+                select(gsub, lowercase.withUppercaseSmallCaps(true)), text);
+        // The order of the font decides what happens first.
+        assertResult("9[0 1] 3[2] 4[3] 11[4] 11[4]", select(gsub, lowercase.withStandardLigatures(true)), text);
+        assertEquals(List.of("smcp"), select(gsub, lowercase).features());
+        assertEffective(List.of(), select(gsub, lowercase), 3, 4);
+        assertEffective(List.of("smcp"), select(gsub, lowercase), 3, 9);
+    }
+
     static List<Substitutions> allSubstitutions() {
         List<Substitutions> all = new ArrayList<>();
         for (int ligatures = 0; ligatures < 4; ligatures++) {
