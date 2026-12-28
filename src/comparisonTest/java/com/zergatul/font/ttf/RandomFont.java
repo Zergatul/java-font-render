@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,9 @@ final class RandomFont {
     /** Features of {@link #expansionFont} in addition to the {@link #FEATURES}. */
     static final List<String> SMALL_CAPS = List.of("c2sc", "smcp");
 
+    /** Accents above a letter, for {@link #unclassifiedMarkFont}. */
+    static final String UNICODE_MARKS = "\u0300\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u030A";
+
     private static final int NUM_GLYPHS = CHARACTERS.length() + 1;
 
     private static final int BASE = 1;
@@ -56,7 +60,20 @@ final class RandomFont {
     private static final int[] FILTER_FLAGS = { 0, 0, 2, 4, 8, 8, 8, 0x100, 0x200, 0x10 };
 
     private final Random random;
+    private String characters = CHARACTERS; // in ascending order, and as many as there are glyphs
     private final List<Integer> glyphIds = new ArrayList<>(); // of the characters in the last font
+
+    /** Classes of all glyphs in the last {@code GDEF} table. */
+    private int[] glyphClasses = new int[NUM_GLYPHS];
+
+    /** Lookups that attach marks. Only the feature for marks can use them. */
+    private final BitSet attachments = new BitSet();
+
+    /** Whether lookups never skip any glyphs. */
+    private boolean isUnfiltered;
+
+    /** Whether the second component of a ligature is never a mark, and no glyphs are skipped in between. */
+    private boolean joinsLetters;
 
     /** Few glyphs that substitutions prefer, so that they often match and often use the result of each other. */
     private List<Integer> common = List.of();
@@ -246,6 +263,126 @@ final class RandomFont {
         return sfnt(tables, 0);
     }
 
+    /**
+     * Creates a font like {@link #positioningFont}, which also attaches marks to base glyphs.
+     *
+     * <p>HarfBuzz finds the base glyph once for each mark and lookup, even if another subtable has anchors for other
+     * parts of an expanded glyph. After repeated expansions, it also cannot tell all parts apart. Fonts with expansions
+     * therefore have a single lookup for them, which comes last, and attach marks in single subtables. Their ligatures
+     * have two glyphs that are not marks, since HarfBuzz does not count others as ligatures when they are expanded, and
+     * do not skip any glyphs, since it does not number the parts of a skipped one.
+     *
+     * @param isLegacy whether the kerning is in a {@code kern} table. In this case, there are no pairs that start with
+     *                 a mark, because HarfBuzz adjusts the next glyph for them, and only marks are attached.
+     */
+    byte[] markFont(boolean isLegacy) {
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 8));
+        tables.put("GDEF", gdef(0, BASE, BASE, LIGATURE, MARK, MARK, MARK));
+        List<String> tags = new ArrayList<>(FEATURES);
+        tags.addAll(SMALL_CAPS);
+        boolean hasSequences = random.nextBoolean();
+        joinsLetters = hasSequences;
+        List<Object> substitutions = new ArrayList<>();
+        for (int i = 2 + random.nextInt(2); i > 0; i--) {
+            substitutions.add(substitutionLookup());
+        }
+        if (hasSequences) {
+            substitutions.add(sequenceLookup(true));
+        }
+        tables.put("GSUB", gsub(substitutions, substitutions.size(), tags));
+
+        if (isLegacy) {
+            tables.put("kern", kern());
+        } else {
+            tags.add("kern");
+        }
+        tags.add("mark");
+        TreeSet<Integer> marks = new TreeSet<>();
+        for (int glyph = 1; glyph < NUM_GLYPHS; glyph++) {
+            if (glyphClasses[glyph] == MARK || !isLegacy && random.nextInt(10) == 0) {
+                marks.add(glyph);
+            }
+        }
+        int count = 7 + random.nextInt(4);
+        attachments.set(random.nextInt(count));
+        List<Object> positions = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            if (attachments.get(i) || random.nextInt(3) == 0) {
+                attachments.set(i);
+                positions.add(markLookup(marks, hasSequences ? 1 : 1 + random.nextInt(3)));
+            } else {
+                positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
+            }
+        }
+        tables.put("GPOS", layout(positions, positions.size(), tags, true));
+        return sfnt(tables, 0);
+    }
+
+    /**
+     * Creates a font without glyph classes. The last characters are replaced by real combining marks, which all have
+     * the same combining class, and do not have any glyph for a letter with an accent.
+     */
+    byte[] unclassifiedMarkFont() {
+        characters = CHARACTERS.substring(0, CHARACTERS.length() - 10) + UNICODE_MARKS;
+        isUnfiltered = true;
+        Map<String, byte[]> tables = commonTables();
+        List<Integer> marks = glyphIds.subList(CHARACTERS.length() - 10, CHARACTERS.length());
+        common = List.copyOf(glyphIds.subList(CHARACTERS.length() - 15, CHARACTERS.length()));
+        int count = 4 + random.nextInt(4);
+        attachments.set(0, count);
+        List<Object> positions = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            if (i > 0 && random.nextBoolean()) {
+                attachments.clear(i);
+                positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
+            } else {
+                positions.add(markLookup(new TreeSet<>(marks), 1 + random.nextInt(3)));
+            }
+        }
+        // The first lookup has every mark, because the anchors are all that the library knows about them.
+        positions.set(0, lookup(4, 9, filter(), List.of(markSubtable(new TreeSet<>(marks)))));
+        tables.put("GPOS", layout(positions, positions.size(), List.of("kern", "mark"), false));
+        return sfnt(tables, 0);
+    }
+
+    /** @param marks glyphs to choose from, can be empty */
+    private byte[] markLookup(TreeSet<Integer> marks, int count) {
+        List<byte[]> subtables = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            TreeSet<Integer> covered = new TreeSet<>(marks);
+            covered.removeIf(_ -> random.nextInt(4) == 0);
+            subtables.add(markSubtable(covered));
+        }
+        return lookup(4, 9, filter(), subtables);
+    }
+
+    /** Attaches all of the marks to random base glyphs, which lack some of the anchors. */
+    private byte[] markSubtable(TreeSet<Integer> marks) {
+        int classCount = 1 + random.nextInt(3);
+        List<Object> markArray = new ArrayList<>(List.of(marks.size()));
+        marks.forEach(_ -> markArray.addAll(List.of(random.nextInt(classCount), anchor())));
+        TreeSet<Integer> bases = glyphs(20);
+        bases.addAll(commonGlyphs(8));
+        List<Object> baseArray = new ArrayList<>(List.of(bases.size()));
+        for (int i = bases.size() * classCount; i > 0; i--) {
+            baseArray.add(random.nextInt(4) == 0 ? (Object) 0 : anchor());
+        }
+        return struct(1, coverage(marks), coverage(bases), classCount,
+                struct(markArray.toArray()), struct(baseArray.toArray()));
+    }
+
+    /** Creates an anchor in any format. The contour point only matters for hinted glyphs, and there are no devices. */
+    private byte[] anchor() {
+        int x = random.nextInt(-1000, 1001);
+        int y = random.nextInt(-1000, 1001);
+        return switch (random.nextInt(3)) {
+            case 0 -> struct(1, x, y);
+            case 1 -> struct(2, x, y, random.nextInt(5));
+            default -> struct(3, x, y, 0, 0);
+        };
+    }
+
     /** Creates a lookup that adjusts single glyphs, or one that never matches. */
     private byte[] singlePositions(boolean hasSingles) {
         List<byte[]> subtables = new ArrayList<>();
@@ -288,7 +425,8 @@ final class RandomFont {
             standard.add(2 * i);
             german.add(2 * i + 1);
             for (int j = 0; j < 2; j++) {
-                features.addAll(List.of(tags.get(i), sparseFeature(count)));
+                features.addAll(List.of(tags.get(i),
+                        tags.get(i).equals("mark") ? markFeature(count) : sparseFeature(count)));
             }
         }
         if (hasRequired) {
@@ -305,7 +443,19 @@ final class RandomFont {
     private byte[] sparseFeature(int lookupCount) {
         List<Object> indexes = new ArrayList<>();
         for (int i = 0; i < lookupCount; i++) {
-            if (random.nextInt(3) == 0) {
+            if (random.nextInt(3) == 0 && !attachments.get(i)) {
+                indexes.add(i);
+            }
+        }
+        indexes.addAll(0, List.of(0, indexes.size()));
+        return struct(indexes.toArray());
+    }
+
+    /** Uses all lookups that attach marks, and some of the others, which can be shared with other features. */
+    private byte[] markFeature(int lookupCount) {
+        List<Object> indexes = new ArrayList<>();
+        for (int i = 0; i < lookupCount; i++) {
+            if (attachments.get(i) || random.nextInt(4) == 0) {
                 indexes.add(i);
             }
         }
@@ -349,6 +499,7 @@ final class RandomFont {
             for (int j = 100 + random.nextInt(300); j > 0; j--) {
                 pairs.add(random.nextInt(NUM_GLYPHS) << 16 | random.nextInt(NUM_GLYPHS));
             }
+            pairs.removeIf(pair -> glyphClasses[pair >> 16] == MARK); // only in fonts that attach marks
             int power = Integer.highestOneBit(pairs.size());
             kern.writeBytes(words(0, 14 + 6 * pairs.size(), 1, pairs.size(),
                     6 * power, Integer.numberOfTrailingZeros(power), 6 * (pairs.size() - power)));
@@ -361,7 +512,7 @@ final class RandomFont {
 
     /** Creates a text that repeats a few characters often enough to have many pairs. Some of them have no glyph. */
     String text(int length) {
-        String characters = CHARACTERS + "?";
+        String characters = this.characters + "?";
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < length; i++) {
             text.append(characters.charAt(random.nextInt(characters.length())));
@@ -373,7 +524,7 @@ final class RandomFont {
     String commonText(int length) {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < length; i++) {
-            text.append(random.nextInt(10) == 0 ? text(1) : CHARACTERS.charAt(glyphIds.indexOf(commonGlyph())));
+            text.append(random.nextInt(10) == 0 ? text(1) : characters.charAt(glyphIds.indexOf(commonGlyph())));
         }
         return text.toString();
     }
@@ -404,7 +555,8 @@ final class RandomFont {
     }
 
     private byte[] substitutionLookup() {
-        int flags = pick(FILTER_FLAGS);
+        int filter = pick(FILTER_FLAGS);
+        int flags = joinsLetters ? 0 : filter;
         boolean extension = random.nextInt(3) == 0;
         boolean single = random.nextInt(3) == 0;
         int count = 1 + random.nextInt(2);
@@ -445,7 +597,8 @@ final class RandomFont {
                 int components = Math.min(maxComponents, pick(new int[] { 1, 2, 2, 2, 2, 3, 3, 4 }));
                 List<Object> ligature = new ArrayList<>(List.of(result(), components));
                 for (int k = 1; k < components; k++) {
-                    ligature.add(commonGlyph());
+                    int glyph = commonGlyph();
+                    ligature.add(k == 1 && joinsLetters && glyphClasses[glyph] == MARK ? commonLetter() : glyph);
                 }
                 set.add(struct(ligature.toArray()));
             }
@@ -455,7 +608,7 @@ final class RandomFont {
     }
 
     private Filter filter() {
-        return new Filter(pick(FILTER_FLAGS), random.nextInt(2));
+        return new Filter(isUnfiltered ? 0 : pick(FILTER_FLAGS), random.nextInt(2));
     }
 
     /** Creates a lookup of {@code GSUB}. */
@@ -573,6 +726,11 @@ final class RandomFont {
         return common.get(random.nextInt(common.size()));
     }
 
+    /** Returns the first of the common glyphs that is not a mark, or .notdef if all of them are. */
+    private int commonLetter() {
+        return common.stream().filter(glyph -> glyphClasses[glyph] != MARK).findFirst().orElse(0);
+    }
+
     private TreeSet<Integer> commonGlyphs(int max) {
         TreeSet<Integer> glyphs = new TreeSet<>();
         for (int i = 1 + random.nextInt(max); i > 0; i--) {
@@ -618,7 +776,7 @@ final class RandomFont {
 
     private byte[] lookup() {
         // Flags that skip bases, ligatures and marks, or marks outside of a class or set
-        int flags = new int[] { 0, 0, 2, 4, 8, 8, 0xC, 0x100, 0x200, 0x10 }[random.nextInt(10)];
+        int flags = isUnfiltered ? 0 : new int[] { 0, 0, 2, 4, 8, 8, 0xC, 0x100, 0x200, 0x10 }[random.nextInt(10)];
         boolean extension = random.nextInt(3) == 0;
         int count = 1 + random.nextInt(3);
         List<Object> fields = new ArrayList<>(List.of(extension ? 9 : 2, flags, count));
@@ -702,6 +860,7 @@ final class RandomFont {
         for (int i = 1; i < classes.length; i++) {
             classes[i] = pick(choices);
         }
+        glyphClasses = classes;
         byte[] first = coverage(glyphs(10));
         byte[] sets = concat(words(1, 2, 0, 12, 0, 12 + first.length), first, coverage(glyphs(10)));
         return struct(1, 2, classes(classes), 0, 0, classes(3), sets);
@@ -755,7 +914,7 @@ final class RandomFont {
         ByteBuffer cmap = ByteBuffer.allocate(28 + 12 * CHARACTERS.length());
         cmap.put(words(0, 1, 3, 10, 0, 12, 12, 0)).putInt(cmap.capacity() - 12).putInt(0).putInt(CHARACTERS.length());
         for (int i = 0; i < CHARACTERS.length(); i++) {
-            cmap.putInt(CHARACTERS.charAt(i)).putInt(CHARACTERS.charAt(i)).putInt(glyphIds.get(i));
+            cmap.putInt(characters.charAt(i)).putInt(characters.charAt(i)).putInt(glyphIds.get(i));
         }
 
         int[] metrics = new int[2 * NUM_GLYPHS];
@@ -774,7 +933,7 @@ final class RandomFont {
     }
 
     /** Combines tables, with offsets from the start of a file that has the font at the given position. */
-    private static byte[] sfnt(Map<String, byte[]> tables, int position) {
+    static byte[] sfnt(Map<String, byte[]> tables, int position) {
         int count = tables.size();
         int power = Integer.highestOneBit(count);
         ByteBuffer header = ByteBuffer.allocate(12 + 16 * count).putInt(0x00010000).put(words(

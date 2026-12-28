@@ -12,6 +12,7 @@ import java.awt.Shape;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
+import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
@@ -47,6 +48,9 @@ final class TextPainter extends CanvasPainter {
 
     /** Largest size of an outline on the screen that is dashed. Dashing takes long for huge ones. */
     private static final double MAX_DASHED_SIZE = 5000;
+
+    /** Smallest average distance on the screen between base glyphs with anchors. */
+    private static final double MIN_ANCHOR_SPACING = 12;
 
     /** How far lines continue outside of the canvas. Dashes of an entire long line could take seconds to paint. */
     private static final int CLIP_MARGIN = 8;
@@ -120,6 +124,9 @@ final class TextPainter extends CanvasPainter {
         paintOutlines(overlays);
         if (overlays.contains(Overlay.LINE_ORIGINS)) {
             paintOrigins();
+        }
+        if (overlays.contains(Overlay.MARK_ATTACHMENTS)) {
+            paintAttachments();
         }
         pair.filter(KerningPair::isAdjusted).ifPresent(this::paintKerningPair);
         paintHint();
@@ -329,6 +336,85 @@ final class TextPainter extends CanvasPainter {
         graphics.fill(circle(resolvedX, resolvedY, 2.75));
     }
 
+    // Marks
+
+    /** Paints the anchors of all visible marks. Those of the selected glyph are larger, and always visible. */
+    private void paintAttachments() {
+        List<Integer> marks = visible.stream()
+                .filter(i -> render.glyphs().get(i).glyph().attachment().isPresent()).toList();
+        if (isCrowded(MIN_ANCHOR_SPACING, (int) marks.stream().mapToInt(this::baseOf).distinct().count())) {
+            hiddenDetails.add("mark attachments");
+        } else {
+            marks.stream().filter(i -> !isAttachmentSelected(i)).forEach(i -> paintAttachment(i, false));
+        }
+        marks.stream().filter(this::isAttachmentSelected).forEach(i -> paintAttachment(i, true));
+    }
+
+    private int baseOf(int mark) {
+        return render.glyphs().get(mark).glyph().attachment().orElseThrow().base();
+    }
+
+    /** Tells whether the mark or its base glyph is selected. */
+    private boolean isAttachmentSelected(int mark) {
+        int selected = scene.selected().orElse(-1);
+        return selected == mark || selected == baseOf(mark);
+    }
+
+    private void paintAttachment(int mark, boolean isSelected) {
+        MarkAttachment.Anchors anchors = render.glyphs().get(mark).glyph().attachment().orElseThrow().anchors();
+        // Where the glyphs are drawn. Snapping can move the anchors apart, just like later lookups.
+        Point2D base = anchorOf(baseOf(mark), anchors.base(), isSelected);
+        Point2D attached = anchorOf(mark, anchors.mark(), isSelected);
+        paintAnchors(base.getX(), base.getY(), attached.getX(), attached.getY(), isSelected, graphics);
+    }
+
+    /** Returns the position of an anchor on the screen, and can connect it to the origin of its glyph. */
+    private Point2D anchorOf(int index, MarkAttachment.Anchor anchor, boolean isConnected) {
+        PlacedGlyph glyph = render.glyphs().get(index);
+        GlyphPosition position = glyph.position();
+        double scale = TextRender.scaleOf(glyph);
+        double originX = position.x() + position.fractionX();
+        double originY = position.baselineY() + position.fractionY();
+        Point2D point = new Point2D.Double(viewport.toScreenX(originX + scale * anchor.x()),
+                viewport.toScreenY(originY - scale * anchor.y()));
+        if (isConnected) {
+            Point2D origin = new Point2D.Double(viewport.toScreenX(originX), viewport.toScreenY(originY));
+            boolean isDashed = origin.distance(point) <= MAX_DASHED_SIZE;
+            paintLine(new Line2D.Double(origin, point), Overlay.MARK_ATTACHMENTS.color,
+                    isDashed ? dashed(1.25f, 3) : new BasicStroke(1.25f));
+            graphics.setColor(Overlay.MARK_ATTACHMENTS.color);
+            graphics.fill(circle(origin.getX(), origin.getY(), 2.5));
+        }
+        return point;
+    }
+
+    /**
+     * Paints a hollow diamond at the anchor of a base glyph and a filled one at that of a mark. The legend uses the
+     * same markers.
+     */
+    static void paintAnchors(
+            double baseX, double baseY, double markX, double markY, boolean isLarge, Graphics2D graphics) {
+        double size = isLarge ? 7 : 5;
+        graphics.setColor(Color.WHITE);
+        graphics.fill(diamond(baseX, baseY, size + 1.5));
+        graphics.fill(diamond(markX, markY, size / 2 + 1.5));
+        graphics.setColor(Overlay.MARK_ATTACHMENTS.color);
+        graphics.setStroke(new BasicStroke(isLarge ? 2 : 1.5f));
+        graphics.draw(diamond(baseX, baseY, size));
+        graphics.draw(new Line2D.Double(baseX, baseY, markX, markY));
+        graphics.fill(diamond(markX, markY, size / 2));
+    }
+
+    private static Shape diamond(double x, double y, double radius) {
+        Path2D diamond = new Path2D.Double();
+        diamond.moveTo(x, y - radius);
+        diamond.lineTo(x + radius, y);
+        diamond.lineTo(x, y + radius);
+        diamond.lineTo(x - radius, y);
+        diamond.closePath();
+        return diamond;
+    }
+
     // Kerning pair
 
     /** Shows where both glyphs would be without the adjustments of the pair, and how these move the glyphs. */
@@ -348,12 +434,16 @@ final class TextPainter extends CanvasPainter {
     }
 
     /**
-     * Paints the glyph again where it would be without the pair. An arrow shows its placement.
+     * Paints the glyph again where it would be without the pair. An arrow shows its placement. An attached mark is left
+     * out, because it depends on its base glyph instead, and usually does not move by the values of the pair.
      *
      * @param dx distance in font units that the pair moves the glyph to the right, including the advance before it
      */
     private void paintDisplacement(int index, int dx, ValueRecord value) {
         PlacedGlyph glyph = render.glyphs().get(index);
+        if (glyph.glyph().attachment().isPresent()) {
+            return;
+        }
         double pixelsPerUnit = TextRender.scaleOf(glyph);
         // Like the advance arrows, placement arrows show the change before snapping.
         if (value.xPlacement() != 0 || value.yPlacement() != 0) {
@@ -445,8 +535,12 @@ final class TextPainter extends CanvasPainter {
 
     /** Tells whether marks of the visible glyphs would run into each other. */
     private boolean isCrowded(double minSpacing) {
+        return isCrowded(minSpacing, visible.size());
+    }
+
+    private boolean isCrowded(double minSpacing, int count) {
         double left = Math.max(viewport.toScreenX(logical.left()), 0);
         double right = Math.min(viewport.toScreenX(logical.right()), width);
-        return visible.size() > 1 && (right - left) / visible.size() < minSpacing;
+        return count > 1 && (right - left) / count < minSpacing;
     }
 }

@@ -11,11 +11,12 @@ package com.zergatul.font.ttf;
  * @param originY        requested position of the baseline in pixels, pointing down
  * @param kerning        kerning of a line, which does not affect a single glyph
  * @param substitutions  substitutions of a line, which do not affect a single glyph
+ * @param marks          positions of the marks of a line, which do not affect a single glyph
  * @param coloring       colors, and whether color layers are used
  */
 record RenderSettings(
         int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
-        Kerning kerning, Substitutions substitutions, Coloring coloring) {
+        Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
@@ -39,9 +40,17 @@ record RenderSettings(
         this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, Substitutions.NONE, coloring);
     }
 
+    /** Creates parameters that do not attach any marks. */
+    RenderSettings(
+            int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+            Kerning kerning, Substitutions substitutions, Coloring coloring) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions,
+                MarkPositioning.NONE, coloring);
+    }
+
     RenderSettings withColoring(Coloring coloring) {
         return new RenderSettings(
-                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, coloring);
+                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring);
     }
 
     /** Resolves the requested origin. */

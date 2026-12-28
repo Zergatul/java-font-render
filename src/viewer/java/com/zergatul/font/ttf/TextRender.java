@@ -74,7 +74,7 @@ record TextRender(
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
                 new ScaledFont(face, settings.pixelsPerEm()), runs, settings.kerning(), settings.substitutions(),
-                TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
+                settings.marks(), TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
                     }
@@ -261,11 +261,16 @@ record TextRender(
     static boolean isAdjusted(PlacedGlyph placed) {
         LineGlyph glyph = placed.glyph();
         ValueRecord positioning = glyph.positioning();
-        return glyph.kerning() != 0 || glyph.xPlacement() != positioning.xPlacement()
-                || glyph.yPlacement() != positioning.yPlacement();
+        int attachedX = glyph.attachment().map(MarkAttachment::xPlacement).orElse(0);
+        int attachedY = glyph.attachment().map(MarkAttachment::yPlacement).orElse(0);
+        return glyph.kerning() != 0 || glyph.xPlacement() != positioning.xPlacement() + attachedX
+                || glyph.yPlacement() != positioning.yPlacement() + attachedY;
     }
 
-    /** Tells whether any of the selected features adjusts the glyph, not counting the kerning. */
+    /**
+     * Tells whether any of the selected features adjusts the glyph, not counting the kerning. This includes
+     * adjustments of the feature that attaches marks, but not the attachments.
+     */
     static boolean isPositioned(PlacedGlyph placed) {
         return !placed.glyph().positioning().equals(ValueRecord.ZERO);
     }
@@ -316,9 +321,8 @@ record TextRender(
     }
 
     /**
-     * Finds the glyph at a position on the canvas. The one whose advance, including kerning, contains the position
-     * comes first. If its ink is elsewhere, another glyph with ink there is preferred, such as a combining mark without
-     * an advance.
+     * Finds the glyph at a position on the canvas. Attached ink takes priority where it covers another glyph.
+     * Otherwise the glyph whose advance includes the position comes first, unless only another one has ink there.
      */
     OptionalInt glyphAt(double x, double y) {
         PixelBounds logical = logical();
@@ -326,6 +330,23 @@ record TextRender(
         // With negative advances, intermediate origins can be outside both the logical bounds and the ink.
         if (y < area.top() || y > area.bottom()) {
             return OptionalInt.empty();
+        }
+        if (settings.marks() == MarkPositioning.GPOS) {
+            // Test the outline in reverse drawing order. A diagonal stroke can cover the whole letter
+            // with its bounding box while leaving most of the letter visible.
+            for (int i = glyphs().size() - 1; i >= 0; i--) {
+                PlacedGlyph glyph = glyphs().get(i);
+                if (glyph.glyph().attachment().isEmpty() || !shapes.get(i).isPaintable()
+                        || inkOf(i).filter(bounds -> contains(bounds, x, y)).isEmpty()) {
+                    continue;
+                }
+                GlyphPosition position = glyph.position();
+                double scale = scaleOf(glyph);
+                if (shapes.get(i).path().contains((x - position.x() - position.fractionX()) / scale,
+                        (position.baselineY() + position.fractionY() - y) / scale)) {
+                    return OptionalInt.of(i);
+                }
+            }
         }
         OptionalInt byAdvance = OptionalInt.empty();
         OptionalInt byInk = OptionalInt.empty();

@@ -132,6 +132,8 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JCheckBox lowercaseSmallCaps = checkBox("Lowercase");
     private final JCheckBox uppercaseSmallCaps = checkBox("Uppercase");
     private final JTextArea substitutionNote = note();
+    private final JCheckBox attachMarks = checkBox("Attach to base glyphs");
+    private final JTextArea markNote = note(1);
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
     private final KerningPairPanel kerningPair;
@@ -238,7 +240,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning(), substitutions(),
+                kerning(), substitutions(), attachMarks.isSelected() ? MarkPositioning.GPOS : MarkPositioning.NONE,
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
     }
 
@@ -358,6 +360,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         figureStyle.setSelectedItem(FigureStyle.DEFAULT);
         lowercaseSmallCaps.setSelected(false);
         uppercaseSmallCaps.setSelected(false);
+        attachMarks.setSelected(false);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
@@ -426,6 +429,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         nextInLine.setEnabled(index.orElse(-1) < count - 1);
         openLineGlyph.setEnabled(index.isPresent());
         substitutionNote.setText(render == null ? "" : SubstitutionText.summary(render));
+        markNote.setText(render == null ? "" : MarkText.summary(render));
         kerningNote.setText(render == null ? "" : describeKerning(render));
         if (index.isEmpty()) {
             lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
@@ -457,14 +461,17 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineNote.setText(character + render.part(index.getAsInt())
                 .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse("")
                 + (TextRender.isPositioned(placed)
-                        ? "\nPositioned by features:  " + KerningText.values(placed.glyph().positioning()) : ""));
+                        ? "\nPositioned by features:  " + KerningText.values(placed.glyph().positioning()) : "")
+                + MarkText.details(render, index.getAsInt()).map(details -> "\n" + details).orElse(""));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
         lineFont.setText(FallbackText.source(render, placed));
         lineFont.setToolTipText("Font: " + lineFont.getText());
-        lineAdvance.setText(String.format(Locale.US, "%s px  (%,d units)",
-                formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
+        lineAdvance.setText(placed.glyph().isZeroWidthMark() && placed.glyph().advanceWidth() != 0
+                ? String.format(Locale.US, "0 px  (originally %,d units)", placed.glyph().advanceWidth())
+                : String.format(Locale.US, "%s px  (%,d units)",
+                        formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
         lineKerning.setText(String.format(Locale.US, "%s px  (%,d units)",
                 formatPixels(placed.kerning()), placed.glyph().kerning()));
         GlyphPosition position = placed.position();
@@ -505,6 +512,9 @@ final class ControlPanel extends JPanel implements Scrollable {
     static String describeKerning(TextRender render) {
         Kerning requested = render.settings().kerning();
         if (requested == Kerning.NONE) {
+            if (render.glyphs().stream().anyMatch(glyph -> glyph.glyph().isZeroWidthMark())) {
+                return "Off. Mark positioning remains active.";
+            }
             return render.glyphs().stream().anyMatch(TextRender::isPositioned)
                     ? "Off. Only the selected features position glyphs."
                     : "Off. Glyphs follow each other at their advance widths.";
@@ -621,7 +631,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineFont.putClientProperty("html.disable", Boolean.TRUE); // The name can be any string from the font.
         addRow("Font", lineFont, 4);
         addRow("Advance", lineAdvance, 4);
-        lineAdvance.setToolTipText("Advance width from the font, without any adjustments");
+        lineAdvance.setToolTipText(
+                "Advance width from the font, without any adjustments. Not used for marks if they are attached.");
         addRow("Kerning", lineKerning, 4);
         lineKerning.setToolTipText("Adjustment of the distance to the next glyph, without that of other features");
         idealX.setToolTipText("Glyph origin before snapping, including any placement from GPOS");
@@ -685,6 +696,14 @@ final class ControlPanel extends JPanel implements Scrollable {
         addSubstitutions();
         substitutionNote.setForeground(Theme.MUTED);
         addWide(substitutionNote, 2);
+
+        Theme.describe(attachMarks, "Attach marks to base glyphs",
+                "Place accents and other marks by the anchors of the GPOS mark feature for Latin. They have no width"
+                        + " then. This needs text with separate marks, such as e and U+0301");
+        attachMarks.addActionListener(_ -> settingsChanged());
+        addRow("Marks", attachMarks, 6);
+        markNote.setForeground(Theme.MUTED);
+        addWide(markNote, 2);
 
         ButtonGroup group = new ButtonGroup();
         JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
@@ -1138,6 +1157,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                     graphics.draw(new Line2D.Double(x - 12, y, x - 8, y + 4));
                 }
                 case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
+                case MARK_ATTACHMENTS -> TextPainter.paintAnchors(x - 4, y, x + 6, y, false, graphics);
                 case MISSING_GLYPHS, FALLBACK_GLYPHS -> {
                     graphics.setColor(new Color(
                             overlay.color.getRed(), overlay.color.getGreen(), overlay.color.getBlue(), 110));

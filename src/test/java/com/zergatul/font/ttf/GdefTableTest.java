@@ -30,6 +30,7 @@ class GdefTableTest {
     @ValueSource(ints = { 0, 1, 2, 3, 0xFFFF })
     void partsAreOptional(int minorVersion) throws FontFormatException {
         GdefTable table = read(words(1, minorVersion, 0, 0, 0, 0, 0, 0, 0));
+        assertFalse(table.hasGlyphClasses());
         assertEquals(0, table.classOf(1));
         assertEquals(0, table.markAttachmentClassOf(1));
         assertThrows(FontFormatException.class, () -> table.markGlyphSet(0));
@@ -40,6 +41,7 @@ class GdefTableTest {
     void sizeOfTheHeaderDependsOnTheVersion() throws FontFormatException {
         byte[] data = words(1, 0, 12, 0, 0, 0, 1, 7, 1, GdefTable.MARK);
         assertEquals(GdefTable.MARK, read(data).classOf(7));
+        assertTrue(read(data).hasGlyphClasses());
         for (int minorVersion : new int[] { 2, 3 }) {
             ByteBuffer.wrap(data).putShort(2, (short) minorVersion);
             assertThrows(FontFormatException.class, () -> read(data));

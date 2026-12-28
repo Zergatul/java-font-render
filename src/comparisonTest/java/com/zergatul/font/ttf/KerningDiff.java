@@ -14,14 +14,18 @@ import java.util.Optional;
  * <ul>
  * <li>The library takes the advance width from the component that a composite glyph selects with USE_MY_METRICS.
  *     HarfBuzz always uses the one of the glyph itself.
- * <li>HarfBuzz sets the advance of marks to 0 after positioning, where {@code GDEF} decides what is a mark. The library
- *     does not position marks yet, and keeps their advance.
+ * <li>HarfBuzz always sets the advance of marks to 0 after positioning, where {@code GDEF} decides what is a mark. The
+ *     library only does so if it attaches marks, and otherwise keeps their advance.
  * </ul>
+ *
+ * <p>The placement of an attached mark makes up for all advances since its base glyph, so it changes together with
+ * them.
  *
  * <p>HarfBuzz also divides legacy adjustments between both glyphs of a pair and moves the origin of the right one to
  * make up for it, while the library only adjusts the left advance. The result looks the same, so lines with legacy
- * kerning are compared by the origins of their glyphs. In all other lines, the placement and advance of every glyph
- * have to be equal. The end of the line always has to be the same.
+ * kerning are compared by the origins of their glyphs. Marks between both glyphs that are not attached stay where the
+ * pen is, which is a different place then. This is calculated from the pairs. In all other lines, the placement and
+ * advance of every glyph have to be equal. The end of the line always has to be the same.
  *
  * <p>Every glyph also has to come from the same position in the text, which is the one of the first code point for a
  * ligature.
@@ -66,12 +70,19 @@ final class KerningDiff {
         for (int i = 0, cluster = 0; i < text.length(); i += Character.charCount(text.codePointAt(i))) {
             clusters[i] = cluster++;
         }
-        for (LineGlyph glyph : line.glyphs()) {
+        long[] origins = new long[line.glyphs().size()]; // corrections of the origins, those of marks follow the base
+        for (int i = 0; i < origins.length; i++) {
+            LineGlyph glyph = line.glyphs().get(i);
             int cluster = clusters[glyph.textIndex()];
             long advance = expectedAdvance(glyph);
+            origins[i] = glyph.attachment().isPresent() ? origins[glyph.attachment().get().base()] : correction;
+            if (legacy && glyph.isZeroWidthMark() && glyph.attachment().isEmpty()) {
+                origins[i] -= shiftOfNextGlyph(i, trace);
+            }
             actual.add(legacy
-                    ? new Values(glyph.glyphId(), cluster, glyph.originX() + correction, glyph.yPlacement(), 0, 0)
-                    : new Values(glyph.glyphId(), cluster, glyph.xPlacement(), glyph.yPlacement(), advance, 0));
+                    ? new Values(glyph.glyphId(), cluster, glyph.originX() + origins[i], glyph.yPlacement(), 0, 0)
+                    : new Values(glyph.glyphId(), cluster, glyph.xPlacement() + origins[i] - correction,
+                            glyph.yPlacement(), advance, 0));
             correction += advance - glyph.advance();
             end = glyph.x() + glyph.advance() + correction;
         }
@@ -103,6 +114,9 @@ final class KerningDiff {
             if (ours != null && !line.glyphs().get(i).positioning().equals(ValueRecord.ZERO)) {
                 rows.add("      features  " + line.glyphs().get(i).positioning());
             }
+            if (ours != null && line.glyphs().get(i).attachment().isPresent()) {
+                rows.add("      attached  " + line.glyphs().get(i).attachment().get());
+            }
             for (PairAdjustment pair : trace) {
                 if (pair.left() == i || pair.right() == i) {
                     rows.add("      kerning   " + pair);
@@ -116,9 +130,22 @@ final class KerningDiff {
                 + " in font units, " + line.kerning() + " kerning:\n" + String.join("\n", rows);
     }
 
+    /**
+     * Returns the part of the legacy kerning over a mark that HarfBuzz adds to the origin of the right glyph instead of
+     * the advance of the left one. This is the larger half in each subtable.
+     */
+    private static long shiftOfNextGlyph(int mark, List<PairAdjustment> trace) {
+        return trace.stream().filter(pair -> pair.left() < mark && pair.right() > mark)
+                .mapToLong(pair -> pair.leftValue().xAdvance() - (pair.leftValue().xAdvance() >> 1)).sum();
+    }
+
     /** Returns the advance that HarfBuzz should have if the adjustments are the same. */
     private long expectedAdvance(LineGlyph glyph) {
-        if (gdef.isPresent() && gdef.get().classOf(glyph.glyphId()) == GdefTable.MARK) {
+        if (glyph.run().marks() == MarkPositioning.GPOS && glyph.isZeroWidthMark()) {
+            return glyph.advance(); // supposed to be 0 as well
+        }
+        if (glyph.run().marks() == MarkPositioning.NONE && gdef.isPresent()
+                && gdef.get().classOf(glyph.glyphId()) == GdefTable.MARK) {
             return 0;
         }
         return glyph.outline().metricsGlyphId() == glyph.glyphId()

@@ -275,8 +275,13 @@ class GposPositioningTest {
     // Helpers
 
     private static byte[] sharedSubtable(int count, byte[] subtable) {
+        return sharedSubtable(SINGLE, count, subtable);
+    }
+
+    /** Creates a lookup that uses the same subtable several times. */
+    static byte[] sharedSubtable(int type, int count, byte[] subtable) {
         ByteBuffer lookup = ByteBuffer.allocate(6 + 2 * count + subtable.length);
-        lookup.putShort((short) SINGLE).putShort((short) 0).putShort((short) count);
+        lookup.putShort((short) type).putShort((short) 0).putShort((short) count);
         for (int i = 0; i < count; i++) {
             lookup.putShort((short) (6 + 2 * count));
         }

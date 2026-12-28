@@ -13,9 +13,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning and the selected
- * features is turned off as far as possible, because the library does not have it. HarfBuzz applies each feature to
- * both {@code GSUB} and {@code GPOS}.
+ * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning, the marks and the
+ * selected features is turned off as far as possible, because the library does not have it. HarfBuzz applies each
+ * feature to both {@code GSUB} and {@code GPOS}.
  *
  * @param executable see {@code comparisonTest} in the build script
  */
@@ -33,11 +33,12 @@ record HbShape(Path executable) {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
     /**
-     * Other substitutions and mark positioning that are on by default. Without {@code rvrn}, variable fonts can
-     * replace glyphs even at their default settings, such as the dollar sign in Bahnschrift.
+     * Other substitutions and positions that are on by default. Marks are attached to each other by {@code mkmk}.
+     * Without {@code rvrn}, variable fonts can replace glyphs even at their default settings, such as the dollar sign
+     * in Bahnschrift.
      */
     private static final List<String> OTHER_FEATURES = List.of(
-            "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mark", "mkmk");
+            "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mkmk");
 
     /** Everything that {@link Substitutions#features()} can have. HarfBuzz enables only {@code liga} by default. */
     private static final List<String> OPTIONAL_FEATURES = List.of(
@@ -61,6 +62,13 @@ record HbShape(Path executable) {
                 .lines().findFirst().orElseThrow(() -> new AssertionError("hb-shape does not report its version"));
     }
 
+    /** Shapes several texts without attaching any marks. */
+    List<List<Glyph>> shape(
+            Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
+            List<String> texts, Path directory) {
+        return shape(font, faceIndex, language, kerning, substitutions, MarkPositioning.NONE, texts, directory);
+    }
+
     /**
      * Shapes several texts in one process and returns the glyphs of each.
      *
@@ -70,13 +78,13 @@ record HbShape(Path executable) {
      */
     List<List<Glyph>> shape(
             Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
-            List<String> texts, Path directory) {
+            MarkPositioning marks, List<String> texts, Path directory) {
         for (String text : texts) {
             if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
                 throw new IllegalArgumentException("Every text has to be a single line");
             }
         }
-        List<String> command = command(font, faceIndex, language, kerning, substitutions);
+        List<String> command = command(font, faceIndex, language, kerning, substitutions, marks);
         String input = String.join("\n", texts) + "\n";
         String output = ExternalProcess.run(command, input, directory, TIMEOUT);
         try {
@@ -92,9 +100,12 @@ record HbShape(Path executable) {
      *
      * @param substitutions cannot turn off the required feature of a font
      */
-    List<String> command(Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions) {
+    List<String> command(
+            Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
+            MarkPositioning marks) {
         List<String> selected = substitutions.features();
         StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0)
+                .append(",mark=").append(marks == MarkPositioning.GPOS ? 1 : 0)
                 .append(",rlig=").append(selected.isEmpty() ? 0 : 1);
         OPTIONAL_FEATURES.forEach(feature -> features.append(',').append(feature).append('=')
                 .append(selected.contains(feature) ? 1 : 0));

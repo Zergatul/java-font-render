@@ -230,6 +230,22 @@ final class FontFace {
     }
 
     /**
+     * Reads the {@code mark} feature in {@code GPOS}, which attaches marks to base glyphs. The result is empty if the
+     * font has no such attachments that are supported, or if they are malformed. It is read again on every call, and
+     * does not depend on the kerning and other features.
+     *
+     * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
+     * @param language see {@link LayoutTable#languageSystem}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    Optional<GposPositioning> gposMarks(String script, String language) {
+        LayoutTable.parseTag(script); // also without a table
+        LayoutTable.parseTag(language);
+        return gpos.flatMap(table -> optional(() -> GposPositioning.readMarks(table, gdef, script, language)))
+                .flatMap(marks -> marks);
+    }
+
+    /**
      * Reads the substitutions of {@link Substitutions#STANDARD}, see
      * {@link #gsubSubstitution(String, String, Substitutions)}.
      */

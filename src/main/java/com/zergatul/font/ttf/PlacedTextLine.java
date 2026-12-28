@@ -34,9 +34,12 @@ final class PlacedTextLine {
             LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning, double positioning,
             double originX, double originY, GlyphPosition position) {
 
-        /** Returns the distance to the pen position of the next glyph. Adjustments can make it negative. */
+        /**
+         * Returns the distance to the pen position of the next glyph. Adjustments can make it negative. It is 0 for a
+         * {@link LineGlyph#isZeroWidthMark}.
+         */
         double advance() {
-            return advanceWidth + kerning + positioning;
+            return glyph.isZeroWidthMark() ? 0 : advanceWidth + kerning + positioning;
         }
     }
 

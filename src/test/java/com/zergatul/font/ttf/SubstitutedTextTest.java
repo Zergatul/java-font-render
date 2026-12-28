@@ -76,7 +76,8 @@ class SubstitutedTextTest {
         assertEquals(List.of(BOX, HOOK), ligature.characters().stream().map(ResolvedGlyph::glyphId).toList());
         assertEquals(font.face().outline(WIDE).bounds(), ligature.outline().bounds());
         assertEquals(13, line.advanceWidth());
-        assertEquals(new TextLine.Run(font, Substitutions.STANDARD, Kerning.NONE, 0, 3, 0, false, Set.of(), Set.of()),
+        assertEquals(new TextLine.Run(font, Substitutions.STANDARD, Kerning.NONE, 0, 3, 0, false, Set.of(), Set.of(),
+                        MarkPositioning.NONE),
                 line.runs().getFirst());
         PlacedTextLine placed = line.place(0, 0, UNRESTRICTED);
         assertEquals(Optional.of(new PixelBounds(1, -8, 15, 3)), placed.inkBounds());

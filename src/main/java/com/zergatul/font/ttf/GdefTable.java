@@ -59,6 +59,11 @@ final class GdefTable {
                 : Optional.of(LayoutTable.open(table, offset, table.position(), name));
     }
 
+    /** Tells whether the font classifies its glyphs, even if it does so for none of them. */
+    boolean hasGlyphClasses() {
+        return glyphClasses.isPresent();
+    }
+
     /** Returns the class of a glyph, such as {@link #MARK}, or 0 if the font does not specify it. */
     int classOf(int glyphId) {
         return glyphClasses.map(classes -> classes.classOf(glyphId)).orElse(0);

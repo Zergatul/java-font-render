@@ -12,32 +12,36 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 
 /**
  * Lookups in {@code GPOS} for one script and language: those of the {@code kern} feature, those that belong to the
- * selected {@link Substitutions}, or both. The latter move the glyphs that a feature substitutes, or adjust glyphs on
- * their own. They do not depend on the kerning, and their values are kept apart from it.
+ * selected {@link Substitutions}, those of the {@code mark} feature, or any combination. The selected features move the
+ * glyphs that they substitute, or adjust glyphs on their own. They do not depend on the kerning, and their values are
+ * kept apart from it.
  *
  * <p>Lookups with single adjustments (type 1) and pair adjustments (type 2) in both formats are used, including those
- * in extension subtables (type 9). Lookups of other types, such as contextual ones, are left out, while the remaining
- * ones still apply.
+ * in extension subtables (type 9). The {@code mark} feature also uses attachments of marks to base glyphs (type 4).
+ * Lookups of other types, such as contextual ones, are left out, while the remaining ones still apply.
  *
  * <p>The lookups that are used are checked in advance. If any part of them is malformed or unknown, reading fails
  * instead of returning a part of the adjustments, because a missing subtable could expose values that it should hide.
- * The kerning and the other features are read separately, so neither makes the other one fail. Subtables can share
- * data, so both their number and the amount of data to read are limited.
+ * The kerning, the marks and the other features are read separately, so none makes another one fail. Subtables can
+ * share data, so both their number and the amount of data to read are limited.
  */
 final class GposPositioning {
 
     private static final String KERNING = "kern";
+    private static final String MARKS = "mark";
 
     private static final int SINGLE_ADJUSTMENT = 1;
     private static final int PAIR_ADJUSTMENT = 2;
+    private static final int MARK_TO_BASE = 4;
     private static final int EXTENSION = 9;
 
     /**
      * Limits the work for each glyph or pair of glyphs. This also ensures that sums of 16-bit adjustments fit in an
-     * int. Like {@link #MAX_BYTES}, it applies to the kerning and to the other features separately.
+     * int. Like {@link #MAX_BYTES}, it applies to the kerning, to the marks and to the other features separately.
      */
     static final int MAX_SUBTABLES = 1 << 12;
 
@@ -47,11 +51,15 @@ final class GposPositioning {
     private final SortedMap<Integer, Lookup> lookups; // by index, which is the order of application
     private final BitSet kerning; // indexes of those that belong to the kerning, even if other features share them
     private final Map<String, BitSet> features; // indexes of the lookups of each selected feature that has any
+    private final Optional<IntPredicate> marks; // tells which glyphs are marks, only present if these are attached
 
-    private GposPositioning(SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features) {
+    private GposPositioning(
+            SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features,
+            Optional<IntPredicate> marks) {
         this.lookups = lookups;
         this.kerning = kerning;
         this.features = features;
+        this.marks = marks;
     }
 
     /**
@@ -64,10 +72,42 @@ final class GposPositioning {
     static Optional<GposPositioning> readKerning(
             LayoutTable gpos, Optional<GdefTable> gdef, String script, String language) throws FontFormatException {
         SortedMap<Integer, Lookup> lookups = readLookups(gpos, gdef, gpos.lookupIndexes(script, language, KERNING),
-                new LayoutBudget("kern feature", MAX_SUBTABLES, MAX_BYTES));
+                GposPositioning::isAdjustment, new LayoutBudget("kern feature", MAX_SUBTABLES, MAX_BYTES));
         BitSet kerning = new BitSet();
         lookups.keySet().forEach(kerning::set);
-        return lookups.isEmpty() ? Optional.empty() : Optional.of(new GposPositioning(lookups, kerning, Map.of()));
+        return lookups.isEmpty()
+                ? Optional.empty()
+                : Optional.of(new GposPositioning(lookups, kerning, Map.of(), Optional.empty()));
+    }
+
+    /**
+     * Reads the {@code mark} feature, or returns empty if it does not attach any marks to base glyphs for this script
+     * and language. Adjustments in the same feature are included, but are not enough on their own.
+     *
+     * <p>The result treats all glyphs as marks that have this class in {@code GDEF}. If the font does not classify its
+     * glyphs, these are the ones with an anchor for marks. The characters do not matter in either case.
+     *
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    static Optional<GposPositioning> readMarks(
+            LayoutTable gpos, Optional<GdefTable> gdef, String script, String language) throws FontFormatException {
+        SortedMap<Integer, Lookup> lookups = readLookups(gpos, gdef, gpos.lookupIndexes(script, language, MARKS),
+                type -> isAdjustment(type) || type == MARK_TO_BASE,
+                new LayoutBudget("mark feature", MAX_SUBTABLES, MAX_BYTES));
+        List<MarkLookup> attachments = lookups.values().stream()
+                .filter(MarkLookup.class::isInstance).map(MarkLookup.class::cast).toList();
+        if (attachments.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<GdefTable> classes = gdef.filter(GdefTable::hasGlyphClasses);
+        IntPredicate marks = classes.isPresent()
+                ? glyphId -> classes.get().classOf(glyphId) == GdefTable.MARK
+                : glyphId -> attachments.stream().anyMatch(lookup -> lookup.hasMark(glyphId));
+        return Optional.of(new GposPositioning(lookups, new BitSet(), Map.of(), Optional.of(marks)));
+    }
+
+    private static boolean isAdjustment(int type) {
+        return type == SINGLE_ADJUSTMENT || type == PAIR_ADJUSTMENT;
     }
 
     /**
@@ -93,55 +133,80 @@ final class GposPositioning {
         }
         BitSet indexes = system.get().isRequired(KERNING) ? new BitSet() : system.get().requiredLookupIndexes();
         Map<String, BitSet> features = requested.addLookups(system.get(), indexes);
-        SortedMap<Integer, Lookup> lookups = readLookups(
-                gpos, gdef, indexes, new LayoutBudget("GPOS selection", MAX_SUBTABLES, MAX_BYTES));
+        SortedMap<Integer, Lookup> lookups = readLookups(gpos, gdef, indexes, GposPositioning::isAdjustment,
+                new LayoutBudget("GPOS selection", MAX_SUBTABLES, MAX_BYTES));
         features.values().removeIf(lookupsOfFeature -> lookupsOfFeature.stream().noneMatch(lookups::containsKey));
         return lookups.isEmpty()
                 ? Optional.empty()
-                : Optional.of(new GposPositioning(lookups, new BitSet(), features));
+                : Optional.of(new GposPositioning(lookups, new BitSet(), features, Optional.empty()));
     }
 
-    /** Combines the kerning with other features. A lookup in both applies once and counts as kerning. */
-    static Optional<GposPositioning> combine(
-            Optional<GposPositioning> kerning, Optional<GposPositioning> features) {
-        if (kerning.isEmpty() || features.isEmpty()) {
-            return kerning.or(() -> features);
+    /**
+     * Combines two different parts, such as the kerning with other features or with marks. All lookups apply in the
+     * order of the font. A lookup in both parts applies once, and counts as kerning if it does so in either of them.
+     */
+    static Optional<GposPositioning> combine(Optional<GposPositioning> first, Optional<GposPositioning> second) {
+        if (first.isEmpty() || second.isEmpty()) {
+            return first.or(() -> second);
         }
-        SortedMap<Integer, Lookup> lookups = new TreeMap<>(features.get().lookups);
-        lookups.putAll(kerning.get().lookups);
-        return Optional.of(new GposPositioning(lookups, kerning.get().kerning, features.get().features));
+        SortedMap<Integer, Lookup> lookups = new TreeMap<>(first.get().lookups);
+        lookups.putAll(second.get().lookups);
+        BitSet kerning = (BitSet) first.get().kerning.clone();
+        kerning.or(second.get().kerning);
+        Map<String, BitSet> features = new HashMap<>(first.get().features);
+        features.putAll(second.get().features);
+        return Optional.of(new GposPositioning(
+                lookups, kerning, features, first.get().marks.or(() -> second.get().marks)));
     }
 
-    /** Returns the supported lookups that can match any glyph. */
+    /** Returns the lookups of the supported types that can match any glyph. */
     private static SortedMap<Integer, Lookup> readLookups(
-            LayoutTable gpos, Optional<GdefTable> gdef, BitSet indexes, LayoutBudget budget)
+            LayoutTable gpos, Optional<GdefTable> gdef, BitSet indexes, IntPredicate isSupported, LayoutBudget budget)
             throws FontFormatException {
         SortedMap<Integer, Lookup> lookups = new TreeMap<>();
         for (int index : indexes.stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);
             budget.useHeader(lookup);
-            Optional<LookupSubtables> opened = LookupSubtables.open(
-                    lookup, EXTENSION, type -> type == SINGLE_ADJUSTMENT || type == PAIR_ADJUSTMENT, budget);
-            if (opened.isEmpty()) {
-                continue;
+            Optional<LookupSubtables> opened = LookupSubtables.open(lookup, EXTENSION, isSupported, budget);
+            if (opened.isEmpty() || opened.get().readers().isEmpty()) {
+                continue; // Extensions without any subtables do not even have a supported type.
             }
-            if (opened.get().type() == SINGLE_ADJUSTMENT) {
-                List<SingleAdjustment> subtables = new ArrayList<>();
-                for (FontReader reader : opened.get().readers()) {
-                    SingleAdjustment subtable = SingleAdjustment.read(reader, budget);
-                    if (subtable.coverage.size() > 0) {
-                        subtables.add(subtable);
+            List<FontReader> readers = opened.get().readers();
+            boolean isExtension = lookup.type() == EXTENSION;
+            switch (opened.get().type()) {
+                case SINGLE_ADJUSTMENT -> {
+                    List<SingleAdjustment> subtables = new ArrayList<>();
+                    for (FontReader reader : readers) {
+                        SingleAdjustment subtable = SingleAdjustment.read(reader, budget);
+                        if (subtable.coverage.size() > 0) {
+                            subtables.add(subtable);
+                        }
+                    }
+                    if (!subtables.isEmpty()) {
+                        lookups.put(index, new SingleLookup(GlyphFilter.create(lookup, gdef, budget), subtables));
                     }
                 }
-                if (!subtables.isEmpty()) {
-                    lookups.put(index, new SingleLookup(GlyphFilter.create(lookup, gdef, budget), subtables));
+                case PAIR_ADJUSTMENT -> {
+                    List<IndexedSubtable> subtables = readPairSubtables(readers, budget);
+                    if (!subtables.isEmpty()) {
+                        lookups.put(index, new PairLookup(
+                                index, isExtension, GlyphFilter.create(lookup, gdef, budget), subtables));
+                    }
                 }
-            } else {
-                List<IndexedSubtable> subtables = readPairSubtables(opened.get().readers(), budget);
-                if (!subtables.isEmpty()) {
-                    lookups.put(index, new PairLookup(
-                            index, lookup.type() == EXTENSION, GlyphFilter.create(lookup, gdef, budget), subtables));
+                case MARK_TO_BASE -> {
+                    List<MarkSubtable> subtables = new ArrayList<>();
+                    for (int i = 0; i < readers.size(); i++) {
+                        MarkSubtable subtable = MarkSubtable.read(readers.get(i), i, budget);
+                        if (subtable.marks.size() > 0 && subtable.bases.size() > 0) {
+                            subtables.add(subtable);
+                        }
+                    }
+                    if (!subtables.isEmpty()) {
+                        lookups.put(index, new MarkLookup(
+                                index, isExtension, GlyphFilter.create(lookup, gdef, budget), subtables));
+                    }
                 }
+                default -> throw new AssertionError("Unexpected lookup type " + opened.get().type());
             }
         }
         return lookups;
@@ -162,25 +227,51 @@ final class GposPositioning {
 
     /**
      * Returns the tags of the selected features that have any supported lookup, see {@link Substitutions#features()}.
-     * This does not tell which glyphs they affect. The kerning is not one of them.
+     * This does not tell which glyphs they affect. The kerning is not one of them, and neither are the marks.
      */
     Set<String> features() {
         return Set.copyOf(features.keySet());
+    }
+
+    /** Tells whether marks are attached to base glyphs, and have no width. This does not depend on the text. */
+    boolean attachesMarks() {
+        return marks.isPresent();
+    }
+
+    /**
+     * Attachment of a mark to a base glyph.
+     *
+     * @param base           index of the base glyph in the run
+     * @param baseYPlacement vertical placement of the base glyph from the lookups before the attachment. The mark does
+     *                       not follow it any further after that, unlike in the direction of the line.
+     */
+    record Attachment(int base, MarkAttachment.Anchors anchors, long baseYPlacement) {
+
+        /** Returns the distance from the baseline to the origin of the mark, without any values of later lookups. */
+        long yPlacement() {
+            return baseYPlacement + anchors.base().y() - anchors.mark().y();
+        }
     }
 
     /**
      * Sums of the values from all lookups for each glyph of a run.
      *
      * @param kerning           values from the {@code kern} feature
-     * @param positioning       values from the other features
+     * @param positioning       values from the other features, including adjustments of the {@code mark} feature
      * @param effectiveFeatures those of the {@link #features()} with a lookup that has a value other than zero for any
      *                          glyph. If several features share the lookup, all of them count, also with the kerning.
+     * @param attachments       attachment of each glyph, or null for those that are not attached. It replaces any
+     *                          placement from earlier lookups, so both kinds of values only have that of later ones.
+     * @param marks             glyphs that have no width of their own, because marks are attached. Their values
+     *                          do not have an advance either.
      */
-    record Adjustments(ValueRecord[] kerning, ValueRecord[] positioning, Set<String> effectiveFeatures) {
+    record Adjustments(
+            ValueRecord[] kerning, ValueRecord[] positioning, Set<String> effectiveFeatures, Attachment[] attachments,
+            BitSet marks) {
 
         /** Creates the result for a number of glyphs that nothing adjusts. */
         static Adjustments none(int count) {
-            return new Adjustments(zeros(count), zeros(count), Set.of());
+            return new Adjustments(zeros(count), zeros(count), Set.of(), new Attachment[count], new BitSet());
         }
 
         private static ValueRecord[] zeros(int count) {
@@ -195,21 +286,28 @@ final class GposPositioning {
         return adjustments(glyphIds, _ -> {});
     }
 
+    /** Applies all lookups to glyphs that all come from different characters. */
+    Adjustments adjustments(int[] glyphIds, Consumer<PairAdjustment> trace) throws FontFormatException {
+        return adjustments(glyphIds, new BitSet(), trace);
+    }
+
     /**
      * Applies all lookups to the glyphs of a run, which are listed from left to right after any substitutions.
      *
-     * @param trace receives every pair that a lookup of the kerning matches, in the order of application, even if its
-     *              values are zero. Single adjustments and other features are not reported.
+     * @param continuations glyphs that were expanded from the same one as the glyph before them. A mark only belongs to
+     *                      them if they have anchors of their own, and otherwise to the first glyph of the expansion.
+     * @param trace         receives every pair that a lookup of the kerning matches, in the order of application, even
+     *                      if its values are zero. Single adjustments and other features are not reported.
      */
-    Adjustments adjustments(int[] glyphIds, Consumer<PairAdjustment> trace) throws FontFormatException {
-        ValueRecord[] kerningTotals = Adjustments.zeros(glyphIds.length);
-        ValueRecord[] positioningTotals = Adjustments.zeros(glyphIds.length);
+    Adjustments adjustments(int[] glyphIds, BitSet continuations, Consumer<PairAdjustment> trace)
+            throws FontFormatException {
+        Run run = new Run(glyphIds, continuations, marks);
         BitSet effective = new BitSet();
         for (var entry : lookups.entrySet()) {
             int index = entry.getKey();
             boolean isKerning = kerning.get(index);
             effective.set(index, entry.getValue().apply(
-                    glyphIds, isKerning ? kerningTotals : positioningTotals, isKerning ? trace : _ -> {}));
+                    run, isKerning ? run.kerning : run.positioning, isKerning ? trace : _ -> {}));
         }
         Set<String> effectiveFeatures = new HashSet<>();
         features.forEach((feature, indexes) -> {
@@ -217,25 +315,73 @@ final class GposPositioning {
                 effectiveFeatures.add(feature);
             }
         });
-        return new Adjustments(kerningTotals, positioningTotals, Set.copyOf(effectiveFeatures));
+        return new Adjustments(
+                run.kerning, run.positioning, Set.copyOf(effectiveFeatures), run.attachments, run.marks);
+    }
+
+    /** Glyphs of a run with the results of the lookups so far. */
+    private static final class Run {
+
+        private final int[] glyphIds;
+        private final BitSet continuations;
+        private final BitSet marks = new BitSet(); // only if they are attached
+        private final ValueRecord[] kerning;
+        private final ValueRecord[] positioning;
+        private final Attachment[] attachments;
+
+        Run(int[] glyphIds, BitSet continuations, Optional<IntPredicate> isMark) {
+            this.glyphIds = glyphIds;
+            this.continuations = continuations;
+            kerning = Adjustments.zeros(glyphIds.length);
+            positioning = Adjustments.zeros(glyphIds.length);
+            attachments = new Attachment[glyphIds.length];
+            if (isMark.isPresent()) {
+                for (int i = 0; i < glyphIds.length; i++) {
+                    if (isMark.get().test(glyphIds[i])) {
+                        marks.set(i);
+                    }
+                }
+            }
+        }
+
+        /** Returns the part of a value that applies to a glyph, since the advance of marks is always zero. */
+        ValueRecord effective(int index, ValueRecord value) {
+            return marks.get(index) && value.xAdvance() != 0
+                    ? new ValueRecord(value.xPlacement(), value.yPlacement(), 0) : value;
+        }
+
+        /** Tells whether the glyph before belongs to the same expansion. Marks in between separate its parts. */
+        boolean continuesExpansion(int index) {
+            return index > 0 && continuations.get(index) && !marks.get(index - 1);
+        }
+
+        void attach(int mark, int base, MarkAttachment.Anchors anchors) {
+            long yPlacement = (long) kerning[base].yPlacement() + positioning[base].yPlacement()
+                    + (attachments[base] == null ? 0 : attachments[base].yPlacement());
+            attachments[mark] = new Attachment(base, anchors, yPlacement);
+            for (ValueRecord[] totals : List.of(kerning, positioning)) {
+                totals[mark] = new ValueRecord(0, 0, totals[mark].xAdvance());
+            }
+        }
     }
 
     private sealed interface Lookup {
 
         /**
-         * Goes over the run once and adds the values to the totals.
+         * Goes over the run once and adds the values to the totals, or attaches marks.
          *
          * @param trace receives the pairs, if there are any
-         * @return whether any value is not zero
+         * @return whether any value is not zero, or any mark is attached
          */
-        boolean apply(int[] glyphIds, ValueRecord[] totals, Consumer<PairAdjustment> trace) throws FontFormatException;
+        boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace) throws FontFormatException;
     }
 
     private record SingleLookup(GlyphFilter filter, List<SingleAdjustment> subtables) implements Lookup {
 
         @Override
-        public boolean apply(int[] glyphIds, ValueRecord[] totals, Consumer<PairAdjustment> trace)
+        public boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace)
                 throws FontFormatException {
+            int[] glyphIds = run.glyphIds;
             boolean isEffective = false;
             for (int i = 0; i < glyphIds.length; i++) {
                 if (filter.skips(glyphIds[i])) {
@@ -244,8 +390,9 @@ final class GposPositioning {
                 for (SingleAdjustment subtable : subtables) {
                     Optional<ValueRecord> value = subtable.find(glyphIds[i]);
                     if (value.isPresent()) { // hides the later subtables, even if it is zero
-                        totals[i] = totals[i].plus(value.get());
-                        isEffective |= !value.get().equals(ValueRecord.ZERO);
+                        ValueRecord effective = run.effective(i, value.get());
+                        totals[i] = totals[i].plus(effective);
+                        isEffective |= !effective.equals(ValueRecord.ZERO);
                         break;
                     }
                 }
@@ -299,8 +446,9 @@ final class GposPositioning {
             implements Lookup {
 
         @Override
-        public boolean apply(int[] glyphIds, ValueRecord[] totals, Consumer<PairAdjustment> trace)
+        public boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace)
                 throws FontFormatException {
+            int[] glyphIds = run.glyphIds;
             boolean isEffective = false;
             int left = -1;
             for (int right = 0; right < glyphIds.length; right++) {
@@ -311,7 +459,7 @@ final class GposPositioning {
                     left = right;
                     continue;
                 }
-                Optional<PairAdjustment> found = find(glyphIds, left, right);
+                Optional<PairAdjustment> found = find(run, left, right);
                 if (found.isPresent()) {
                     PairAdjustment pair = found.get();
                     trace.accept(pair);
@@ -330,12 +478,13 @@ final class GposPositioning {
         }
 
         /** Returns the values from the first subtable that has the pair, even if they are all zero. */
-        private Optional<PairAdjustment> find(int[] glyphIds, int left, int right) throws FontFormatException {
+        private Optional<PairAdjustment> find(Run run, int left, int right) throws FontFormatException {
             for (IndexedSubtable indexed : subtables) {
-                Optional<PairValues> found = indexed.subtable().find(glyphIds[left], glyphIds[right]);
+                Optional<PairValues> found = indexed.subtable().find(run.glyphIds[left], run.glyphIds[right]);
                 if (found.isPresent()) {
                     PairValues values = found.get();
-                    return Optional.of(new PairAdjustment(left, right, values.left(), values.right(),
+                    return Optional.of(new PairAdjustment(left, right, run.effective(left, values.left()),
+                            values.right().map(value -> run.effective(right, value)),
                             new PairAdjustment.GposSource(index, indexed.index(), isExtension, values.classes())));
                 }
             }
@@ -516,6 +665,162 @@ final class GposPositioning {
             long offset = ((long) leftClass * rightCount + rightClass) * size;
             return Optional.of(PairValues.read(matrix.slice(offset, size, "pair values"), leftFormat, rightFormat,
                     Optional.of(new PairAdjustment.ClassPair(leftClass, rightClass))));
+        }
+    }
+
+    private record MarkLookup(int index, boolean isExtension, GlyphFilter filter, List<MarkSubtable> subtables)
+            implements Lookup {
+
+        /** Tells whether any subtable has an anchor for this glyph as a mark. */
+        boolean hasMark(int glyphId) {
+            return subtables.stream().anyMatch(subtable -> subtable.marks.index(glyphId) != CoverageTable.NOT_COVERED);
+        }
+
+        @Override
+        public boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace)
+                throws FontFormatException {
+            boolean isEffective = false;
+            // Consecutive marks have the same base. Each subtable looks for it only once, so the time does not depend
+            // on how many parts it has to go back.
+            int[] starts = new int[subtables.size()];
+            int[] bases = new int[subtables.size()];
+            Arrays.fill(starts, -1);
+            int start = -1; // closest preceding non-mark, even if this lookup skips it
+            for (int i = 1; i < run.glyphIds.length; i++) {
+                if (!run.marks.get(i - 1)) {
+                    start = i - 1;
+                }
+                if (start < 0 || filter.skips(run.glyphIds[i])) {
+                    continue;
+                }
+                for (int j = 0; j < subtables.size(); j++) {
+                    MarkSubtable subtable = subtables.get(j);
+                    int mark = subtable.marks.index(run.glyphIds[i]);
+                    if (mark == CoverageTable.NOT_COVERED) {
+                        continue;
+                    }
+                    if (starts[j] != start) {
+                        starts[j] = start;
+                        bases[j] = subtable.findBase(run, start);
+                    }
+                    int base = subtable.bases.index(run.glyphIds[bases[j]]);
+                    Optional<MarkAttachment.Anchors> anchors = base == CoverageTable.NOT_COVERED
+                            ? Optional.empty() : subtable.anchors(mark, base, index, isExtension);
+                    if (anchors.isPresent()) {
+                        run.attach(i, bases[j], anchors.get());
+                        isEffective = true;
+                        break;
+                    }
+                }
+            }
+            return isEffective;
+        }
+    }
+
+    /**
+     * Attachments of marks to base glyphs. Every mark has one anchor and belongs to a class. Every base glyph can have
+     * an anchor for each class.
+     *
+     * @param index       index in the lookup
+     * @param marks       marks in the order of the records
+     * @param bases       base glyphs in the order of the matrix
+     * @param markArray   table that the offsets in the records are relative to
+     * @param markRecords class and offset of the anchor for each mark
+     * @param baseArray   table that the offsets in the matrix are relative to
+     * @param matrix      offsets of the anchors for each base glyph and class, or 0 if there is none
+     */
+    private record MarkSubtable(
+            int index, CoverageTable marks, CoverageTable bases, int classCount, FontReader markArray,
+            FontReader markRecords, FontReader baseArray, FontReader matrix) {
+
+        static MarkSubtable read(FontReader table, int index, LayoutBudget budget) throws FontFormatException {
+            int format = table.readUInt16();
+            if (format != 1) {
+                throw table.error(0, "unsupported mark attachment format " + format);
+            }
+            int marksOffset = table.readUInt16();
+            int basesOffset = table.readUInt16();
+            int classCount = table.readUInt16();
+            int markArrayOffset = table.readUInt16();
+            int baseArrayOffset = table.readUInt16();
+            int headerSize = table.position();
+            budget.useBytes(headerSize);
+            CoverageTable marks = budget.readCoverage(
+                    LayoutTable.open(table, marksOffset, headerSize, "mark coverage"));
+            CoverageTable bases = budget.readCoverage(
+                    LayoutTable.open(table, basesOffset, headerSize, "base coverage"));
+
+            FontReader markArray = LayoutTable.open(table, markArrayOffset, headerSize, "mark array");
+            int markCount = markArray.readUInt16();
+            FontReader markRecords = markArray.readSlice(markCount * 4L, "mark records");
+            budget.useBytes(markArray.position());
+            if (marks.size() > markCount) {
+                throw markArray.error(marks.size() + " marks are covered, but there are only " + markCount);
+            }
+            FontReader baseArray = LayoutTable.open(table, baseArrayOffset, headerSize, "base array");
+            int baseCount = baseArray.readUInt16();
+            FontReader matrix = baseArray.readSlice((long) baseCount * classCount * 2, "base anchors");
+            budget.useBytes(baseArray.position());
+            if (bases.size() > baseCount) {
+                throw baseArray.error(bases.size() + " base glyphs are covered, but there are only " + baseCount);
+            }
+
+            MarkSubtable subtable = new MarkSubtable(
+                    index, marks, bases, classCount, markArray, markRecords, baseArray, matrix);
+            subtable.checkAnchors(budget);
+            return subtable;
+        }
+
+        /** Reads all anchors once. They are not stored, because a line only needs a few of them. */
+        private void checkAnchors(LayoutBudget budget) throws FontFormatException {
+            FontReader records = markRecords.sliceFrom(0, "mark records");
+            for (int i = 0; i < marks.size(); i++) {
+                int markClass = records.readUInt16();
+                if (markClass >= classCount) {
+                    throw records.error(4 * i, "class " + markClass + " of mark " + i
+                            + " is out of range, class count is " + classCount);
+                }
+                checkAnchor(markArray, records.readUInt16(), budget);
+            }
+            FontReader offsets = matrix.sliceFrom(0, "base anchors");
+            for (long i = (long) bases.size() * classCount; i > 0; i--) {
+                int offset = offsets.readUInt16();
+                if (offset != 0) {
+                    checkAnchor(baseArray, offset, budget);
+                }
+            }
+        }
+
+        private static void checkAnchor(FontReader array, int offset, LayoutBudget budget) throws FontFormatException {
+            FontReader anchor = LayoutTable.open(array, offset, array.position(), "anchor");
+            MarkAttachment.Anchor.read(anchor);
+            budget.useBytes(anchor.position());
+        }
+
+        /**
+         * Returns the base glyph for marks after a glyph. This is the glyph itself, unless it is a later part of an
+         * expansion and has no anchors here.
+         */
+        int findBase(Run run, int start) {
+            int base = start;
+            while (run.continuesExpansion(base)
+                    && bases.index(run.glyphIds[base]) == CoverageTable.NOT_COVERED) {
+                base--;
+            }
+            return base;
+        }
+
+        /** Returns the anchors of two glyphs, or empty if the base glyph has none for the class of the mark. */
+        Optional<MarkAttachment.Anchors> anchors(int mark, int base, int lookup, boolean isExtension)
+                throws FontFormatException {
+            FontReader record = markRecords.slice(4L * mark, 4, "mark record");
+            int markClass = record.readUInt16();
+            int markOffset = record.readUInt16();
+            int baseOffset = matrix.slice(2 * ((long) base * classCount + markClass), 2, "base anchor").readUInt16();
+            return baseOffset == 0 ? Optional.empty() : Optional.of(new MarkAttachment.Anchors(
+                    MarkAttachment.Anchor.read(baseArray.sliceFrom(baseOffset, "base anchor")),
+                    MarkAttachment.Anchor.read(markArray.sliceFrom(markOffset, "mark anchor")),
+                    markClass, lookup, index, isExtension));
         }
     }
 }

@@ -46,6 +46,10 @@ enum Overlay {
                     + " Needs kerning and a selected glyph or pair.", ViewMode.TEXT),
     LINE_ORIGINS("Ideal and snapped origins", new Color(0xC22F63), false,
             "Rings are ideal glyph origins. Dots are the resolved ones where the glyphs are drawn.", ViewMode.TEXT),
+    MARK_ATTACHMENTS("Mark attachments", new Color(0xA21CAF), true,
+            "Hollow diamonds are anchors of base glyphs, and filled ones those of their marks, where the glyphs are"
+                    + " drawn. For the selected glyph, lines connect them to the origins. Needs marks to be attached.",
+            ViewMode.TEXT),
     LOGICAL_BOUNDS("Logical bounds", new Color(0x1D66D6), true,
             "From the start of the line to the end of its advance width, and from the ascender to the descender",
             ViewMode.TEXT),

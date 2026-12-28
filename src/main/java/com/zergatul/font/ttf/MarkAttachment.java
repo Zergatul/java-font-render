@@ -1,0 +1,49 @@
+package com.zergatul.font.ttf;
+
+/**
+ * How a mark is attached to its base glyph. The mark is moved so that both anchors are at the same place. If later
+ * lookups move the mark again, or the base glyph up or down, the anchors are apart by exactly this distance. Several
+ * marks can have the same base, and do not take each other into account.
+ *
+ * @param base       index of the base glyph in the line, which always comes earlier in the same run
+ * @param anchors    where the glyphs meet
+ * @param xPlacement distance from the pen position of the mark to its origin due to the attachment alone, usually to
+ *                   the left. It makes up for all advances since the base glyph, and includes the placement of the
+ *                   latter.
+ * @param yPlacement distance from the baseline to the origin due to the attachment alone, positive up. It includes the
+ *                   placement of the base glyph before the attachment.
+ */
+record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement) {
+
+    /**
+     * Point in font units, relative to the origin of its glyph and with y pointing up.
+     *
+     * <p>Contour points for hinted outlines (format 2) and corrections for certain sizes or variable fonts (format 3)
+     * are not used, only the coordinates that every format has.
+     */
+    record Anchor(int x, int y) {
+
+        /** Reads the anchor from a reader positioned at its start. */
+        static Anchor read(FontReader table) throws FontFormatException {
+            int format = table.readUInt16();
+            Anchor anchor = new Anchor(table.readInt16(), table.readInt16());
+            switch (format) {
+                case 1 -> {}
+                case 2 -> table.skip(2); // index of the contour point
+                case 3 -> table.skip(4); // offsets of device or variation tables
+                default -> throw table.error(0, "unsupported anchor format " + format);
+            }
+            return anchor;
+        }
+    }
+
+    /**
+     * Anchors of both glyphs and the place in {@code GPOS} where they come from.
+     *
+     * @param markClass   class of the mark in the subtable, which selects one of several anchors of the base glyph
+     * @param lookup      index in the lookup list
+     * @param subtable    index in the lookup
+     * @param isExtension whether the lookup refers to its subtables through extensions
+     */
+    record Anchors(Anchor base, Anchor mark, int markClass, int lookup, int subtable, boolean isExtension) {}
+}

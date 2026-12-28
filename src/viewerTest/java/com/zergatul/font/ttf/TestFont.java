@@ -171,6 +171,20 @@ final class TestFont {
                 1, 12, 7, 0, 1, 18, 1, 1, left, 1, right, xPlacement, yPlacement, xAdvance));
     }
 
+    /**
+     * Attaches a mark to a base glyph in Latin text, and classifies it as a mark. All of the coordinates are those of
+     * the anchors. It can only be used once.
+     */
+    TestFont mark(int mark, int markX, int markY, int base, int baseX, int baseY) {
+        tables.put("GDEF", shorts(1, 0, 12, 0, 0, 0, 1, mark, 1, 3)); // version, offset of the classes, one of them
+        return feature("GPOS", positions, "mark", shorts(
+                4, 0, 1, 8, // one subtable for marks and base glyphs
+                1, 12, 18, 1, 24, 36, // format 1 with one class
+                1, 1, mark, 1, 1, base, // coverage tables
+                1, 0, 6, 1, markX, markY, // one mark with its class and anchor
+                1, 4, 1, baseX, baseY)); // one base glyph with its anchor
+    }
+
     private TestFont feature(String tag, ByteBuffer data) {
         return feature("GSUB", substitutions, tag, data);
     }

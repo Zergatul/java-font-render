@@ -15,15 +15,19 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -34,9 +38,9 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Compares the kerning, substitutions and other positions of lines with HarfBuzz, see {@link KerningDiff}. The
- * generated fonts cover what the library supports. The installed ones show whether this is enough for real fonts, using
- * characters that need no other shaping.
+ * Compares the kerning, substitutions, attached marks and other positions of lines with HarfBuzz, see
+ * {@link KerningDiff}. The generated fonts cover what the library supports. The installed ones show whether this is
+ * enough for real fonts, using characters that need no other shaping.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class HarfBuzzComparisonTest {
@@ -56,6 +60,13 @@ class HarfBuzzComparisonTest {
             "calibriz.ttf", "cambria.ttc", "comic.ttf", "consola.ttf", "constan.ttf", "corbel.ttf", "georgia.ttf",
             "impact.ttf", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "segoeui.ttf", "times.ttf",
             "trebuc.ttf", "verdana.ttf", "YuGothR.ttc");
+
+    /** Fonts that attach marks in different ways. The marks of the ones with a fixed width are as wide as letters. */
+    private static final List<String> MARK_FONTS = List.of(
+            "CascadiaCode.ttf", "Candara.ttf", "Gabriola.ttf", "SegUIVar.ttf", "SitkaVF.ttf", "arial.ttf", "ariali.ttf",
+            "bahnschrift.ttf", "calibri.ttf", "cambria.ttc", "consola.ttf", "constan.ttf", "corbel.ttf", "cour.ttf",
+            "ebrima.ttf", "micross.ttf", "segoeui.ttf", "segoeuii.ttf", "sylfaen.ttf", "tahoma.ttf", "times.ttf",
+            "timesbi.ttf", "verdana.ttf");
 
     private static final Substitutions DISCRETIONARY = Substitutions.NONE.withDiscretionaryLigatures(true);
     private static final Substitutions TABULAR = Substitutions.NONE.with(FigureSpacing.TABULAR);
@@ -81,6 +92,12 @@ class HarfBuzzComparisonTest {
     /** The same for substitutions. */
     private enum SubstitutionCase {
         SINGLE, LIGATURE, LONG_LIGATURE, SKIPPED_GLYPH, SKIPPED_BY_SEVERAL, KERNED_LIGATURE
+    }
+
+    /** The same for marks. */
+    private enum MarkCase {
+        ATTACHED, NOT_ATTACHED, SEVERAL_MARKS, EXTENSION, LATER_SUBTABLE, LATER_CLASS, ATTACHED_BASE_GLYPH,
+        MOVED_BASE_GLYPH, MOVED_AFTER_ATTACHMENT, LIGATURE, SUBSTITUTED_MARK, FIRST_PART, LATER_PART, KERNED_ACROSS
     }
 
     private static HbShape harfBuzz;
@@ -386,6 +403,135 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    static LongStream markSeeds() {
+        return LongStream.rangeClosed(1, 300);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("markSeeds")
+    void generatedMarks(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("marks-" + seed + ".ttf"), random.markFont(false));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        Substitutions substitutions = positioningCombination(seed);
+        comparison.compare(texts, Kerning.GPOS, substitutions, MarkPositioning.GPOS, "en",
+                LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS, "de", "DEU ");
+        // The other lookups are the same without the marks.
+        comparison.compare(texts, Kerning.AUTO, substitutions, MarkPositioning.NONE, "en",
+                LayoutTable.DEFAULT_LANGUAGE);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 })
+    void generatedMarksWithLegacyKerning(long seed) throws IOException {
+        int attached = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(directory.resolve("legacy-marks-" + variant + ".ttf"), random.markFont(true));
+            List<String> texts = commonTexts(random);
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            comparison.compare(texts, Kerning.AUTO, positioningCombination(variant), MarkPositioning.GPOS, "en",
+                    LayoutTable.DEFAULT_LANGUAGE);
+            assertEquals(Kerning.LEGACY, comparison.used);
+            attached += comparison.attached;
+        }
+        assertTrue(attached > 0);
+    }
+
+    /** Without classes in the font, HarfBuzz looks at the characters, and the library at the anchors. */
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 })
+    void generatedMarksWithoutClasses(long seed) throws IOException {
+        int attached = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(
+                    directory.resolve("unclassified-" + variant + ".ttf"), random.unclassifiedMarkFont());
+            List<String> texts = commonTexts(random);
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            for (Kerning kerning : List.of(Kerning.NONE, Kerning.GPOS)) {
+                comparison.compare(texts, kerning, Substitutions.NONE, MarkPositioning.GPOS, "en",
+                        LayoutTable.DEFAULT_LANGUAGE);
+                attached += comparison.attached;
+            }
+        }
+        assertTrue(attached > 0);
+    }
+
+    @Test
+    void generatedFontsCoverAllMarks() throws IOException {
+        Map<MarkCase, Integer> fonts = new TreeMap<>();
+        for (long seed : markSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            ScaledFont font = new ScaledFont(new FontFile(new FontReader(random.markFont(false))).face(0), 16);
+            Set<MarkCase> found = EnumSet.noneOf(MarkCase.class);
+            for (String text : commonTexts(random)) {
+                List<PairAdjustment> trace = new ArrayList<>();
+                addCases(TextLine.layOut(font, FontFallback.NONE, text, Kerning.GPOS, positioningCombination(seed),
+                        MarkPositioning.GPOS, "latn", "dflt", trace::add), trace, found);
+            }
+            found.forEach(name -> fonts.merge(name, 1, Integer::sum));
+        }
+        for (MarkCase name : MarkCase.values()) {
+            assertTrue(fonts.getOrDefault(name, 0) >= 30, name + " in " + fonts);
+        }
+    }
+
+    private static void addCases(TextLine line, List<PairAdjustment> trace, Set<MarkCase> found) {
+        BitSet bases = new BitSet();
+        for (int i = 0; i < line.glyphs().size(); i++) {
+            TextLine.LineGlyph glyph = line.glyphs().get(i);
+            if (glyph.attachment().isEmpty()) {
+                if (glyph.isZeroWidthMark()) {
+                    found.add(MarkCase.NOT_ATTACHED);
+                }
+                continue;
+            }
+            MarkAttachment attachment = glyph.attachment().get();
+            MarkAttachment.Anchors anchors = attachment.anchors();
+            TextLine.LineGlyph base = line.glyphs().get(attachment.base());
+            found.add(MarkCase.ATTACHED);
+            if (bases.get(attachment.base())) {
+                found.add(MarkCase.SEVERAL_MARKS);
+            }
+            bases.set(attachment.base());
+            if (anchors.isExtension()) {
+                found.add(MarkCase.EXTENSION);
+            }
+            if (anchors.subtable() > 0) {
+                found.add(MarkCase.LATER_SUBTABLE);
+            }
+            if (anchors.markClass() > 0) {
+                found.add(MarkCase.LATER_CLASS);
+            }
+            if (!glyph.isZeroWidthMark()) {
+                found.add(MarkCase.ATTACHED_BASE_GLYPH);
+            }
+            if (base.xPlacement() != 0) {
+                found.add(MarkCase.MOVED_BASE_GLYPH);
+            }
+            if (glyph.xPlacement() != attachment.xPlacement()) {
+                found.add(MarkCase.MOVED_AFTER_ATTACHMENT);
+            }
+            if (base.isLigature()) {
+                found.add(MarkCase.LIGATURE);
+            }
+            if (glyph.isSubstituted()) {
+                found.add(MarkCase.SUBSTITUTED_MARK);
+            }
+            if (base.isExpanded()) {
+                boolean isLastPart = !line.glyphs().get(attachment.base() + 1).characters().equals(base.characters());
+                found.add(isLastPart ? MarkCase.LATER_PART : MarkCase.FIRST_PART);
+            }
+        }
+        if (trace.stream().anyMatch(pair -> pair.leftValue().xAdvance() != 0 && line.glyphs().subList(
+                pair.left() + 1, pair.right()).stream().anyMatch(glyph -> glyph.attachment().isPresent()))) {
+            found.add(MarkCase.KERNED_ACROSS);
+        }
+    }
+
     /** Goes through all combinations except for the one without any feature, which leaves out the required one. */
     private static Substitutions positioningCombination(long index) {
         return smallCapsCombination(1 + index % 143);
@@ -540,6 +686,197 @@ class HarfBuzzComparisonTest {
             compared = true;
         }
         Assumptions.assumeTrue(compared, "No TrueType face maps any of the test characters");
+    }
+
+    static List<Path> markFonts() throws IOException {
+        return installedFonts(MARK_FONTS);
+    }
+
+    /**
+     * Compares letters that are followed by one or two marks. HarfBuzz composes characters if it can, and sorts marks,
+     * while the library never changes the text. Only sequences that are the same in both cases are used here.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("markFonts")
+    void installedMarks(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (!hasComparableMarks(font.directory(i), face)) {
+                continue;
+            }
+            List<String> texts = markedTexts(face);
+            if (texts.isEmpty()) {
+                continue;
+            }
+            Comparison comparison = new Comparison(file, font, i);
+            comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS, "en", "ENG ");
+            assertAttached(comparison);
+            comparison.compare(texts, Kerning.AUTO, Substitutions.NONE, MarkPositioning.GPOS, "en", "ENG ");
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face has comparable marks for Latin");
+    }
+
+    /**
+     * Compares all marks and up to 3000 other glyphs, including those of other scripts and those that no character
+     * has. The font is copied with a character for private use for each glyph, so there is nothing to compose. This is
+     * how letters with an accent are compared that also exist as a single character.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("markFonts")
+    void installedMarkGlyphs(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (!hasComparableMarks(font.directory(i), face)) {
+                continue;
+            }
+            Path copy = Files.write(directory.resolve("glyphs-" + i + ".ttf"), withPrivateCharacters(
+                    font.directory(i), face.numGlyphs()));
+            Comparison comparison = new Comparison(copy, new FontFile(FontReader.open(copy)), 0);
+            List<String> texts = markedGlyphs(font.directory(i), face);
+            comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS, "en", "ENG ");
+            assertAttached(comparison);
+            comparison.compare(texts, Kerning.AUTO, Substitutions.NONE, MarkPositioning.GPOS, "en", "ENG ");
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face has comparable marks for Latin");
+    }
+
+    /** Other fonts can have anchors for certain symbols or scripts only, so this is not required of them. */
+    private static void assertAttached(Comparison comparison) {
+        assertTrue(comparison.attached > 0 || System.getProperty("comparisonFonts") != null, "No mark is attached");
+    }
+
+    /** Tells whether the face attaches marks to base glyphs, and has nothing else in the feature for them. */
+    private static boolean hasComparableMarks(TableDirectory font, FontFace face) throws FontFormatException {
+        if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE || font.find(LayoutTable.GPOS_TAG).isEmpty()
+                || font.find(GdefTable.TAG).isEmpty()) {
+            return false;
+        }
+        LayoutTable gpos = LayoutTable.read(font.open(LayoutTable.GPOS_TAG));
+        Set<Integer> types = lookupTypes(gpos, gpos.lookupIndexes("latn", "ENG ", "mark"));
+        if (!types.contains(4) || !Set.of(1, 2, 4).containsAll(types)) {
+            return false;
+        }
+        assertTrue(face.gposMarks("latn", "ENG ").isPresent(), "The marks of this font cannot be used");
+        return true;
+    }
+
+    /** Creates texts with different letters, so that these can also be kerned across the marks. */
+    private static List<String> markedTexts(FontFace face) {
+        String letters = characters(face, IntStream.concat(IntStream.rangeClosed('A', 0x17F), IntStream.concat(
+                IntStream.rangeClosed(0x1E00, 0x1EFF), IntStream.of(0x237, 0x25CC)))
+                .filter(codePoint -> Character.isLetter(codePoint) || codePoint == 0x25CC));
+        // The grapheme joiner is left out because HarfBuzz hides it.
+        String marks = characters(face, IntStream.rangeClosed(0x300, 0x36F).filter(codePoint -> codePoint != 0x34F));
+        List<String> texts = new ArrayList<>();
+        Random random = new Random(1);
+        for (int i = 0; i < marks.length(); i++) {
+            StringBuilder single = new StringBuilder();
+            StringBuilder several = new StringBuilder();
+            for (int j = 0; j < letters.length(); j++) {
+                String cluster = letters.substring(j, j + 1) + marks.charAt(i);
+                if (isUnchanged(cluster)) {
+                    single.append(cluster);
+                }
+                cluster += marks.charAt(random.nextInt(marks.length()));
+                if (random.nextInt(4) == 0 && isUnchanged(cluster)) {
+                    several.append(cluster).append(letters.charAt(random.nextInt(letters.length())));
+                }
+            }
+            texts.addAll(Stream.of(single, several).map(StringBuilder::toString)
+                    .filter(text -> !text.isEmpty() && isUnchanged(text)).toList());
+        }
+        return texts;
+    }
+
+    private static boolean isUnchanged(String text) {
+        return Normalizer.isNormalized(text, Normalizer.Form.NFC);
+    }
+
+    private static final int FIRST_PRIVATE = 0xF0000; // stands for glyph 0
+
+    /** Creates texts for {@link #withPrivateCharacters}, where every mark follows some letters and other glyphs. */
+    private static List<String> markedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
+        GdefTable gdef = GdefTable.read(font.open(GdefTable.TAG));
+        List<Integer> marks = new ArrayList<>();
+        List<Integer> bases = new ArrayList<>();
+        for (int glyph = 1; glyph < Math.min(face.numGlyphs(), 0xFFFE); glyph++) {
+            (gdef.classOf(glyph) == GdefTable.MARK ? marks : bases).add(glyph);
+        }
+        List<Integer> letters = characters(face, IntStream.concat(
+                IntStream.rangeClosed('A', 'Z'), IntStream.rangeClosed('a', 'z'))).chars()
+                .mapToObj(face::glyphId).toList();
+        List<Integer> accents = characters(face, IntStream.rangeClosed(0x300, 0x345)).chars()
+                .mapToObj(face::glyphId).toList();
+        Random random = new Random(1);
+        Collections.shuffle(bases, random);
+        List<List<Integer>> clusters = new ArrayList<>();
+        for (int base : bases.subList(0, Math.min(bases.size(), 3000))) {
+            clusters.add(List.of(base, pick(random, marks)));
+            clusters.add(List.of(base, pick(random, accents.isEmpty() ? marks : accents), pick(random, marks)));
+        }
+        for (int mark : marks) {
+            for (int base : letters.isEmpty() ? bases.subList(0, 1) : letters) {
+                clusters.add(random.nextInt(4) == 0 ? List.of(base, mark, pick(random, marks)) : List.of(base, mark));
+            }
+        }
+        Collections.shuffle(clusters, random);
+        List<String> texts = new ArrayList<>();
+        for (int i = 0; i < clusters.size(); i += 100) {
+            StringBuilder text = new StringBuilder();
+            clusters.subList(i, Math.min(i + 100, clusters.size())).forEach(
+                    cluster -> cluster.forEach(glyph -> text.appendCodePoint(FIRST_PRIVATE + glyph)));
+            texts.add(text.toString());
+        }
+        return texts;
+    }
+
+    private static int pick(Random random, List<Integer> glyphs) {
+        return glyphs.get(random.nextInt(glyphs.size()));
+    }
+
+    /** Copies what is necessary to position glyphs, with a new character map. */
+    private static byte[] withPrivateCharacters(TableDirectory font, int numGlyphs) throws FontFormatException {
+        Map<String, byte[]> tables = new TreeMap<>();
+        for (String tag : List.of("GDEF", "GPOS", "glyf", "head", "hhea", "hmtx", "kern", "loca", "maxp")) {
+            if (font.find(tag).isPresent()) {
+                FontReader table = font.open(tag);
+                tables.put(tag, table.readBytes(table.length()));
+            }
+        }
+        int last = Math.min(numGlyphs, 0xFFFE) - 1;
+        tables.put("cmap", ByteBuffer.allocate(40).putInt(1).putShort((short) 3).putShort((short) 10).putInt(12)
+                .putShort((short) 12).putShort((short) 0).putInt(28).putInt(0).putInt(1)
+                .putInt(FIRST_PRIVATE).putInt(FIRST_PRIVATE + last).putInt(0).array());
+        return RandomFont.sfnt(tables, 0);
+    }
+
+    /** Without anchors, the marks of this font would be next to the letters, and as wide as them. */
+    @Test
+    void consolasAttachesWideMarks() throws IOException {
+        Path file = markFonts().stream().filter(path -> path.endsWith("consola.ttf")).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), "Consolas is not installed");
+        ScaledFont font = new ScaledFont(new FontFile(FontReader.open(file)).face(0), 16);
+        TextLine off = TextLine.layOut(font, "x\u0301e\u0301");
+        TextLine marked = TextLine.layOut(
+                font, "x\u0301e\u0301", Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS);
+        assertEquals(2 * marked.advanceWidth(), off.advanceWidth());
+        for (int mark : new int[] { 1, 3 }) {
+            OutlineBounds letter = marked.glyphs().get(mark - 1).outline().bounds().orElseThrow();
+            OutlineBounds accent = marked.glyphs().get(mark).outline().bounds().orElseThrow();
+            TextLine.LineGlyph glyph = marked.glyphs().get(mark);
+            double center = glyph.originX() - marked.glyphs().get(mark - 1).originX()
+                    + (accent.xMin() + accent.xMax()) / 2;
+            assertTrue(center > letter.xMin() && center < letter.xMax());
+            assertTrue(accent.yMin() + glyph.yPlacement() > letter.yMax());
+        }
     }
 
     /** Cambria has no ligature here, but another f before "i". It comes from a lookup that no feature uses. */
@@ -709,7 +1046,13 @@ class HarfBuzzComparisonTest {
         if (system.isEmpty()) {
             return true;
         }
-        for (int index : selectedLookups(system.get(), substitutions).stream().toArray()) {
+        return Set.of(1, 2).containsAll(lookupTypes(gpos, selectedLookups(system.get(), substitutions)));
+    }
+
+    /** Returns the types of all subtables in {@code GPOS}, where extensions count as what they refer to. */
+    private static Set<Integer> lookupTypes(LayoutTable gpos, BitSet lookups) throws FontFormatException {
+        Set<Integer> types = new TreeSet<>();
+        for (int index : lookups.stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);
             for (int i = 0; i < lookup.subtableCount(); i++) {
                 int type = lookup.type();
@@ -718,12 +1061,10 @@ class HarfBuzzComparisonTest {
                     table.readUInt16(); // format
                     type = table.readUInt16();
                 }
-                if (type > 2) {
-                    return false;
-                }
+                types.add(type);
             }
         }
-        return true;
+        return types;
     }
 
     private static BitSet selectedLookups(LayoutTable.LanguageSystem system, Substitutions substitutions)
@@ -883,6 +1224,28 @@ class HarfBuzzComparisonTest {
                 reference).isEmpty());
     }
 
+    @Test
+    void detectsWrongMarks() throws IOException {
+        RandomFont random = new RandomFont(1);
+        Path file = Files.write(directory.resolve("font.ttf"), random.markFont(false));
+        List<String> texts = commonTexts(random);
+        FontFile font = new FontFile(FontReader.open(file));
+        KerningDiff diff = new KerningDiff(font.directory(0));
+        for (MarkPositioning requested : MarkPositioning.values()) {
+            List<List<HbShape.Glyph>> reference = harfBuzz.shape(
+                    file, 0, "de", false, Substitutions.NONE, requested, texts, directory);
+            for (MarkPositioning marks : MarkPositioning.values()) {
+                StringBuilder differences = new StringBuilder();
+                for (int i = 0; i < texts.size(); i++) {
+                    TextLine line = TextLine.layOut(new ScaledFont(font.face(0), 16), FontFallback.NONE, texts.get(i),
+                            Kerning.NONE, Substitutions.NONE, marks, "latn", "DEU ", _ -> {});
+                    differences.append(diff.compare(texts.get(i), line, List.of(), reference.get(i)));
+                }
+                assertEquals(marks == requested, differences.isEmpty(), requested + " and " + marks);
+            }
+        }
+    }
+
     private static String differences(
             KerningDiff diff, FontFace face, Kerning kerning, String language, List<String> texts,
             List<List<HbShape.Glyph>> reference) throws FontFormatException {
@@ -905,6 +1268,7 @@ class HarfBuzzComparisonTest {
         private final FontFace face;
         private final KerningDiff diff;
         private Kerning used; // in the last comparison
+        private int attached; // number of marks in the last comparison
 
         Comparison(Path file, FontFile font, int index) throws FontFormatException {
             this.file = file;
@@ -919,20 +1283,28 @@ class HarfBuzzComparisonTest {
             return compare(texts, kerning, Substitutions.NONE, language, languageTag);
         }
 
-        /** Returns the number of adjusted pairs. */
+        /** Compares lines without attached marks. */
         int compare(List<String> texts, Kerning kerning, Substitutions substitutions, String language,
                     String languageTag) throws FontFormatException {
+            return compare(texts, kerning, substitutions, MarkPositioning.NONE, language, languageTag);
+        }
+
+        /** Returns the number of adjusted pairs. */
+        int compare(List<String> texts, Kerning kerning, Substitutions substitutions, MarkPositioning marks,
+                    String language, String languageTag) throws FontFormatException {
             boolean isKerned = kerning != Kerning.NONE;
             List<List<HbShape.Glyph>> reference = harfBuzz.shape(
-                    file, index, language, isKerned, substitutions, texts, directory);
+                    file, index, language, isKerned, substitutions, marks, texts, directory);
+            attached = 0;
             List<String> reports = new ArrayList<>();
             int failures = 0;
             int pairs = 0;
             for (int i = 0; i < texts.size(); i++) {
                 List<PairAdjustment> trace = new ArrayList<>();
                 TextLine line = TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, texts.get(i), kerning,
-                        substitutions, "latn", languageTag, trace::add);
+                        substitutions, marks, "latn", languageTag, trace::add);
                 used = line.kerning();
+                attached += (int) line.glyphs().stream().filter(glyph -> glyph.attachment().isPresent()).count();
                 pairs += trace.size();
                 String report = diff.compare(texts.get(i), line, trace, reference.get(i));
                 if (!report.isEmpty() && failures++ < MAX_REPORTED) {
@@ -944,10 +1316,10 @@ class HarfBuzzComparisonTest {
             }
             if (failures > 0) {
                 fail(failures + " of " + texts.size() + " texts differ in " + file + ", face " + index + ", kerning "
-                        + kerning + ", substitutions " + substitutions + ", language " + language
+                        + kerning + ", substitutions " + substitutions + ", marks " + marks + ", language " + language
                         + "\nTo repeat, add a text to this command: "
                         + ExternalProcess.describe(harfBuzz.command(
-                                file, index, language, isKerned, substitutions)) + "\n\n"
+                                file, index, language, isKerned, substitutions, marks)) + "\n\n"
                         + String.join("\n\n", reports));
             }
             return pairs;

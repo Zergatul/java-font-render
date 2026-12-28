@@ -75,7 +75,10 @@ final class KerningText {
         }
         if (pair.right() > pair.left() + 1) {
             int skipped = pair.right() - pair.left() - 1;
-            lines.add(skipped + (skipped == 1 ? " glyph" : " glyphs") + " in between skipped by the lookup.");
+            // The kern table cannot skip anything by itself.
+            boolean isLegacy = pair.steps().getFirst().source() instanceof LegacySource;
+            lines.add(skipped + (isLegacy ? " mark" : " glyph") + (skipped == 1 ? "" : "s") + " in between skipped"
+                    + (isLegacy ? "." : " by the lookup."));
         }
         lines.add("All kerning before " + right + ":  " + kerningBefore(render, pair.right()));
         return String.join("\n", lines);
@@ -136,7 +139,7 @@ final class KerningText {
      * Returns the character, or its code point if it is not visible on its own. A ligature has several of them. If the
      * character has several glyphs, their number tells them apart.
      */
-    private static String name(TextRender render, int index) {
+    static String name(TextRender render, int index) {
         List<ResolvedGlyph> characters = render.glyphs().get(index).glyph().characters();
         StringBuilder name = new StringBuilder();
         for (ResolvedGlyph character : characters.subList(0, Math.min(characters.size(), MAX_CHARACTERS))) {
