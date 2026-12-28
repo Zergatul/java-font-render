@@ -7,8 +7,8 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Compares cubic curves with the quadratic ones that the viewer converts them to. Both are rendered with the same
- * settings, but the rasterizer calculates their crossings in different ways.
+ * Compares cubic curves with their {@linkplain QuadraticApproximation quadratic approximation}. Both are rendered with
+ * the same settings, but the rasterizer calculates their crossings in different ways. This needs no fonts.
  */
 class CubicApproximationTest {
 
@@ -32,7 +32,7 @@ class CubicApproximationTest {
                 builder.cubicTo(c[6], c[7], c[14], c[15], c[0], c[1]);
             }
             Outline outline = builder.build(0);
-            GlyphOutline converted = CffOutline.convert(AwtPath.of(outline), UNITS_PER_EM, 0);
+            GlyphOutline converted = QuadraticApproximation.convert(AwtPath.of(outline), UNITS_PER_EM, 0);
             assertTrue(converted.pointCount() > outline.pointCount());
 
             double scale = random.nextDouble(8, 100) / UNITS_PER_EM;

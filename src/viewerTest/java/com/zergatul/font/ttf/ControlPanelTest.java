@@ -293,7 +293,7 @@ class ControlPanelTest {
         assertFalse(button("Clear").isEnabled());
         panel.showFallback(Optional.of(new TestFont().map('f', 'f', 2).cff("CFF2").open()));
         assertNotNull(findComponent(panel, component -> component instanceof JTextArea area
-                && area.getText().equals("Test CFF\nCFF2 outlines from AWT")));
+                && area.getText().equals("test.ttf"))); // nothing about the kind of its outlines
         panel.showFallbackOpening("test.ttf");
         assertTrue(button("Clear").isEnabled()); // cancels it
     }

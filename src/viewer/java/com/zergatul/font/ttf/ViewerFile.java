@@ -1,8 +1,5 @@
 package com.zergatul.font.ttf;
 
-import java.awt.Font;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,14 +8,11 @@ import java.util.List;
 final class ViewerFile {
 
     private final Path path;
-    private final byte[] bytes;
     private final FontFile file;
     private final List<String> faces;
-    private Font[] awtFonts; // only loaded for CFF2 outlines
 
     ViewerFile(Path path, byte[] bytes) throws FontFormatException {
         this.path = path;
-        this.bytes = bytes;
         file = new FontFile(new FontReader(bytes));
         if (file.faceCount() > 4096) {
             throw new FontFormatException("Too many faces for the viewer (" + file.faceCount() + ")");
@@ -89,45 +83,10 @@ final class ViewerFile {
         return new ViewerFont(this, index, face(index));
     }
 
-    /**
-     * Reads a face, which always has outlines. The library reads everything except those of CFF2, which come from AWT.
-     * If it cannot read the outlines of any other font, this is an error. AWT never replaces them.
-     */
+    /** Reads a face, which always has outlines. If the library cannot read them, this is an error. */
     private FontFace face(int index) throws FontFormatException {
         FontFace face = file.face(index);
-        if (face.outlineFormat() == FontFace.OutlineFormat.CFF2) {
-            return face.withOutlines(CffOutline.provider(cff2Font(index, face.numGlyphs(), face.unitsPerEm())));
-        }
         face.checkOutlines();
         return face;
-    }
-
-    private Font cff2Font(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {
-        if (awtFonts == null) {
-            try {
-                awtFonts = Font.createFonts(new ByteArrayInputStream(bytes));
-            } catch (java.awt.FontFormatException | IOException e) {
-                throw new FontFormatException("AWT could not load CFF2 outlines: " + e.getMessage());
-            }
-        }
-        if (awtFonts.length != file.faceCount()) {
-            throw new FontFormatException("AWT face count differs from the font directory");
-        }
-        Font font = awtFonts[index];
-        if (font == null || isReplaced(font)) {
-            awtFonts[index] = null; // A second attempt would already start with the replacement.
-            throw new FontFormatException("AWT replaced this font because it could not read its character mapping");
-        }
-        if (font.getNumGlyphs() != numGlyphs) {
-            throw new FontFormatException("AWT glyph count differs from the font directory");
-        }
-        return font.deriveFont((float) unitsPerEm);
-    }
-
-    /** Initializing the character mapping can silently replace a face with a system font of the same glyph count. */
-    private static boolean isReplaced(Font font) {
-        String name = font.getPSName();
-        font.getMissingGlyphCode(); // Forces AWT to read the mapping.
-        return !name.equals(font.getPSName());
     }
 }

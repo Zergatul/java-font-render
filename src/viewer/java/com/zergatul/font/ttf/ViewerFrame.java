@@ -379,10 +379,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         // The header always describes the font that the controls refer to. A line itself belongs to the primary one.
         boolean isFallback = glyphFont != font;
         fontName.setText(glyphFont.name());
-        fontDetails.setText(String.format(Locale.US, "%s%s  ·  %,d glyphs  ·  %,d units per em%s",
+        fontDetails.setText(String.format(Locale.US, "%s%s  ·  %,d glyphs  ·  %,d units per em",
                 isFallback ? "Fallback font of the line  ·  " : "",
-                glyphFont.path().getFileName(), glyphFont.numGlyphs(), glyphFont.unitsPerEm(),
-                glyphFont.outlineSource().map(source -> "  ·  " + source).orElse("")));
+                glyphFont.path().getFileName(), glyphFont.numGlyphs(), glyphFont.unitsPerEm()));
         fontDetails.setToolTipText(glyphFont.path().toString());
         faces.setVisible(!isFallback && !font.file().faceLabels().isEmpty());
         setTitle(glyphFont.path().getFileName() + " – Glyph Viewer");
@@ -749,8 +748,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                     + (render.ink().isEmpty() ? "  ·  nothing to draw" : FallbackText.used(render)
                             .map(used -> "  ·  " + used).orElse("  ·  all characters are in this font"))
                     + "  ·  line metrics from "
-                    + MeasurementBar.source(render.line().line().font().lineMetrics().source())
-                    + render.outlineSource().map(source -> "  ·  " + source).orElse(""),
+                    + MeasurementBar.source(render.line().line().font().lineMetrics().source()),
                     Theme.MUTED, Theme.PANEL);
         }
     }

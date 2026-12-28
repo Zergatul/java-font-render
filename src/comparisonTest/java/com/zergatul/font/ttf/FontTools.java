@@ -40,10 +40,18 @@ final class FontTools {
      * the tests of fontTools. Not all of them have a {@code CFF} or {@code CFF2} table.
      */
     static List<Path> fonts() throws IOException {
+        checkout();
+        return availableFonts();
+    }
+
+    /** Returns the same as {@link #fonts}, but without those of fontTools if there is no checkout. */
+    static List<Path> availableFonts() throws IOException {
         Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
         String custom = System.getProperty("comparisonFonts");
         List<Path> files = new ArrayList<>(fonts(custom == null ? windows : Path.of(custom), 1));
-        files.addAll(fonts(checkout().resolve("Tests"), Integer.MAX_VALUE));
+        if (System.getProperty("fontTools") != null) {
+            files.addAll(fonts(checkout().resolve("Tests"), Integer.MAX_VALUE));
+        }
         return files;
     }
 

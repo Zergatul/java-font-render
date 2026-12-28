@@ -246,17 +246,6 @@ class CffFaceTest {
         }
     }
 
-    /** The table of version 2 takes precedence, as in other libraries. */
-    @Test
-    void version2IsNotReplacedByVersion1() throws FontFormatException {
-        Map<String, byte[]> tables = tables(1000, builder(BOX));
-        tables.put("CFF2", new byte[5]);
-        FontFace face = FontFaceTest.face(tables);
-        assertEquals(OutlineFormat.CFF2, face.outlineFormat());
-        assertEquals("CFF2 outlines are not supported",
-                assertThrows(FontFormatException.class, face::checkOutlines).getMessage());
-    }
-
     // Providers
 
     @Test
@@ -303,7 +292,7 @@ class CffFaceTest {
                 list(tagged("kern", feature(0)), tagged("mark", feature(1))),
                 offsets(lookup(2, 0, pairs(1, 6, -3)), lookup(4, 0, simple(4, -2, 9, 1, 3, 8)))));
         ScaledFont trueType = new ScaledFont(FontFaceTest.face(tables), 23.5);
-        ScaledFont cff = new ScaledFont(FontFaceTest.face(toCff(tables, unitsPerCharStringUnit)), 23.5);
+        ScaledFont cff = new ScaledFont(FontFaceTest.face(toCff("CFF ", tables, unitsPerCharStringUnit)), 23.5);
         String text = "bfb\u0301 j.\uD83D\uDE00?";
         TextLine expectedLine = layOut(trueType, FontFallback.NONE, text);
         TextLine actualLine = layOut(cff, FontFallback.NONE, text);
@@ -317,7 +306,7 @@ class CffFaceTest {
         Map<String, byte[]> tables = TextLineTest.tables();
         // The TrueType composite takes the advance of its component, and CFF has the entry of the glyph itself.
         assertEquals(6, layOut(font(tables), FontFallback.NONE, "c").advanceWidth());
-        assertEquals(99, layOut(font(toCff(tables, 1)), FontFallback.NONE, "c").advanceWidth());
+        assertEquals(99, layOut(font(toCff("CFF ", tables, 1)), FontFallback.NONE, "c").advanceWidth());
     }
 
     @Test
@@ -330,8 +319,8 @@ class CffFaceTest {
         assertEquals(4, expected.runs().size());
         for (boolean isPrimaryCff : new boolean[] { false, true }) {
             for (boolean isOtherCff : new boolean[] { false, true }) {
-                ScaledFont font = font(isPrimaryCff ? toCff(primary, 4) : primary);
-                FontFace fallback = FontFaceTest.face(isOtherCff ? toCff(other, 2) : other);
+                ScaledFont font = font(isPrimaryCff ? toCff("CFF ", primary, 4) : primary);
+                FontFace fallback = FontFaceTest.face(isOtherCff ? toCff("CFF ", other, 2) : other);
                 for (FallbackStrategy strategy : FallbackStrategy.values()) {
                     TextLine line = layOut(font, FontFallback.of(fallback).with(strategy), text);
                     assertSameLine(expected, line);
@@ -350,9 +339,9 @@ class CffFaceTest {
     void fallbackSkipsMalformedTables() throws FontFormatException {
         Map<String, byte[]> other = TextLineTest.tables();
         other.put("cmap", TextLineTest.cmap(new int[][] { { 'h', 1 } }));
-        Map<String, byte[]> malformed = toCff(other, 1);
+        Map<String, byte[]> malformed = toCff("CFF ", other, 1);
         malformed.put("CFF ", new byte[4]);
-        FontFace usable = FontFaceTest.face(toCff(other, 1));
+        FontFace usable = FontFaceTest.face(toCff("CFF ", other, 1));
         TextLine line = layOut(font(TextLineTest.tables()),
                 FontFallback.of(FontFaceTest.face(malformed), usable), "h");
         assertSame(usable, line.glyphs().getFirst().font().face());
@@ -381,12 +370,12 @@ class CffFaceTest {
 
     // Helpers
 
-    private static TextLine layOut(ScaledFont font, FontFallback fallback, String text) throws FontFormatException {
+    static TextLine layOut(ScaledFont font, FontFallback fallback, String text) throws FontFormatException {
         return TextLine.layOut(font, fallback, text, Kerning.GPOS, Substitutions.STANDARD, MarkPositioning.GPOS_STACKED,
                 "latn", "dflt", _ -> {});
     }
 
-    private static void assertSameLine(TextLine expectedLine, TextLine actualLine) {
+    static void assertSameLine(TextLine expectedLine, TextLine actualLine) {
         assertEquals(expectedLine.advanceWidth(), actualLine.advanceWidth());
         PlacedTextLine expected = expectedLine.place(3.3, 40.6, UNRESTRICTED);
         PlacedTextLine actual = actualLine.place(3.3, 40.6, UNRESTRICTED);
@@ -418,9 +407,12 @@ class CffFaceTest {
      * Replaces TrueType outlines by CFF ones of the same shape. They must consist of lines between whole coordinates.
      * Malformed glyphs stay malformed.
      *
+     * @param tag       {@code "CFF "} or {@code "CFF2"}
      * @param precision number of charstring units for each font unit, which the matrix makes up for
      */
-    private static Map<String, byte[]> toCff(Map<String, byte[]> trueType, int precision) throws FontFormatException {
+    static Map<String, byte[]> toCff(String tag, Map<String, byte[]> trueType, int precision)
+            throws FontFormatException {
+        boolean isVersion2 = tag.equals("CFF2");
         FontFace face = FontFaceTest.face(trueType);
         String[] programs = new String[face.numGlyphs()];
         for (int i = 0; i < programs.length; i++) {
@@ -463,22 +455,24 @@ class CffFaceTest {
                         this.y = newY;
                     }
                 });
-                programs[i] = program + "endchar";
+                programs[i] = program + (isVersion2 ? "" : "endchar");
             } catch (FontFormatException _) {
                 programs[i] = MALFORMED;
             }
         }
         double scale = 1.0 / (face.unitsPerEm() * precision);
-        Map<String, byte[]> tables = FontFaceTest.cff("CFF ");
+        Map<String, byte[]> tables = FontFaceTest.cff(tag);
         tables.putAll(trueType);
         tables.remove("glyf");
         tables.remove("loca");
         tables.put("maxp", MaxpTableTest.table(0x00005000, programs.length, 6));
-        tables.put("CFF ", builder(programs).top(CffBuilder.FONT_MATRIX, scale, 0, 0, scale, 0, 0).build());
+        tables.put(tag, isVersion2
+                ? Cff2FaceTest.builder(programs).top(CffBuilder.FONT_MATRIX, scale, 0, 0, scale, 0, 0).build()
+                : builder(programs).top(CffBuilder.FONT_MATRIX, scale, 0, 0, scale, 0, 0).build());
         return tables;
     }
 
-    private static ScaledFont font(Map<String, byte[]> tables) throws FontFormatException {
+    static ScaledFont font(Map<String, byte[]> tables) throws FontFormatException {
         return new ScaledFont(FontFaceTest.face(tables), 16);
     }
 
@@ -490,10 +484,13 @@ class CffFaceTest {
         return FontFaceTest.face(tables(unitsPerEm, builder));
     }
 
-    /** Creates a font with the same metrics as {@link FontFaceTest#cff}. "B" is glyph 1, and "C" glyph 2. */
     private static Map<String, byte[]> tables(int unitsPerEm, CffBuilder builder) {
-        Map<String, byte[]> tables = FontFaceTest.cff("CFF ");
-        int count = builder.glyphCount();
+        return tables(unitsPerEm, "CFF ", builder.glyphCount(), builder.build());
+    }
+
+    /** Creates a font with the same metrics as {@link FontFaceTest#cff}. "B" is glyph 1, and "C" glyph 2. */
+    static Map<String, byte[]> tables(int unitsPerEm, String tag, int count, byte[] table) {
+        Map<String, byte[]> tables = FontFaceTest.cff(tag);
         int[][] metrics = { { 500, 0 }, { 600, -10 }, { 700, 20 }, { 800, 0 } };
         Data hmtx = new Data();
         for (int i = 0; i < count; i++) {
@@ -504,19 +501,19 @@ class CffFaceTest {
         tables.put("hmtx", hmtx.toArray());
         tables.put("maxp", MaxpTableTest.table(0x00005000, count, 6));
         tables.put("cmap", TextLineTest.cmap(new int[][] { { 'B', 1 }, { 'C', 2 } }));
-        tables.put("CFF ", builder.build());
+        tables.put(tag, table);
         return tables;
     }
 
-    private static GlyphOutline empty(int glyphId) {
+    static GlyphOutline empty(int glyphId) {
         return new GlyphOutline(new int[0], new boolean[0], new double[0], new double[0], false, glyphId);
     }
 
-    private static String path(Outline outline) {
+    static String path(Outline outline) {
         return CharStrings.Path.of(outline).toString();
     }
 
-    private static double[] coordinates(Outline outline) {
+    static double[] coordinates(Outline outline) {
         return CharStrings.Path.of(outline).coordinates().stream().mapToDouble(Double::doubleValue).toArray();
     }
 }

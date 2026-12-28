@@ -1,7 +1,7 @@
 package com.zergatul.font.ttf;
 
 /**
- * Supplies outlines that the library cannot read itself, such as those of CFF2, see {@link FontFace#withOutlines}.
+ * Supplies outlines instead of the {@code CFF} or {@code CFF2} table of a font, see {@link FontFace#withOutlines}.
  * Nothing else is taken from it, so characters, metrics and layout still come from the tables of the font.
  *
  * <p>A face keeps its provider and asks it again for every request, without caching the results. The provider must

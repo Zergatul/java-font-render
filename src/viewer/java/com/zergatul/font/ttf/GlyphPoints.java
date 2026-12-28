@@ -4,8 +4,8 @@ import java.util.Arrays;
 
 /**
  * Points of an outline in font units, as far as the font contains them. Their numbers are those in the font for
- * TrueType outlines. For CFF outlines, they follow the order in which the charstring draws, with the control points of
- * a curve before its end.
+ * TrueType outlines. For CFF and CFF2 outlines, they follow the order in which the charstring draws, with the control
+ * points of a curve before its end.
  *
  * @param onCurve whether each point is on the curve, or else a control point
  * @param anchors for each control point of a cubic curve, the number of the end that it determines the direction of. It

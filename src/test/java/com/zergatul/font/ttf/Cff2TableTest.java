@@ -408,8 +408,7 @@ class Cff2TableTest {
         FontFile file = new FontFile(new FontReader(FontFaceTest.collection(FontFaceTest.trueType(), tables)));
         assertEquals("M 5 0 Z", CharStrings.Path.of(Cff2Table.read(file.directory(1)).outline(4)).toString());
         assertError("required table 'CFF2' is missing", () -> Cff2Table.read(file.directory(0)));
-        // Faces do not use the table yet.
-        assertError("CFF2 outlines are not supported", () -> file.face(1).checkOutlines());
+        assertEquals("M 10.24 0 Z", CharStrings.Path.of(file.face(1).outline(4)).toString()); // 2048 units per em
     }
 
     private static void assertValues(Cff2FontDict dict, int operator, double... expected) {

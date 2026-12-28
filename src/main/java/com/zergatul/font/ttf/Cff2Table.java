@@ -9,13 +9,13 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * The {@code CFF2} table. Charstrings are available as raw data and as outlines of the default instance, for which they
  * are interpreted on every request. Other positions in the design space are not supported.
  *
- * <p>{@link FontFace} does not use this table yet. Outlines are in the units of the charstrings, and the matrix is not
- * applied to them.
+ * <p>Everything here is in the units of the charstrings. {@link FontFace} returns outlines in font units instead, see
+ * {@link CffGlyphOutline}.
  *
  * <p>The structure of the table is checked up front. Font dictionaries are read when a glyph first needs them, so a
  * malformed one only affects its own glyphs.
  */
-final class Cff2Table {
+final class Cff2Table implements CharStringTable {
 
     static final String TAG = "CFF2";
 
@@ -100,12 +100,20 @@ final class Cff2Table {
         return ItemVariationStore.read(reader.readSlice(available, "item variation store"));
     }
 
-    int numGlyphs() {
+    @Override
+    public int numGlyphs() {
         return charStrings.count();
     }
 
     /** Returns the scale from the units of charstrings to text space, where 1 is the size of an em. */
     CffMatrix fontMatrix() {
+        return fontMatrix;
+    }
+
+    /** Returns the same for every glyph of the font. */
+    @Override
+    public CffMatrix fontMatrix(int glyphId) {
+        Objects.checkIndex(glyphId, numGlyphs());
         return fontMatrix;
     }
 
@@ -171,13 +179,14 @@ final class Cff2Table {
     /**
      * Interprets the charstring of a glyph. A problem with it does not affect any others.
      *
-     * @return the outline of the default instance in units of the charstring, without a width. {@link #fontMatrix} is
-     *         not applied.
+     * @return the outline of the default instance in units of the charstring, without a width. The
+     *         {@linkplain #fontMatrix() matrix} is not applied.
      * @throws FontFormatException       if the charstring, its font dictionary or a subroutine that it uses is
      *                                   malformed
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
-    CharStringOutline outline(int glyphId) throws FontFormatException {
+    @Override
+    public CharStringOutline outline(int glyphId) throws FontFormatException {
         return Cff2CharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId), store);
     }
 }

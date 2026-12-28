@@ -317,22 +317,31 @@ final class TestFont {
      * @param tag {@code "CFF "} or {@code "CFF2"}
      */
     TestFont cff(String tag) {
-        if (tag.equals("CFF2")) {
-            return cff2();
-        }
-        return charStrings("0 0 rmoveto 500 vlineto 500 hlineto -500 vlineto endchar", "endchar",
-                "100 -200 rmoveto 500 vlineto 500 hlineto -500 vlineto endchar",
-                "0 0 rmoveto 0 600 600 0 0 -600 rrcurveto endchar");
+        return charStrings(tag, "0 0 rmoveto 500 vlineto 500 hlineto -500 vlineto", "",
+                "100 -200 rmoveto 500 vlineto 500 hlineto -500 vlineto",
+                "0 0 rmoveto 0 600 600 0 0 -600 rrcurveto");
     }
 
-    /** Replaces the outlines by the given charstrings, see {@link CharStrings#encode}. */
-    TestFont charStrings(String... charStrings) {
-        return cff(new CffBuilder(Arrays.stream(charStrings).map(CharStrings::encode).toArray(byte[][]::new)));
+    /**
+     * Replaces the outlines by the given charstrings, see {@link CharStrings#encode}.
+     *
+     * @param tag {@code "CFF "} or {@code "CFF2"}. Only the first one needs an operator at the end, which is added.
+     */
+    TestFont charStrings(String tag, String... charStrings) {
+        boolean isVersion2 = tag.equals("CFF2");
+        byte[][] encoded = Arrays.stream(charStrings)
+                .map(program -> CharStrings.encode(isVersion2 ? program : program + " endchar")).toArray(byte[][]::new);
+        return isVersion2 ? cff2(new Cff2Builder(encoded)) : cff(new CffBuilder(encoded));
     }
 
     /** Replaces the outlines by a complete table. */
     TestFont cff(CffBuilder table) {
         return withoutTrueType("CFF ", table.glyphCount(), table.build());
+    }
+
+    /** Replaces the outlines by a complete table. */
+    TestFont cff2(Cff2Builder table) {
+        return withoutTrueType(Cff2Table.TAG, table.glyphCount(), table.build());
     }
 
     private TestFont withoutTrueType(String tag, int numGlyphs, byte[] table) {
@@ -341,66 +350,6 @@ final class TestFont {
         tables.put("maxp", ByteBuffer.allocate(6).putInt(0, 0x00005000).putShort(4, (short) numGlyphs));
         tables.put(tag, ByteBuffer.wrap(table));
         return this;
-    }
-
-    /** AWT does not load a font without names, so it gets one. */
-    private TestFont cff2() {
-        named();
-        byte[] glyphs = index(
-                join(charString(21, 0, 0), charString(7, 500, 500, -500)), // rmoveto, vlineto
-                new byte[0],
-                join(charString(21, 100, -200), charString(7, 500, 500, -500)),
-                join(charString(21, 0, 0), charString(8, 0, 600, 600, 0, 0, -600))); // rrcurveto
-        byte[] noSubroutines = new byte[4];
-        int start = 5 + 13 + noSubroutines.length; // header, top dictionary
-        byte[] top = join(dictionaryInt(start), new byte[] { 17 },
-                dictionaryInt(start + glyphs.length), new byte[] { 12, 36 }); // CharStrings, FDArray
-        return withoutTrueType("CFF2", NUM_GLYPHS, join(
-                new byte[] { 2, 0, 5, 0, (byte) top.length }, top, noSubroutines, glyphs,
-                index(join(dictionaryInt(0), dictionaryInt(0), new byte[] { 18 })))); // Private
-    }
-
-    /** Adds "Test CFF" as the name of the font and its family. */
-    TestFont named() {
-        byte[] name = "Test CFF".getBytes(StandardCharsets.UTF_16BE);
-        ByteBuffer names = ByteBuffer.allocate(30 + name.length);
-        names.put(shorts(0, 2, 30, 3, 1, 0x409, 1, name.length, 0, 3, 1, 0x409, 4, name.length, 0));
-        tables.put("name", names.put(name).flip());
-        return this;
-    }
-
-    /** Creates a part of a glyph description from an operator and its operands. */
-    private static byte[] charString(int operator, int... operands) {
-        ByteBuffer data = ByteBuffer.allocate(3 * operands.length + 1);
-        for (int operand : operands) {
-            data.put((byte) 28).putShort((short) operand);
-        }
-        return data.put((byte) operator).array();
-    }
-
-    private static byte[] dictionaryInt(int value) {
-        return ByteBuffer.allocate(5).put((byte) 29).putInt(value).array();
-    }
-
-    /** Creates an INDEX of CFF2. */
-    private static byte[] index(byte[]... items) {
-        ByteBuffer header = ByteBuffer.allocate(5 + 2 * (items.length + 1));
-        header.putInt(items.length).put((byte) 2); // size of an offset
-        int offset = 1;
-        header.putShort((short) offset);
-        for (byte[] item : items) {
-            offset += item.length;
-            header.putShort((short) offset);
-        }
-        return join(header.array(), join(items));
-    }
-
-    private static byte[] join(byte[]... parts) {
-        ByteBuffer data = ByteBuffer.allocate(Arrays.stream(parts).mapToInt(part -> part.length).sum());
-        for (byte[] part : parts) {
-            data.put(part);
-        }
-        return data.array();
     }
 
     ViewerFont open() throws FontFormatException {

@@ -11,7 +11,7 @@ import java.util.Optional;
  * <p>Everything here is in the units of the charstrings. {@link FontFace} returns outlines in font units instead, see
  * {@link CffGlyphOutline}.
  */
-final class CffTable {
+final class CffTable implements CharStringTable {
 
     static final String TAG = "CFF ";
 
@@ -79,7 +79,8 @@ final class CffTable {
         return index;
     }
 
-    int numGlyphs() {
+    @Override
+    public int numGlyphs() {
         return charStrings.count();
     }
 
@@ -98,15 +99,14 @@ final class CffTable {
         return charStrings.get(glyphId);
     }
 
-    /**
-     * Interprets the charstring of a glyph. A problem with it does not affect any others.
-     *
-     * @return the outline in units of the charstring. The matrix of the {@linkplain #fontDict font dictionary} is not
-     *         applied.
-     * @throws FontFormatException       if the charstring or a subroutine that it uses is malformed or not supported
-     * @throws IndexOutOfBoundsException if the font has no such glyph
-     */
-    CharStringOutline outline(int glyphId) throws FontFormatException {
+    /** Returns the matrix of the {@linkplain #fontDict font dictionary} that applies to a glyph. */
+    @Override
+    public CffMatrix fontMatrix(int glyphId) {
+        return fontDict(glyphId).fontMatrix();
+    }
+
+    @Override
+    public CharStringOutline outline(int glyphId) throws FontFormatException {
         return CffCharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId));
     }
 

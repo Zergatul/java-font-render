@@ -1,9 +1,9 @@
 package com.zergatul.font.ttf;
 
 /**
- * Contours of a glyph in a {@code CFF} table in font units, with the matrix of its font dictionary applied. The lines
- * and cubic curves are those of the {@linkplain #charString charstring}. Transforming their points does not change the
- * curves in any other way, so nothing is approximated.
+ * Contours of a glyph in a {@code CFF} or {@code CFF2} table in font units, with the matrix of the font applied. The
+ * lines and cubic curves are those of the {@linkplain #charString charstring}. Transforming their points does not
+ * change the curves in any other way, so nothing is approximated.
  */
 final class CffGlyphOutline implements FaceOutline {
 
@@ -18,16 +18,16 @@ final class CffGlyphOutline implements FaceOutline {
     }
 
     /**
-     * Interprets the charstring of a glyph and transforms it to font units. A problem with a glyph, or with the matrix
-     * of its font dictionary, does not affect glyphs that do not use the same data.
+     * Interprets the charstring of a glyph and transforms it to font units. A problem with a glyph, or with its font
+     * dictionary, does not affect glyphs that do not use the same data.
      *
      * @param unitsPerEm size of the em in {@code head}. The matrix does not have to match it.
-     * @throws FontFormatException       if the charstring is malformed or not supported, if the matrix is not
-     *                                   invertible, or if the result is too large to be represented
+     * @throws FontFormatException       if the charstring or its font dictionary is malformed or not supported, if the
+     *                                   matrix is not invertible, or if the result is too large to be represented
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
-    static CffGlyphOutline read(CffTable table, int glyphId, int unitsPerEm) throws FontFormatException {
-        CffMatrix matrix = table.fontDict(glyphId).fontMatrix();
+    static CffGlyphOutline read(CharStringTable table, int glyphId, int unitsPerEm) throws FontFormatException {
+        CffMatrix matrix = table.fontMatrix(glyphId);
         try {
             if (!matrix.isInvertible()) {
                 throw new FontFormatException("font matrix is not invertible");
@@ -42,7 +42,7 @@ final class CffGlyphOutline implements FaceOutline {
         }
     }
 
-    /** Returns the same contours in the units of the charstring, together with its width. */
+    /** Returns the same contours in the units of the charstring. Only {@code CFF} also has a width there. */
     CharStringOutline charString() {
         return charString;
     }

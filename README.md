@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). Outlines can also come from `CFF` version 1, whose Type 2 charstrings are interpreted and rendered with their original cubic curves. A separate parser reads `CFF2` tables and the outlines of their default instance, but faces do not use it yet.
+A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -113,7 +113,7 @@ CharStringOutline outline = cff.outline(glyphId);          // interprets the cha
 
 ### CFF2
 
-`Cff2Table` reads static CFF2 fonts and the default instance of variable CFF2 fonts. At the default instance, every axis has a normalized coordinate of zero. Use this parser directly for now. [`FontFace`](#faces-and-sizes) still requires an `OutlineProvider` for CFF2, and the viewer supplies one using AWT.
+`Cff2Table` reads static CFF2 fonts and the default instance of variable CFF2 fonts. At the default instance, every axis has a normalized coordinate of zero. [`FontFace`](#faces-and-sizes) uses it and returns outlines in font units. The raw data and charstrings are also available on their own, in the units of the charstrings.
 
 ```java
 Cff2Table cff2 = Cff2Table.read(file.directory(0));
@@ -121,16 +121,12 @@ CharStringOutline outline = cff2.outline(glyphId);         // default instance, 
 FontReader charString = cff2.charString(glyphId);          // raw bytes
 Cff2FontDict dict = cff2.fontDict(glyphId);                // Private DICT, vsindex and local subroutines
 Optional<ItemVariationStore> store = cff2.variationStore();
-
-// Draw at 32 pixels per em. The outline is still in charstring units.
-double scale = 32 * cff2.fontMatrix().a();
-CoverageMask mask = new ReferenceSupersamplingRasterizer(8).rasterize(outline, scale, 0, 0);
 ```
 
 - The number of charstrings has to match `maxp`. This excludes fonts that rely on `VARC` to supply additional glyphs.
 - There are up to 65,536 font dictionaries. `FDSelect` assigns them to glyphs in format 0, 3 or 4. It is required if there are several of them. Fonts that have it for a single one are accepted.
 - The header, the Top DICT, `FDSelect` and the variation regions are checked up front. Font dictionaries are read on demand and cached with soft references, so the JVM can reclaim them under memory pressure. Charstrings, subroutines and lists of variation regions are read on each request. Malformed data only affects the glyphs that use it.
-- `fontMatrix()` gives the scale from charstring units to ems. CFF2 allows only a positive uniform scale. The parser reads this value from the Top DICT, ignores matrices in individual font dictionaries and does not check the scale against `unitsPerEm`.
+- `fontMatrix()` gives the scale from charstring units to ems. CFF2 allows only a positive uniform scale. The parser reads this value from the Top DICT, ignores matrices in individual font dictionaries and does not check the scale against `unitsPerEm`. Faces multiply both, as for version 1.
 - `dict.privateDict().values(operator)` returns the values for hints after blending them, but the library does not use hints. As in the font, all but the first value of a list are relative to the previous one.
 - The variation store groups regions of the design space into numbered lists. The Private DICT can select a list with `vsindex`, and each charstring can override that choice. The first list is the default.
 - For each value, `blend` adds one weighted delta per region in the selected list. At the default position, a region contributes its full delta if every axis has a peak of zero or is ignored under the [OpenType interpolation rules](https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview#algorithm-for-interpolation-of-instance-values). All other regions contribute zero.
@@ -150,10 +146,10 @@ Charstrings are interpreted by the same code as those of version 1, with these d
 | Outline | Units | Own data |
 | --- | --- | --- |
 | `GlyphOutline` | font units | Numbered TrueType points and the number of components |
-| `CffGlyphOutline` | font units | The `CharStringOutline` and the matrix that is applied to it |
-| `CharStringOutline` | units of the charstring | Original lines, cubic curves and width |
+| `CffGlyphOutline` | font units | The `CharStringOutline` of a CFF or CFF2 glyph and the matrix that is applied to it |
+| `CharStringOutline` | units of the charstring | Original lines, cubic curves and, except in CFF2, the width |
 
-`FontFace.outline(glyphId)` returns one of the first two as a `FaceOutline`, which also names the glyph that provides its metrics. For CFF, this is always the glyph itself.
+`FontFace.outline(glyphId)` returns one of the first two as a `FaceOutline`, which also names the glyph that provides its metrics. For CFF and CFF2, this is always the glyph itself.
 
 ```java
 FaceOutline outline = face.outline(glyphId);
@@ -171,7 +167,7 @@ A sink declares the curves that it can handle, and the compiler rejects outlines
 
 - `bounds()` includes curves as far as they reach and not their control points. Single points and other contours without area count too. An outline without contours returns `Optional.empty()`. The bounds are computed on every call. Pixel rounding, hinting and antialiasing are outside their scope.
 - `CurveExtrema.cubic` finds up to two points per axis at which a cubic curve turns back, with their positions on the curve. Between them, the coordinate only increases or only decreases, up to rounding. It measures from the ends of the curve without subtracting numbers of similar size, so curves that barely pass an end, those of a lower degree and those with repeated points need no tolerance. The opposite direction yields exactly the same bounds.
-- `CffGlyphOutline` multiplies the matrix of the glyph's font dictionary, including its translation, by `unitsPerEm` from `head` and transforms the points of every line and curve. Curves stay cubic, and nothing is rounded. The matrix can also skew, rotate or mirror. Advance widths and side bearings from `hmtx` are already in font units, so it does not affect them.
+- `CffGlyphOutline` is the same for both versions of CFF. It multiplies the matrix that applies to the glyph, including its translation, by `unitsPerEm` from `head` and transforms the points of every line and curve. Curves stay cubic, and nothing is rounded. In version 1, font dictionaries can have their own matrices, which can also skew, rotate or mirror. Advance widths and side bearings from `hmtx` are already in font units, so it does not affect them.
 - A glyph is rejected if its matrix is not invertible, because it would have no area, or if its coordinates are not finite after the transformation. Glyphs with other font dictionaries are not affected.
 - `Rasterizer` accepts every `Outline`. `ScaledFont.scale()` is the right scale for font units. For a `CharStringOutline`, the caller has to choose one for the units of the charstring.
 
@@ -222,10 +218,11 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gposKerning(script, language)` reads the supported kerning in `GPOS`, or returns empty if there is none. `gposPositioning(script, language, substitutions)` does the same for the features selected with `Substitutions`, without the kerning. `gpos()` returns the directory of all glyph positioning features.
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
-- TrueType and CFF faces provide outlines by themselves, and they work in the same way for metrics, text lines and fallback, also within one collection. `glyph(id)` returns the numbered points or components of a TrueType glyph, so it is not available for CFF.
-- A malformed `CFF` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case.
-- For CFF2, a face reads everything except the outlines, even though there is a [separate parser](#cff2) for them. Color layers and legacy kerning are only used with TrueType outlines.
-- Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. The [viewer](#cff-fonts-in-lines) uses AWT for this with CFF2.
+- TrueType, CFF and CFF2 faces provide outlines by themselves, and they work in the same way for metrics, text lines and fallback, also within one collection. `glyph(id)` returns the numbered points or components of a TrueType glyph, so it is not available for CFF and CFF2. Advance widths always come from `hmtx`.
+- Variable CFF2 fonts are used at their [default instance](#cff2). There is no way to select other axis values.
+- A malformed `CFF` or `CFF2` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case. If a font has both tables, only `CFF2` is used, even if it is malformed.
+- Color layers and legacy kerning are only used with TrueType outlines.
+- Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
 Line metrics are always available. The first usable entry in the following list supplies all three values. `LineMetrics.source()` reports which one was chosen.
@@ -289,7 +286,7 @@ For a whole-pixel background, round the left and top edges down and the right an
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
 - The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
-- Each glyph in the line needs usable horizontal metrics and an outline, either from the TrueType or `CFF` tables or from an `OutlineProvider`. Missing metrics, missing outlines and malformed glyphs cause a `FontFormatException`. Advance widths are never guessed.
+- Each glyph in the line needs usable horizontal metrics and an outline, either from the TrueType, `CFF` or `CFF2` tables or from an `OutlineProvider`. Missing metrics, missing outlines and malformed glyphs cause a `FontFormatException`. Advance widths are never guessed.
 
 ### Kerning
 
@@ -540,7 +537,7 @@ final class DirectoryFallback implements FontFallback {
 ```
 
 - The primary font always comes first. By default, each different missing code point is resolved once for each layout, without regard to its neighbors. The first candidate with a glyph other than 0 wins. If there is none, `.notdef` of the primary font appears.
-- Candidates need usable horizontal metrics, a supported Unicode mapping and either TrueType outlines, a valid `CFF` table or an `OutlineProvider`. Candidates missing any of these are skipped. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
+- Candidates need usable horizontal metrics, a supported Unicode mapping and either TrueType outlines, a valid `CFF` or `CFF2` table or an `OutlineProvider`. Candidates missing any of these are skipped. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
 - Return the same `FontFace` instance for the same font. Consecutive glyphs of one instance form a run, and `line.runs()` lists the font, kerning source, glyph range and start in pixels of each.
 - All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
 - `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
@@ -635,13 +632,13 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 ### Limitations
 
-Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
+Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
 There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
-The viewer is a desktop tool for inspecting how a single glyph or a line of text is rasterized. Every glyph's pixels come from `ReferenceSupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
+The viewer is a desktop tool for inspecting how a single glyph or a line of text is rasterized. Every glyph's pixels come from `ReferenceSupersamplingRasterizer`. It uses AWT and Swing for its window and for painting, but never to read the opened fonts. The viewer is separate from the library artifact.
 
 ```powershell
 .\gradlew.bat viewer
@@ -650,10 +647,10 @@ The viewer is a desktop tool for inspecting how a single glyph or a line of text
 
 Without an argument it opens a common Windows font, such as Segoe UI. Both `Installed fonts…` and `Open file…` offer `.ttf`, `.otf`, `.ttc` and `.otc` files. For collections the viewer opens the first readable face. The drop-down in the header switches faces while keeping the selected character when possible. The viewer accepts up to 4,096 faces per file.
 
-The viewer checks the format of each face inside the file. The library itself reads TrueType and CFF outlines. If it cannot, the viewer reports the reason and never asks AWT instead. [Lines](#cff-fonts-in-lines) use the same outlines.
+The viewer checks the format of each face inside the file. The library reads TrueType, CFF and CFF2 outlines. If it cannot, the viewer reports the reason. [Lines](#cff-fonts-in-lines) use the same outlines.
 
-- Glyphs with CFF outlines show their original cubic curves in font units, after applying the matrix of the font. `Points` marks both control points of each curve and connects each of them to its end of the curve. The points are numbered in the order in which the charstring draws them. There are no implied points and no glyph header box.
-- The faces of the library do not support CFF2 yet. The viewer asks AWT for the glyph path at the default variation settings and approximates cubic curves with quadratics. This requires a font the JDK can load. The header shows `CFF2 outlines from AWT`, and the status line marks converted glyphs. Their points and bounds describe the converted path. The conversion adds at most 1/64 pixel of error relative to the AWT path at 1024 pixels per em.
+- Glyphs with CFF and CFF2 outlines show their original cubic curves in font units, after applying the matrix of the font. `Points` marks both control points of each curve and connects each of them to its end of the curve. The points are numbered in the order in which the charstring draws them. There are no implied points and no glyph header box.
+- Variable CFF2 fonts are shown at their default settings, with the control points of that instance.
 
 | Action | Input |
 | --- | --- |
@@ -725,13 +722,9 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 
 #### CFF fonts in lines
 
-Fonts with CFF and CFF2 outlines work like any others, both as the opened font and as the fallback, and can be mixed with TrueType fonts. For CFF, everything comes from the library. A malformed glyph is reported as for TrueType, and a font whose `CFF` table is malformed cannot be opened.
+Fonts with CFF and CFF2 outlines work like any others, both as the opened font and as the fallback, and can be mixed with TrueType fonts. Everything comes from the library, so the JDK does not have to support the font.
 
-For CFF2, AWT supplies the path of each glyph ID and nothing else. Characters, metrics, substitutions, kerning, marks and the selection of fallback fonts come from the library, and so do the pixels.
-
-- The status line and the note on the fallback font tell when outlines come from AWT. For a selected glyph, the tooltip of `Font` does.
-- AWT has to be able to load the font. It rejects fonts without a name, for example. If one face of a collection cannot be loaded, none of its CFF2 faces can be used. The other faces do not depend on AWT. If AWT does not support the character mapping, it would show glyphs of a system font instead, so the viewer refuses to open such a face.
-- AWT does not report malformed CFF2 glyphs. They can appear empty or damaged without an error, both in lines and as single glyphs. If it cannot read any outlines at all, for example because `hmtx` is missing, all glyphs are empty.
+- A malformed glyph is reported as for TrueType, and does not affect lines without it. A font whose `CFF` or `CFF2` table is malformed cannot be opened. In a collection, the other faces still can.
 - Variable fonts are shown at their default settings. Hinting, color layers and legacy `kern` tables are not used with either CFF or CFF2 outlines.
 
 Text lines need horizontal metrics, whatever the outlines are. Without them, the viewer explains this instead, and the font cannot be a fallback. Shaping is missing, as described in [Limitations](#limitations).
@@ -805,14 +798,27 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - The generated charstrings use all operators for paths, hints and subroutines and all encodings of numbers. Random parts of them are moved to up to 10 levels of nested local and global subroutines, with every possible bias. Most tables have random matrices that scale, skew, rotate, mirror or move the glyphs. Of the operators for calculations, fontTools only supports `div`, so only the regular tests cover the others.
 - Accented characters made of two other glyphs have to be rejected. The number of these is part of the output.
 
-`Cff2ComparisonTest` does the same for `CFF2`. It compares charstrings, subroutines, the assignment of font dictionaries, all of their values for hints after blending, the lists of variation regions and their effect on the default instance, and finally the outlines, whose coordinates have to be identical.
+`Cff2ComparisonTest` does the same for `CFF2`. It compares charstrings, subroutines, the assignment of font dictionaries, all of their values for hints after blending, the lists of variation regions and their effect on the default instance, and finally the outlines, whose coordinates have to be identical. For complete fonts, it also compares the outlines of the face in font units, with a tolerance of 10<sup>-6</sup>.
 
 - The generated tables are variable, with up to three axes. Some regions apply to the default instance. Values in charstrings and dictionaries are blended in groups of random size, and glyphs select lists of regions by themselves or through their font dictionary. All formats of `FDSelect` occur.
 - fontTools leaves out all deltas unless it gets a position, so the script always passes the default one.
 - The tests use fonts from the fontTools checkout and either installed fonts or those in `comparisonFonts`. The script also compiles CFF2 tables from XML fixtures in the fontTools test suite.
 - The width that some of these dumps contain by mistake has to be rejected, and so do fonts with fewer charstrings than glyphs.
 
-`CffRasterizerComparisonTest` renders the same fonts twice with this library, once with the original cubic curves and once with the quadratic ones that the converter for CFF2 in the viewer would produce. It uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves as a part of `viewerTest`.
+`CffRasterizerComparisonTest` renders the glyphs of the CFF and CFF2 fonts among them twice with this library, once with the original cubic curves and once with quadratic ones. `QuadraticApproximation` creates these with an error of at most 1/65536 em, and is not used for anything else. The test uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves and needs neither fonts nor fontTools.
+
+### Comparison with AWT
+
+`Cff2AwtComparisonTest` compares the outlines of CFF2 faces with the glyph paths that AWT reads from the same file, without fontTools. The number of contours, the type of every segment and all points and control points have to match.
+
+```powershell
+.\gradlew.bat comparisonTest --tests "*Awt*" "-PcomparisonFonts=C:/My Fonts"
+```
+
+- It uses generated variable fonts, the installed fonts or those in `comparisonFonts`, and the test fonts in the fontTools checkout if the property `fontTools` is set. The output has the number of compared glyphs and lists the real faces that were skipped with the reason. Without any suitable font, or if the JDK does not support CFF2, the tests are skipped.
+- The test rounds coordinates down to whole font units to match AWT. If a fraction is within 0.0005 units of a whole number, both neighbors are accepted, because AWT rounds the matrix. Segments without a length after this are ignored.
+- Generated variable fonts include an `fvar` table. Without it AWT can ignore even the deltas that apply at the default position.
+- AWT cannot load some fonts without a name and returns empty outlines for some others. It can ignore a mismatch between the font matrix and `unitsPerEm` and does not report malformed glyphs. The comparison skips these cases. The fontTools comparison and regular tests cover them separately.
 
 ## Source layout
 
@@ -822,10 +828,10 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | --- | --- |
 | `src/main/java` | Library code |
 | `src/test/java` | Deterministic unit tests and permanent regressions independent of other renderers and installed fonts |
-| `src/testFixtures/java` | Test helpers shared by the regular and comparison suites |
-| `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D |
+| `src/testFixtures/java` | Test helpers shared by all suites |
+| `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D, though never to read fonts |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
-| `src/comparisonTest/java` | Reference renderer and shaper adapters, and differential tests |
+| `src/comparisonTest/java` | Reference renderer, font and shaper adapters, and differential tests |
 
 Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
 

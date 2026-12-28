@@ -4,8 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Collection;
-import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -13,7 +11,7 @@ import java.util.OptionalInt;
  * A single face opened in the viewer.
  *
  * <p>Without a supported character mapping glyphs can still be selected by ID, and without metrics they are shown
- * without an advance. CFF2 outlines, which {@link FontFace} does not support, come from AWT, see {@link ViewerFile}.
+ * without an advance. The library reads all outlines, see {@link FontFace#outline}.
  */
 final class ViewerFont {
 
@@ -109,17 +107,6 @@ final class ViewerFont {
     /** Returns the number of palettes that color glyphs can use, or 0 if there are no such glyphs. */
     int paletteCount() {
         return face.hasColorGlyphs() ? face.palettes().map(CpalTable::paletteCount).orElse(0) : 0;
-    }
-
-    /** Tells that the outlines come from AWT, or returns empty if the library reads them itself. */
-    Optional<String> outlineSource() {
-        return outlineSource(List.of(face));
-    }
-
-    /** Tells which outlines of these faces come from AWT, or returns empty if there are none. */
-    static Optional<String> outlineSource(Collection<FontFace> faces) {
-        return faces.stream().anyMatch(face -> face.outlineFormat() == FontFace.OutlineFormat.CFF2)
-                ? Optional.of("CFF2 outlines from AWT") : Optional.empty();
     }
 
     /** Lays out and draws a line without a fallback font. */

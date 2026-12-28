@@ -208,9 +208,9 @@ class FontFaceTest {
             assertEquals(Optional.of(new GlyphMetrics(700, 20)), face.metrics(2));
             assertEquals(LineMetrics.Source.HHEA, face.lineMetrics().source());
             FontFormatException e = assertThrows(FontFormatException.class, () -> face.outline(1));
-            assertEquals(format == OutlineFormat.CFF
-                    ? "table 'CFF ', offset 0 (file offset 302): unsupported major version 0"
-                    : "CFF2 outlines are not supported", e.getMessage());
+            assertEquals("table '" + (format == OutlineFormat.CFF ? "CFF " : "CFF2")
+                    + "', offset 0 (file offset 302): unsupported major version 0", e.getMessage());
+            assertFalse(face.supportsTextLines());
             assertThrows(FontFormatException.class, () -> face.glyph(1));
         }
         Map<String, byte[]> tables = cff("CFF ");
@@ -337,7 +337,10 @@ class FontFaceTest {
         return tables;
     }
 
-    /** Creates a font with the same metrics and characters whose outlines cannot be read. See also CffFaceTest. */
+    /**
+     * Creates a font with the same metrics and characters whose outlines cannot be read. See also CffFaceTest
+     * and Cff2FaceTest.
+     */
     static Map<String, byte[]> cff(String tag) {
         Map<String, byte[]> tables = commonTables();
         tables.put("maxp", MaxpTableTest.table(0x00005000, NUM_GLYPHS, 6));

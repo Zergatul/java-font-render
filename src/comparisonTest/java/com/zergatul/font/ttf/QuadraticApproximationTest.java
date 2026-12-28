@@ -6,11 +6,11 @@ import java.awt.geom.Path2D;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class CffOutlineTest {
+class QuadraticApproximationTest {
 
     @Test
     void emptyPathsHaveNoBounds() throws FontFormatException {
-        GlyphOutline outline = CffOutline.convert(new Path2D.Double(), 1000, 7);
+        GlyphOutline outline = QuadraticApproximation.convert(new Path2D.Double(), 1000, 7);
         assertEquals(7, outline.metricsGlyphId());
         assertTrue(outline.bounds().isEmpty());
     }
@@ -21,8 +21,8 @@ class CffOutlineTest {
         path.moveTo(0, 0);
         path.lineTo(Double.NaN, 0);
         FontFormatException e = assertThrows(
-                FontFormatException.class, () -> CffOutline.convert(path, 1000, 7));
-        assertEquals("glyph 7: invalid or excessively complex CFF outline", e.getMessage());
+                FontFormatException.class, () -> QuadraticApproximation.convert(path, 1000, 7));
+        assertEquals("glyph 7: invalid or excessively complex path", e.getMessage());
     }
 
     @Test
@@ -39,7 +39,7 @@ class CffOutlineTest {
         path.lineTo(75, -75);
         path.lineTo(25, -75);
         path.closePath();
-        GlyphOutline outline = CffOutline.convert(path, 1000, 1);
+        GlyphOutline outline = QuadraticApproximation.convert(path, 1000, 1);
         assertEquals(2, outline.contourCount());
         assertEquals(8, outline.pointCount());
         assertEquals(100, outline.y(1));
@@ -55,7 +55,7 @@ class CffOutlineTest {
         path.lineTo(600, 0);
         path.curveTo(400, -200, 200, -200, 0, 0);
         path.closePath();
-        GlyphOutline outline = CffOutline.convert(path, 1000, 1);
+        GlyphOutline outline = QuadraticApproximation.convert(path, 1000, 1);
         assertEquals(3, outline.pointCount());
         assertFalse(outline.onCurve(2));
         assertEquals(300, outline.x(2));
@@ -64,11 +64,11 @@ class CffOutlineTest {
     }
 
     @Test
-    void subdividesCubicsToWithinOneSixtyFourthOfAPixelAtMaximumSize() throws FontFormatException {
+    void subdividesCubicsUntilTheErrorIsSmallEnough() throws FontFormatException {
         var path = new Path2D.Double();
         path.moveTo(0, 0);
         path.curveTo(0, -1000, 1000, -1000, 1000, 0);
-        GlyphOutline outline = CffOutline.convert(path, 1000, 1);
+        GlyphOutline outline = QuadraticApproximation.convert(path, 1000, 1);
         int segments = (outline.pointCount() - 1) / 2;
         assertTrue(segments > 1);
         for (int i = 0; i < segments; i++) {
@@ -83,7 +83,7 @@ class CffOutlineTest {
                 double a = (1 - u) * (1 - u), b = 2 * u * (1 - u), c = u * u;
                 double qx = a * outline.x(p) + b * outline.x(p + 1) + c * outline.x(p + 2);
                 double qy = a * outline.y(p) + b * outline.y(p + 1) + c * outline.y(p + 2);
-                assertTrue(Math.hypot(x - qx, y - qy) * RenderSettings.MAX_PIXELS_PER_EM / 1000 <= 1.0 / 64);
+                assertTrue(Math.hypot(x - qx, y - qy) <= 1000 / 65536.0);
             }
         }
     }

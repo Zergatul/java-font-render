@@ -49,13 +49,13 @@ record GlyphData(
         }
     }
 
-    /** Reads a glyph of a face whose outlines are available. Those of CFF2 come from AWT. */
+    /** Reads a glyph of a face whose outlines come from the font. */
     static GlyphData read(FontFace face, int glyphId) throws FontFormatException {
         FaceOutline outline = face.outline(glyphId);
         return switch (face.outlineFormat()) {
             case TRUETYPE -> readTrueType(face, glyphId, outline);
             case CFF -> create(face, glyphId, "CFF (cubic)", outline, Optional.empty());
-            case CFF2 -> create(face, glyphId, "CFF2 (AWT → quadratic)", outline, Optional.empty());
+            case CFF2 -> create(face, glyphId, "CFF2 (cubic)", outline, Optional.empty());
         };
     }
 

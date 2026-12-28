@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -25,6 +26,9 @@ class Cff2ComparisonTest {
 
     /** Allowed difference of values for hints, because both sides add up blended ones in a different order. */
     private static final double VALUE_TOLERANCE = 1e-9;
+
+    /** Allowed difference in font units, because the matrix is multiplied in another order. */
+    private static final double SCALED_TOLERANCE = 1e-6;
 
     /** Operators of the Private DICT whose values are lists. All but the first one are relative to the previous one. */
     private static final Map<String, Integer> LISTS = Map.of("BlueValues", 6, "OtherBlues", 7, "FamilyBlues", 8,
@@ -47,7 +51,8 @@ class Cff2ComparisonTest {
     private record ExpectedOutline(String commands, double[] coordinates) {}
 
     private interface Comparison<T> {
-        void run(T expected, Cff2Table actual, String name) throws IOException;
+        /** @param face the face with this table, or null if there is only the table */
+        void run(T expected, Cff2Table actual, FontFace face, String name) throws IOException;
     }
 
     /** What was compared. */
@@ -69,7 +74,7 @@ class Cff2ComparisonTest {
     @Test
     void generatedOutlines() throws IOException {
         compareGenerated("outlines", ExpectedOutline[][].class, 37,
-                (expected, table, name) -> assertEquals(0, assertOutlines(expected, table, name)));
+                (expected, table, face, name) -> assertEquals(0, assertOutlines(expected, table, face, name)));
     }
 
     @Test
@@ -83,7 +88,7 @@ class Cff2ComparisonTest {
     void realOutlines() throws IOException {
         Counts rejected = new Counts();
         Counts counts = compareReal("outlines", ExpectedOutline[][].class,
-                (expected, table, name) -> rejected.rejected += assertOutlines(expected, table, name));
+                (expected, table, face, name) -> rejected.rejected += assertOutlines(expected, table, face, name));
         System.out.println("Compared the outlines of " + counts.glyphs + " glyphs in " + counts.faces
                 + " CFF2 faces with fontTools, " + rejected.rejected + " of them are malformed and have a width");
     }
@@ -107,7 +112,7 @@ class Cff2ComparisonTest {
         List<T[]> expected = FontTools.describe("cff2.py", content, type, files, directory);
         for (int i = 0; i < files.size(); i++) {
             Cff2Table table = Cff2Table.read(FontReader.open(files.get(i)), new MaxpTable(glyphCounts.get(i)));
-            comparison.run(expected.get(i)[0], table, "table " + i);
+            comparison.run(expected.get(i)[0], table, null, "table " + i);
         }
     }
 
@@ -124,7 +129,7 @@ class Cff2ComparisonTest {
                 // The number of glyphs is a part of the table itself.
                 int glyphCount = count(expected.get(i)[0]);
                 compare(comparison, expected.get(i)[0], Cff2Table.read(reader, new MaxpTable(glyphCount)),
-                        files.get(i).toString(), counts);
+                        null, files.get(i).toString(), counts);
                 continue;
             }
             FontFile file = new FontFile(reader);
@@ -139,18 +144,19 @@ class Cff2ComparisonTest {
                 if (count(description) != MaxpTable.readCff(tables.open(MaxpTable.TAG)).numGlyphs()) {
                     // fontTools allows this for fonts with VARC, which is not supported.
                     assertThrows(FontFormatException.class, () -> Cff2Table.read(tables), name);
+                    assertThrows(FontFormatException.class, file.face(face)::checkOutlines, name);
                     continue;
                 }
-                compare(comparison, description, Cff2Table.read(tables), name, counts);
+                compare(comparison, description, Cff2Table.read(tables), file.face(face), name, counts);
             }
         }
         Assumptions.assumeTrue(counts.faces > compiled, "There are no fonts with a CFF2 table");
         return counts;
     }
 
-    private static <T> void compare(Comparison<T> comparison, T expected, Cff2Table table, String name,
+    private static <T> void compare(Comparison<T> comparison, T expected, Cff2Table table, FontFace face, String name,
                                     Counts counts) throws IOException {
-        comparison.run(expected, table, name);
+        comparison.run(expected, table, face, name);
         counts.faces++;
         counts.variable += table.variationStore().isPresent() ? 1 : 0;
         counts.glyphs += table.numGlyphs();
@@ -161,7 +167,8 @@ class Cff2ComparisonTest {
                 ? table.charStrings.size() : ((ExpectedOutline[]) description).length;
     }
 
-    private static void assertTable(Table expected, Cff2Table actual, String name) throws FontFormatException {
+    private static void assertTable(Table expected, Cff2Table actual, FontFace face, String name)
+            throws FontFormatException {
         CffMatrix matrix = actual.fontMatrix();
         assertArrayEquals(expected.matrix,
                 new double[] { matrix.a(), matrix.b(), matrix.c(), matrix.d(), matrix.tx(), matrix.ty() }, name);
@@ -219,8 +226,11 @@ class Cff2ComparisonTest {
                 actual.privateDict().values(code).orElse(null), VALUE_TOLERANCE, name + ", " + operator));
     }
 
-    /** Returns the number of glyphs with a width, which have to be rejected. Coordinates have to be identical. */
-    private static int assertOutlines(ExpectedOutline[] expected, Cff2Table table, String name)
+    /**
+     * Returns the number of glyphs with a width, which have to be rejected. Coordinates have to be identical, and those
+     * of the face have to be in font units.
+     */
+    private static int assertOutlines(ExpectedOutline[] expected, Cff2Table table, FontFace face, String name)
             throws FontFormatException {
         assertEquals(expected.length, table.numGlyphs(), name);
         int rejected = 0;
@@ -229,6 +239,9 @@ class Cff2ComparisonTest {
             if (expected[glyphId] == null) {
                 int id = glyphId;
                 assertThrows(FontFormatException.class, () -> table.outline(id), message);
+                if (face != null) {
+                    assertThrows(FontFormatException.class, () -> face.outline(id), message);
+                }
                 rejected++;
                 continue;
             }
@@ -236,6 +249,14 @@ class Cff2ComparisonTest {
             assertEquals(expected[glyphId].commands, path.commands(), message);
             assertArrayEquals(expected[glyphId].coordinates,
                     path.coordinates().stream().mapToDouble(Double::doubleValue).toArray(), message);
+            if (face != null) {
+                double scale = table.fontMatrix().a() * face.unitsPerEm(); // assertTable checks this matrix.
+                CharStrings.Path scaled = CharStrings.Path.of(face.outline(glyphId));
+                assertEquals(expected[glyphId].commands, scaled.commands(), message);
+                assertArrayEquals(Arrays.stream(expected[glyphId].coordinates).map(value -> scale * value).toArray(),
+                        scaled.coordinates().stream().mapToDouble(Double::doubleValue).toArray(), SCALED_TOLERANCE,
+                        message + " in font units");
+            }
         }
         return rejected;
     }
