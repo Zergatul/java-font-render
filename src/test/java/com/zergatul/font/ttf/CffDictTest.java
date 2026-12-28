@@ -118,6 +118,68 @@ class CffDictTest {
         assertThrows(FontFormatException.class, () -> read(data));
     }
 
+    // Version 2
+
+    @Test
+    void version2HasMoreOperators() throws FontFormatException {
+        CffDict dict = CffDict.readCff2(reader("8c18" + "8d16" + "8e17"));
+        assertEquals(1, dict.integer(CffDict.VARIATION_STORE, 0, 1));
+        assertEquals(2, dict.vsindex());
+        assertTrue(dict.has(CffDict.BLEND)); // It only has a meaning in a Private DICT.
+        assertEquals(0, CffDict.readCff2(reader("")).vsindex());
+        for (String reserved : new String[] { "19", "1a", "1b", "1f", "ff" }) {
+            assertError("reserved byte", () -> CffDict.readCff2(reader(reserved)));
+            assertError("reserved byte", () -> CffDict.readCff2Private(reader(reserved), null));
+        }
+    }
+
+    @Test
+    void version2HasMoreOperands() throws FontFormatException {
+        assertEquals(1, CffDict.readCff2(reader("8b".repeat(512) + "8c05")).integer(5, 512, 513));
+        assertError("more than 513 operands", () -> CffDict.readCff2(reader("8b".repeat(514) + "05")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "1eff", "1eaf", "1eef", "1eeaff" })
+    void realNumbersOfVersion2CanHaveNoDigits(String operand) throws FontFormatException {
+        assertEquals(0, CffDict.readCff2(reader(operand + "14")).number(WIDTH, 7));
+        assertThrows(FontFormatException.class, () -> CffDict.readCff2(reader("1eb5ff14"))); // E5
+    }
+
+    @Test
+    void blendsWhileReading() throws FontFormatException {
+        ItemVariationStore store = ItemVariationStore.read(new FontReader(Cff2Builder.store(1,
+                new double[][] { { 0, 1, 1 }, { 0, 0, 0 } }, new int[] { 0 }, new int[] { 1 })));
+        // 1 (2 +4) (3 +5) 9, of which the deltas only apply with the second list
+        String values = "8c" + "8d8e" + "8f90" + "8d17" + "94" + "06";
+        assertArrayEquals(new double[] { 1, 2, 3, 9 },
+                CffDict.readCff2Private(reader(values), store).values(6).orElseThrow());
+        assertArrayEquals(new double[] { 1, 6, 8, 9 },
+                CffDict.readCff2Private(reader("8c16" + values), store).values(6).orElseThrow());
+
+        assertError("offset 2: vsindex after the first blended value",
+                () -> CffDict.readCff2Private(reader("8b17" + "16"), store));
+        assertError("blend must have operands", () -> CffDict.readCff2Private(reader("17"), store));
+        assertError("offset 2: blend: cannot blend 1 values with deltas for 1 regions, there are 1 operands",
+                () -> CffDict.readCff2Private(reader("8c8c17"), store));
+        assertError("cannot blend -1 values", () -> CffDict.readCff2Private(reader("8c8a17"), store));
+        assertError("the number of values must be an integer, but it is 0.5",
+                () -> CffDict.readCff2Private(reader("8c1ea5ff17"), store));
+        assertError("cannot blend 2147483647 values",
+                () -> CffDict.readCff2Private(reader("8c1d7fffffff17"), store));
+        assertError("variation data 5 does not exist",
+                () -> CffDict.readCff2Private(reader("9016" + "8c8c8c17"), store));
+        assertError("ends with operands that have no operator",
+                () -> CffDict.readCff2Private(reader("8c8c8c17"), store));
+        assertError("blended value is too large",
+                () -> CffDict.readCff2Private(reader("8c16" + "1e1b308f1e1b308f8c1706"), store));
+        assertError("the font has no variation store", () -> CffDict.readCff2Private(reader("8b17"), null));
+    }
+
+    private static FontReader reader(String hex) {
+        return new FontReader(HexFormat.of().parseHex(hex));
+    }
+
     private static CffDict read(String hex) throws FontFormatException {
         return CffDict.read(new FontReader(HexFormat.of().parseHex(hex)));
     }

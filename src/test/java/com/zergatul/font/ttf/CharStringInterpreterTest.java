@@ -557,11 +557,11 @@ class CharStringInterpreterTest {
     void rejectsEveryTruncatedLength() throws FontFormatException {
         CffFontDict dict = read(builder(GLYPH, SUBRS)).fontDict(0);
         byte[] data = encode(GLYPH);
-        CharStringInterpreter.interpret(new FontReader(data), CffSubrs.NONE, dict);
+        CffCharStringInterpreter.interpret(new FontReader(data), CffSubrs.NONE, dict);
         for (int length = 0; length < data.length; length++) {
             FontReader truncated = new FontReader(Arrays.copyOf(data, length));
             assertThrows(FontFormatException.class,
-                    () -> CharStringInterpreter.interpret(truncated, CffSubrs.NONE, dict), "length " + length);
+                    () -> CffCharStringInterpreter.interpret(truncated, CffSubrs.NONE, dict), "length " + length);
         }
     }
 
@@ -609,7 +609,7 @@ class CharStringInterpreterTest {
         CffSubrs index = new CffSubrs(CffIndex.read(new FontReader(CffBuilder.index(2, subrs)), "subroutines"));
         CffFontDict dict = new CffFontDict(CffMatrix.DEFAULT, DEFAULT_WIDTH, NOMINAL_WIDTH, 0, index);
         try {
-            CharStringOutline outline = CharStringInterpreter.interpret(new FontReader(programs[0]), index, dict);
+            CharStringOutline outline = CffCharStringInterpreter.interpret(new FontReader(programs[0]), index, dict);
             assertTrue(Double.isFinite(outline.width()));
             CharStrings.Path path = CharStrings.Path.of(outline);
             assertTrue(path.coordinates().stream().allMatch(Double::isFinite));

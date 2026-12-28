@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +37,7 @@ final class FontTools {
 
     /**
      * Returns all installed OpenType fonts and collections, or those in a custom directory, and the ones that belong to
-     * the tests of fontTools. Not all of them have a {@code CFF} table.
+     * the tests of fontTools. Not all of them have a {@code CFF} or {@code CFF2} table.
      */
     static List<Path> fonts() throws IOException {
         Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
@@ -58,25 +59,49 @@ final class FontTools {
         }
     }
 
+    /** Returns the XML dumps of fonts that belong to the tests of fontTools. */
+    static List<Path> dumps() throws IOException {
+        try (Stream<Path> files = Files.walk(checkout().resolve("Tests"))) {
+            return files.filter(Files::isRegularFile).filter(file -> file.toString().endsWith(".ttx"))
+                    .sorted().toList();
+        }
+    }
+
     /**
-     * Runs the script {@code cff.py} for some files.
+     * Describes some files with a script.
      *
+     * @param script    {@code cff.py} or {@code cff2.py}
      * @param content   what to describe, see the script
      * @param type      type of the description of a file, which is an array with an element for each face
      * @param directory existing directory for temporary files
      */
-    static <T> List<T> describe(String content, Class<T> type, List<Path> files, Path directory) throws IOException {
-        Path script = directory.resolve("cff.py");
-        try (InputStream source = FontTools.class.getResourceAsStream("cff.py")) {
-            Files.copy(source, script);
-        }
-        // Isolated from other packages, and without writing compiled files into the checkout.
-        String output = ExternalProcess.run(
-                List.of("python", "-I", "-B", script.toString(), checkout().resolve("Lib").toString(), content),
-                String.join("\n", files.stream().map(Path::toString).toList()), directory, Duration.ofMinutes(10));
+    static <T> List<T> describe(String script, String content, Class<T> type, List<Path> files, Path directory)
+            throws IOException {
         Gson gson = new Gson();
-        List<T> descriptions = output.lines().map(line -> gson.fromJson(line, type)).toList();
+        List<T> descriptions = run(script, files, directory, content).lines()
+                .map(line -> gson.fromJson(line, type)).toList();
         assertEquals(files.size(), descriptions.size());
         return descriptions;
+    }
+
+    /** Compiles the {@code CFF2} tables of XML dumps and returns the new files, each of which only has the table. */
+    static List<Path> compile(List<Path> dumps, Path directory) throws IOException {
+        Gson gson = new Gson();
+        return run("cff2.py", dumps, directory, "compile", directory.toString()).lines()
+                .map(line -> Path.of(gson.fromJson(line, String.class))).toList();
+    }
+
+    private static String run(String script, List<Path> files, Path directory, String... arguments)
+            throws IOException {
+        Path copy = directory.resolve(script);
+        try (InputStream source = FontTools.class.getResourceAsStream(script)) {
+            Files.copy(source, copy, StandardCopyOption.REPLACE_EXISTING);
+        }
+        // Isolated from other packages, and without writing compiled files into the checkout.
+        List<String> command = new ArrayList<>(
+                List.of("python", "-I", "-B", copy.toString(), checkout().resolve("Lib").toString()));
+        command.addAll(List.of(arguments));
+        return ExternalProcess.run(command, String.join("\n", files.stream().map(Path::toString).toList()), directory,
+                Duration.ofMinutes(10));
     }
 }

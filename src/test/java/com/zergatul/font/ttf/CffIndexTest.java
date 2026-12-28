@@ -30,6 +30,31 @@ class CffIndexTest {
     }
 
     @Test
+    void version2HasWiderCount() throws FontFormatException {
+        FontReader reader = new FontReader(bytes(0, 0, 0, 2, 1, 1, 3, 4, 10, 11, 12, 99));
+        CffIndex index = CffIndex.readCff2(reader, "test");
+        assertEquals(11, reader.position());
+        assertEquals(2, index.count());
+        assertBytes(index.get(0), 10, 11);
+        assertBytes(index.get(1), 12);
+
+        FontReader empty = new FontReader(bytes(0, 0, 0, 0, 99));
+        assertEquals(0, CffIndex.readCff2(empty, "test").count());
+        assertEquals(4, empty.position());
+
+        // Large numbers of objects do not overflow.
+        for (int[] count : new int[][] { { 255, 255, 255, 255 }, { 127, 255, 255, 255 }, { 64, 0, 0, 0 } }) {
+            FontReader large = new FontReader(bytes(count[0], count[1], count[2], count[3], 4, 0, 0, 0, 1, 0, 0, 0, 1));
+            String message = assertThrows(
+                    FontFormatException.class, () -> CffIndex.readCff2(large, "test")).getMessage();
+            assertTrue(message.contains("test offsets is out of bounds"), message);
+        }
+        String message = assertThrows(FontFormatException.class,
+                () -> CffIndex.readCff2(new FontReader(bytes(0, 0, 0, 1, 5)), "test")).getMessage();
+        assertEquals("font file, offset 4: test has invalid offset size 5", message);
+    }
+
+    @Test
     void readersAreIndependentAndBounded() throws FontFormatException {
         CffIndex index = read(CffBuilder.index(1, bytes(1, 2), bytes(3)));
         FontReader first = index.get(0);

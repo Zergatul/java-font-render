@@ -1,6 +1,5 @@
 package com.zergatul.font.ttf;
 
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -22,10 +21,10 @@ final class CffTable {
     private final CffSubrs globalSubrs;
     private final boolean cidKeyed;
     private final CffFontDict[] fontDicts;
-    private final byte[] selection; // index of the font dictionary of each glyph, only for CID-keyed fonts
+    private final FdSelect selection; // only for CID-keyed fonts
 
     private CffTable(CffIndex charStrings, CffSubrs globalSubrs, boolean cidKeyed, CffFontDict[] fontDicts,
-                     byte[] selection) {
+                     FdSelect selection) {
         this.charStrings = charStrings;
         this.globalSubrs = globalSubrs;
         this.cidKeyed = cidKeyed;
@@ -66,7 +65,8 @@ final class CffTable {
         CffSubrs globalSubrs = new CffSubrs(CffIndex.read(reader, "Global Subr INDEX"));
 
         CffDict topDict = CffDict.read(topDicts.get(0));
-        return new Parser(table, reader.position(), topDict, globalSubrs, maxp.numGlyphs()).read();
+        CffOffsets offsets = new CffOffsets(table, reader.position());
+        return new Parser(table, offsets, topDict, globalSubrs, maxp.numGlyphs()).read();
     }
 
     /** OpenType does not allow font sets with several fonts. */
@@ -107,7 +107,7 @@ final class CffTable {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     CharStringOutline outline(int glyphId) throws FontFormatException {
-        return CharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId));
+        return CffCharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId));
     }
 
     CffSubrs globalSubrs() {
@@ -121,16 +121,12 @@ final class CffTable {
      */
     CffFontDict fontDict(int glyphId) {
         Objects.checkIndex(glyphId, numGlyphs());
-        return fontDicts[cidKeyed ? Byte.toUnsignedInt(selection[glyphId]) : 0];
+        return fontDicts[cidKeyed ? selection.get(glyphId) : 0];
     }
 
-    /**
-     * Reads what the Top DICT refers to.
-     *
-     * @param fixedEnd end of the structures at the start of the table. All others follow them and are found by offset.
-     */
+    /** Reads what the Top DICT refers to. */
     private record Parser(
-            FontReader table, int fixedEnd, CffDict topDict, CffSubrs globalSubrs, int numGlyphs) {
+            FontReader table, CffOffsets offsets, CffDict topDict, CffSubrs globalSubrs, int numGlyphs) {
 
         CffTable read() throws FontFormatException {
             if (topDict.has(CffDict.SYNTHETIC_BASE)) {
@@ -143,7 +139,7 @@ final class CffTable {
             if (type != 2) {
                 throw table.error("unsupported charstring type " + type);
             }
-            CffIndex charStrings = CffIndex.read(open(topDict, CffDict.CHAR_STRINGS), "CharStrings INDEX");
+            CffIndex charStrings = CffIndex.read(offsets.open(topDict, CffDict.CHAR_STRINGS), "CharStrings INDEX");
             if (charStrings.count() != numGlyphs) {
                 throw table.error("has " + charStrings.count() + " charstrings, but 'maxp' has "
                         + numGlyphs + " glyphs");
@@ -154,11 +150,13 @@ final class CffTable {
                 return new CffTable(charStrings, globalSubrs, false, new CffFontDict[] { fontDict }, null);
             }
             CffFontDict[] fontDicts = readFontDicts(matrix);
-            return new CffTable(charStrings, globalSubrs, true, fontDicts, readSelection(fontDicts.length));
+            FdSelect selection = FdSelect.read(
+                    offsets.open(topDict, CffDict.FD_SELECT), numGlyphs, fontDicts.length, false);
+            return new CffTable(charStrings, globalSubrs, true, fontDicts, selection);
         }
 
         private CffFontDict[] readFontDicts(Optional<CffMatrix> topMatrix) throws FontFormatException {
-            CffIndex index = CffIndex.read(open(topDict, CffDict.FD_ARRAY), "Font DICT INDEX");
+            CffIndex index = CffIndex.read(offsets.open(topDict, CffDict.FD_ARRAY), "Font DICT INDEX");
             if (index.count() == 0 || index.count() > MAX_FONT_DICTS) {
                 throw table.error("invalid number of font dictionaries " + index.count());
             }
@@ -179,87 +177,13 @@ final class CffTable {
         }
 
         private CffFontDict readPrivate(CffDict dict, CffMatrix matrix) throws FontFormatException {
-            int size = dict.integer(CffDict.PRIVATE, 0, 2);
-            int offset = dict.integer(CffDict.PRIVATE, 1, 2);
-            if (size == 0) { // The font has only default values, and the offset has no meaning.
-                return new CffFontDict(matrix, 0, 0, 0, CffSubrs.NONE);
-            }
-            checkOffset(offset, "Private");
-            CffDict values = CffDict.read(table.slice(offset, size, "Private DICT"));
-            CffSubrs localSubrs = CffSubrs.NONE;
-            if (values.has(CffDict.SUBRS)) {
-                // Unlike all other offsets, this one is relative to the Private DICT.
-                int subrsOffset = values.integer(CffDict.SUBRS, 0, 1);
-                if (subrsOffset < size) {
-                    throw table.error("offset " + subrsOffset + " of local subroutines is inside the Private DICT");
-                }
-                localSubrs = new CffSubrs(CffIndex.read(
-                        table.sliceFrom((long) offset + subrsOffset, "local subroutines"), "Local Subr INDEX"));
-            }
+            CffDict values = CffDict.read(offsets.openPrivate(dict));
+            Optional<FontReader> subrs = offsets.openLocalSubrs(dict, values);
+            CffSubrs localSubrs = subrs.isPresent()
+                    ? new CffSubrs(CffIndex.read(subrs.get(), "Local Subr INDEX")) : CffSubrs.NONE;
             return new CffFontDict(matrix, values.number(CffDict.DEFAULT_WIDTH_X, 0),
                     values.number(CffDict.NOMINAL_WIDTH_X, 0), values.number(CffDict.INITIAL_RANDOM_SEED, 0),
                     localSubrs);
-        }
-
-        /** Returns the index of the font dictionary for every glyph. */
-        private byte[] readSelection(int fontDictCount) throws FontFormatException {
-            FontReader reader = open(topDict, CffDict.FD_SELECT);
-            int format = reader.readUInt8();
-            byte[] selection = switch (format) {
-                case 0 -> reader.readBytes(numGlyphs);
-                case 3 -> readRanges(reader);
-                default -> throw reader.error(0, "unsupported format " + format);
-            };
-            for (int i = 0; i < numGlyphs; i++) {
-                int index = Byte.toUnsignedInt(selection[i]);
-                if (index >= fontDictCount) {
-                    throw reader.error("glyph " + i + " uses font dictionary " + index
-                            + ", but there are " + fontDictCount);
-                }
-            }
-            return selection;
-        }
-
-        private byte[] readRanges(FontReader reader) throws FontFormatException {
-            int count = reader.readUInt16();
-            if (count == 0) {
-                throw reader.error(1, "has no ranges");
-            }
-            int start = reader.readUInt16();
-            if (start != 0) {
-                throw reader.error(3, "first range must start at glyph 0, but it starts at " + start);
-            }
-            byte[] selection = new byte[numGlyphs];
-            for (int i = 0; i < count; i++) {
-                int index = reader.readUInt8();
-                int position = reader.position();
-                int end = reader.readUInt16(); // start of the next range, or the number of glyphs after the last one
-                if (end <= start || end > numGlyphs) {
-                    throw reader.error(position, "range " + i + " from glyph " + start + " has invalid end " + end
-                            + ", there are " + numGlyphs + " glyphs");
-                }
-                Arrays.fill(selection, start, end, (byte) index);
-                start = end;
-            }
-            if (start != numGlyphs) {
-                throw reader.error("ranges end at glyph " + start + ", but there are " + numGlyphs + " glyphs");
-            }
-            return selection;
-        }
-
-        /** Returns a reader from the offset in the dictionary to the end of the table. */
-        private FontReader open(CffDict dict, int operator) throws FontFormatException {
-            int offset = dict.integer(operator, 0, 1);
-            String name = CffDict.name(operator);
-            checkOffset(offset, name);
-            return table.sliceFrom(offset, name);
-        }
-
-        private void checkOffset(int offset, String name) throws FontFormatException {
-            if (offset < fixedEnd || offset > table.length()) {
-                throw table.error("offset " + offset + " of " + name + " is not between the end of the global "
-                        + "subroutines at " + fixedEnd + " and the end of the table at " + table.length());
-            }
         }
     }
 }

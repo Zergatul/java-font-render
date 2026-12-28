@@ -5,9 +5,12 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * DICT structure of CFF version 1, which maps operators to lists of numbers. Its syntax is checked completely. The
- * meaning of operators does not matter, so unknown ones are accepted. If an operator is repeated, the last one counts,
- * as in FreeType and fontTools.
+ * DICT structure of CFF, which maps operators to lists of numbers. Its syntax is checked completely. The meaning of
+ * operators does not matter, so unknown ones are accepted. If an operator is repeated, the last one counts, as in
+ * FreeType and fontTools.
+ *
+ * <p>In a Private DICT of version 2, {@code blend} is applied while reading, so the values are those of the default
+ * instance.
  */
 final class CffDict {
 
@@ -17,6 +20,9 @@ final class CffDict {
     static final int SUBRS = 19;
     static final int DEFAULT_WIDTH_X = 20;
     static final int NOMINAL_WIDTH_X = 21;
+    static final int VSINDEX = 22; // This one and the next two are only operators in version 2.
+    static final int BLEND = 23;
+    static final int VARIATION_STORE = 24;
     static final int CHARSTRING_TYPE = 12 << 8 | 6;
     static final int FONT_MATRIX = 12 << 8 | 7;
     static final int INITIAL_RANDOM_SEED = 12 << 8 | 19;
@@ -37,6 +43,9 @@ final class CffDict {
             "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "E", "E-", null, "-"
     };
 
+    /** Dictionaries differ in their operators, in the maximum number of operands and in how they encode 0. */
+    private enum Kind { CFF, CFF2, CFF2_PRIVATE }
+
     private final FontReader data; // only for error messages
     private final Map<Integer, double[]> operators;
 
@@ -45,44 +54,81 @@ final class CffDict {
         this.operators = operators;
     }
 
-    /** Reads a dictionary that takes up all of the reader. */
+    /** Reads a dictionary of version 1 that takes up all of the reader. */
     static CffDict read(FontReader reader) throws FontFormatException {
+        return read(reader, Kind.CFF, null);
+    }
+
+    /** Reads a Top DICT or a Font DICT of version 2, where no values can vary. */
+    static CffDict readCff2(FontReader reader) throws FontFormatException {
+        return read(reader, Kind.CFF2, null);
+    }
+
+    /**
+     * Reads a Private DICT of version 2.
+     *
+     * @param store variation store of the font, or null if it has none
+     */
+    static CffDict readCff2Private(FontReader reader, ItemVariationStore store) throws FontFormatException {
+        return read(reader, Kind.CFF2_PRIVATE, store);
+    }
+
+    private static CffDict read(FontReader reader, Kind kind, ItemVariationStore store) throws FontFormatException {
         if (reader.length() > MAX_LENGTH) {
             throw reader.error("length " + reader.length() + " exceeds the limit of " + MAX_LENGTH + " bytes");
         }
+        int lastOperator = kind == Kind.CFF ? 21 : VARIATION_STORE;
         Map<Integer, double[]> operators = new HashMap<>();
-        double[] operands = new double[MAX_OPERANDS]; // The range of integers is small enough to be exact.
+        CffDict dict = new CffDict(reader, operators);
+        // The range of integers is small enough to be exact.
+        double[] operands = new double[kind == Kind.CFF ? MAX_OPERANDS : Cff2Blend.MAX_OPERANDS];
+        double[] scalars = null; // for the deltas of blended values, set by the first one
         int count = 0;
         while (reader.remaining() > 0) {
             int offset = reader.position();
             int first = reader.readUInt8();
-            if (first <= 21) {
+            if (first <= lastOperator) {
                 int operator = first == 12 ? first << 8 | reader.readUInt8() : first;
+                if (operator == BLEND && kind == Kind.CFF2_PRIVATE) {
+                    if (count == 0) {
+                        throw reader.error(offset, "blend must have operands");
+                    }
+                    try {
+                        scalars = scalars == null ? Cff2Blend.scalars(store, dict.vsindex()) : scalars;
+                        count = Cff2Blend.apply(operands, count - 1, operands[count - 1], scalars);
+                    } catch (FontFormatException e) {
+                        throw reader.error(offset, "blend: " + e.getMessage());
+                    }
+                    continue; // The results are operands of the next operator.
+                }
+                if (operator == VSINDEX && scalars != null) {
+                    throw reader.error(offset, "vsindex after the first blended value");
+                }
                 double[] values = new double[count];
                 System.arraycopy(operands, 0, values, 0, count);
                 operators.put(operator, values);
                 count = 0;
                 continue;
             }
-            double value = readNumber(reader, first, offset);
-            if (count == MAX_OPERANDS) {
-                throw reader.error(offset, "more than " + MAX_OPERANDS + " operands");
+            double value = first == 30 ? readReal(reader, offset, kind) : readNumber(reader, first, offset);
+            if (count == operands.length) {
+                throw reader.error(offset, "more than " + operands.length + " operands");
             }
             operands[count++] = value;
         }
         if (count > 0) {
             throw reader.error("ends with operands that have no operator");
         }
-        return new CffDict(reader, operators);
+        return dict;
     }
 
     /**
-     * Reads the rest of a number.
+     * Reads the rest of an integer. Charstrings encode most of them in the same way.
      *
      * @param first  its first byte
      * @param offset position of this byte for error messages
      */
-    static double readNumber(FontReader reader, int first, int offset) throws FontFormatException {
+    static int readNumber(FontReader reader, int first, int offset) throws FontFormatException {
         if (first >= 32 && first <= 246) {
             return first - 139;
         }
@@ -95,19 +141,20 @@ final class CffDict {
         return switch (first) {
             case 28 -> reader.readInt16();
             case 29 -> reader.readInt32();
-            case 30 -> readReal(reader, offset);
             default -> throw reader.error(offset, "reserved byte " + first);
         };
     }
 
     /** Reads a decimal number with one character per nibble, which ends with nibble 15. */
-    private static double readReal(FontReader reader, int offset) throws FontFormatException {
+    private static double readReal(FontReader reader, int offset, Kind kind) throws FontFormatException {
         StringBuilder text = new StringBuilder();
         while (true) {
             int pair = reader.readUInt8();
             for (int nibble : new int[] { pair >> 4, pair & 15 }) {
                 if (nibble == 15) {
-                    return parseReal(reader, text.toString(), offset);
+                    // Only version 2 allows to leave out all digits, which stands for 0.
+                    return kind != Kind.CFF && text.toString().matches("-?\\.?")
+                            ? 0 : parseReal(reader, text.toString(), offset);
                 }
                 if (NIBBLES[nibble] == null) {
                     throw reader.error(offset, "reserved nibble " + nibble + " in a real number");
@@ -132,6 +179,16 @@ final class CffDict {
 
     boolean has(int operator) {
         return operators.containsKey(operator);
+    }
+
+    /** Returns the operands of an operator, or nothing if it is missing. */
+    Optional<double[]> values(int operator) {
+        return Optional.ofNullable(operators.get(operator)).map(double[]::clone);
+    }
+
+    /** Returns the list of variation regions that a Private DICT of version 2 selects. The default is the first one. */
+    int vsindex() throws FontFormatException {
+        return has(VSINDEX) ? integer(VSINDEX, 0, 1) : 0;
     }
 
     /** Registry, ordering and supplement identify a CID-keyed font. The strings themselves are not needed. */
@@ -183,6 +240,8 @@ final class CffDict {
             case SUBRS -> "Subrs";
             case DEFAULT_WIDTH_X -> "defaultWidthX";
             case NOMINAL_WIDTH_X -> "nominalWidthX";
+            case VSINDEX -> "vsindex";
+            case VARIATION_STORE -> "VariationStore";
             case CHARSTRING_TYPE -> "CharstringType";
             case FONT_MATRIX -> "FontMatrix";
             case INITIAL_RANDOM_SEED -> "initialRandomSeed";

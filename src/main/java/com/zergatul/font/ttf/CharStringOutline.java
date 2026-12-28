@@ -3,11 +3,10 @@ package com.zergatul.font.ttf;
 import java.util.Arrays;
 
 /**
- * Contours of a glyph in a {@code CFF} table, with the lines and cubic curves of its charstring.
+ * Contours of a glyph in a {@code CFF} or {@code CFF2} table, with the lines and cubic curves of its charstring.
  *
- * <p>Coordinates and the width are unhinted and in the units of the charstring. The matrix of the
- * {@linkplain CffTable#fontDict font dictionary} is not applied, see {@link CffGlyphOutline} for that. Each moveto
- * starts a contour, even if no segment follows it.
+ * <p>Coordinates and the width are unhinted and in the units of the charstring. The matrix of the font is not applied,
+ * see {@link CffGlyphOutline} for that. Each moveto starts a contour, even if no segment follows it.
  */
 final class CharStringOutline implements Outline {
 
@@ -40,7 +39,7 @@ final class CharStringOutline implements Outline {
 
     /**
      * Returns the advance width that the charstring specifies, or the default one of its font dictionary. OpenType
-     * takes the advance width from {@code hmtx} instead.
+     * takes the advance width from {@code hmtx} instead. Charstrings of {@code CFF2} have no width, so it is NaN.
      */
     double width() {
         return width;

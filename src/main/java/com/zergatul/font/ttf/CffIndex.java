@@ -3,7 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Objects;
 
 /**
- * INDEX structure of CFF version 1, an array of objects of different sizes.
+ * INDEX structure of CFF, an array of objects of different sizes. Both versions only differ in the size of the number
+ * of objects.
  *
  * <p>Reading one only checks its header and its last offset, which define where it ends, so the cost does not depend on
  * the number of objects. The offsets of an object are checked on every access. A malformed one does not affect others.
@@ -27,21 +28,30 @@ final class CffIndex {
     }
 
     /**
-     * Reads an INDEX from the current position and advances to its end. The reader can extend beyond it.
+     * Reads an INDEX of version 1 from the current position and advances to its end. The reader can extend beyond it.
      *
      * @param name description for error messages
      */
     static CffIndex read(FontReader reader, String name) throws FontFormatException {
-        int start = reader.position();
-        int count = reader.readUInt16();
-        if (count == 0) {
+        return read(reader, reader.readUInt16(), name);
+    }
+
+    /** Reads an INDEX of version 2 in the same way. */
+    static CffIndex readCff2(FontReader reader, String name) throws FontFormatException {
+        return read(reader, reader.readUInt32(), name);
+    }
+
+    private static CffIndex read(FontReader reader, long objectCount, String name) throws FontFormatException {
+        if (objectCount == 0) {
             return new CffIndex(name, 0, 0, null, null); // Nothing else is stored in this case.
         }
+        int position = reader.position();
         int offsetSize = reader.readUInt8();
         if (offsetSize < 1 || offsetSize > 4) {
-            throw reader.error(start + 2, name + " has invalid offset size " + offsetSize);
+            throw reader.error(position, name + " has invalid offset size " + offsetSize);
         }
-        FontReader offsets = reader.readSlice((count + 1L) * offsetSize, name + " offsets");
+        FontReader offsets = reader.readSlice((objectCount + 1) * offsetSize, name + " offsets");
+        int count = (int) objectCount; // The offsets would not fit into the data if this was too large.
         long first = readOffset(offsets, 0, offsetSize);
         if (first != 1) {
             throw offsets.error(0, "first offset must be 1, but it is " + first);

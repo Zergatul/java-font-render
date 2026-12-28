@@ -121,7 +121,7 @@ class CffOutlineComparisonTest {
     }
 
     private List<ExpectedOutline[][]> describe(List<Path> files) throws IOException {
-        return FontTools.describe("outlines", ExpectedOutline[][].class, files, directory);
+        return FontTools.describe("cff.py", "outlines", ExpectedOutline[][].class, files, directory);
     }
 
     /** Accented characters made of two others have to be rejected. */

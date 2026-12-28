@@ -71,7 +71,7 @@ class CffComparisonTest {
     }
 
     private List<Table[]> describe(List<Path> files) throws IOException {
-        return FontTools.describe("tables", Table[].class, files, directory);
+        return FontTools.describe("cff.py", "tables", Table[].class, files, directory);
     }
 
     private static void assertTable(Table expected, CffTable actual, String name) throws FontFormatException {
@@ -102,7 +102,7 @@ class CffComparisonTest {
         }
     }
 
-    private static List<String> hashes(CffSubrs subrs) throws FontFormatException {
+    static List<String> hashes(CffSubrs subrs) throws FontFormatException {
         List<String> hashes = new ArrayList<>();
         for (int i = 0; i < subrs.count(); i++) {
             hashes.add(hash(subrs.get(i - subrs.bias())));
@@ -110,7 +110,7 @@ class CffComparisonTest {
         return hashes;
     }
 
-    private static String hash(FontReader reader) throws FontFormatException {
+    static String hash(FontReader reader) throws FontFormatException {
         try {
             return HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(reader.readBytes(reader.length())));

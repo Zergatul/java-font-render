@@ -6,14 +6,15 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
-/** Writes Type 2 charstrings and formats the resulting outlines, both as text. */
+/** Writes charstrings of both versions of CFF and formats the resulting outlines, both as text. */
 final class CharStrings {
 
     private static final Map<String, String> OPERATORS = Map.ofEntries(
             Map.entry("hstem", "01"), Map.entry("vstem", "03"), Map.entry("vmoveto", "04"),
             Map.entry("rlineto", "05"), Map.entry("hlineto", "06"), Map.entry("vlineto", "07"),
             Map.entry("rrcurveto", "08"), Map.entry("callsubr", "0a"), Map.entry("return", "0b"),
-            Map.entry("endchar", "0e"), Map.entry("hstemhm", "12"), Map.entry("hintmask", "13"),
+            Map.entry("endchar", "0e"), Map.entry("vsindex", "0f"), Map.entry("blend", "10"),
+            Map.entry("hstemhm", "12"), Map.entry("hintmask", "13"),
             Map.entry("cntrmask", "14"), Map.entry("rmoveto", "15"), Map.entry("hmoveto", "16"),
             Map.entry("vstemhm", "17"), Map.entry("rcurveline", "18"), Map.entry("rlinecurve", "19"),
             Map.entry("vvcurveto", "1a"), Map.entry("hhcurveto", "1b"), Map.entry("callgsubr", "1d"),
