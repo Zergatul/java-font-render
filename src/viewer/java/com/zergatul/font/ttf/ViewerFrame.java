@@ -379,9 +379,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         // The header always describes the font that the controls refer to. A line itself belongs to the primary one.
         boolean isFallback = glyphFont != font;
         fontName.setText(glyphFont.name());
-        fontDetails.setText(String.format(Locale.US, "%s%s  ·  %,d glyphs  ·  %,d units per em",
+        fontDetails.setText(String.format(Locale.US, "%s%s  ·  %,d glyphs  ·  %,d units per em%s",
                 isFallback ? "Fallback font of the line  ·  " : "",
-                glyphFont.path().getFileName(), glyphFont.numGlyphs(), glyphFont.unitsPerEm()));
+                glyphFont.path().getFileName(), glyphFont.numGlyphs(), glyphFont.unitsPerEm(),
+                glyphFont.outlineSource().map(source -> "  ·  " + source).orElse("")));
         fontDetails.setToolTipText(glyphFont.path().toString());
         faces.setVisible(!isFallback && !font.file().faceLabels().isEmpty());
         setTitle(glyphFont.path().getFileName() + " – Glyph Viewer");
@@ -700,12 +701,6 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void requestText(RenderSettings settings) {
         ViewerFont font = this.font;
-        if (!font.supportsText()) {
-            clearText("Text lines need TrueType outlines");
-            showStatus("Use Single glyph to inspect this font’s " + font.outlineFormat() + " outlines.",
-                    Theme.WARNING, Theme.WARNING_BACKGROUND);
-            return;
-        }
         String text = textInput.text();
         ViewerFont fallback = this.fallback;
         submitRender(
@@ -754,7 +749,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                     + (render.ink().isEmpty() ? "  ·  nothing to draw" : FallbackText.used(render)
                             .map(used -> "  ·  " + used).orElse("  ·  all characters are in this font"))
                     + "  ·  line metrics from "
-                    + MeasurementBar.source(render.line().line().font().lineMetrics().source()),
+                    + MeasurementBar.source(render.line().line().font().lineMetrics().source())
+                    + render.outlineSource().map(source -> "  ·  " + source).orElse(""),
                     Theme.MUTED, Theme.PANEL);
         }
     }

@@ -241,6 +241,11 @@ record TextRender(
         return glyph.glyph().font().face() != line.line().font().face();
     }
 
+    /** Tells which outlines of the line come from AWT, or returns empty if the library reads all of them itself. */
+    Optional<String> outlineSource() {
+        return ViewerFont.outlineSource(runs.stream().map(ResolvedRun::face).toList());
+    }
+
     List<PlacedGlyph> glyphs() {
         return line.glyphs();
     }

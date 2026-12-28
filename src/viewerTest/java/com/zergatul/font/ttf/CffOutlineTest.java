@@ -16,6 +16,16 @@ class CffOutlineTest {
     }
 
     @Test
+    void namesTheGlyphOfAnInvalidPath() {
+        var path = new Path2D.Double();
+        path.moveTo(0, 0);
+        path.lineTo(Double.NaN, 0);
+        FontFormatException e = assertThrows(
+                FontFormatException.class, () -> CffOutline.convert(path, 1000, 7));
+        assertEquals("glyph 7: invalid or excessively complex CFF outline", e.getMessage());
+    }
+
+    @Test
     void keepsHolesAndFlipsTheVerticalAxis() throws FontFormatException {
         var path = new Path2D.Double();
         path.moveTo(0, 0);

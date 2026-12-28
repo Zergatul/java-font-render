@@ -41,7 +41,13 @@ record GlyphData(
         }
     }
 
+    /** Reads a glyph of a face whose outlines are available, which are TrueType ones or come from AWT. */
     static GlyphData read(FontFace face, int glyphId) throws FontFormatException {
+        if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE) {
+            GlyphOutline outline = face.outline(glyphId);
+            return new GlyphData(glyphId, face.outlineFormat() + " (AWT → quadratic)", outline, outline.bounds(),
+                    Optional.empty(), face.metrics(outline), ImpliedPoints.of(outline));
+        }
         Glyph glyph = face.glyph(glyphId);
         GlyphOutline outline = face.outline(glyphId);
         String kind = switch (glyph) {

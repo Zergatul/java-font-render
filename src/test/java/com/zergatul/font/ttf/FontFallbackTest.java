@@ -12,6 +12,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static com.zergatul.font.ttf.GlyphPositioning.UNRESTRICTED;
 import static com.zergatul.font.ttf.GposKerningTest.gpos;
@@ -153,6 +154,28 @@ class FontFallbackTest {
         assertEquals(1.5, TextLine.layOut(cff, FontFallback.of(SMALL), "h", Kerning.NONE).advanceWidth());
         assertThrows(FontFormatException.class,
                 () -> TextLine.layOut(cff, FontFallback.of(SMALL), "h?", Kerning.NONE)); // needs its .notdef
+    }
+
+    @Test
+    void providedOutlinesMakeAFaceUsable() throws FontFormatException {
+        Map<String, byte[]> tables = FontFaceTest.cff("CFF ");
+        tables.put("cmap", TextLineTest.cmap(new int[][] { { 'h', 1 }, { 'i', 2 }, { 'm', 4 } }));
+        FontFace raw = face(tables);
+        FontFace cff = raw.withOutlines(id -> {
+            if (id == 4) {
+                throw new FontFormatException("glyph 4: malformed");
+            }
+            return new GlyphOutline(new int[0], new boolean[0], new double[0], new double[0], false, id);
+        });
+        // The original face is skipped as before.
+        TextLine line = layOut(FontFallback.of(raw, cff, SMALL), "hbi");
+        assertEquals(List.of(cff, PRIMARY, cff), line.glyphs().stream().map(glyph -> glyph.font().face()).toList());
+        assertEquals(List.of(600, 700), Stream.of(0, 2).map(i -> line.glyphs().get(i).advanceWidth()).toList());
+        assertEquals(3, line.runs().size());
+        assertEquals(2, TextLine.layOut(scaled(cff), "hi").glyphs().size());
+        // A malformed glyph is not hidden behind another font.
+        assertThrows(FontFormatException.class, () -> layOut(FontFallback.of(cff, SMALL), MALFORMED));
+        assertThrows(FontFormatException.class, () -> TextLine.layOut(scaled(cff), MALFORMED));
     }
 
     // Kerning

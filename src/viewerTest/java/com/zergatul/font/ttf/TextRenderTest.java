@@ -140,7 +140,6 @@ class TextRenderTest {
         TestFont withoutMetrics = new TestFont();
         withoutMetrics.tables.remove("hmtx");
         assertThrows(FontFormatException.class, () -> withoutMetrics.open().renderText("p", SETTINGS));
-        assertTrue(font.supportsText());
     }
 
     @Test

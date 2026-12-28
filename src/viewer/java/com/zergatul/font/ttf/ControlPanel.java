@@ -489,7 +489,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
         lineFont.setText(FallbackText.source(render, placed));
-        lineFont.setToolTipText("Font: " + lineFont.getText());
+        lineFont.setToolTipText("Font: " + lineFont.getText()
+                + ViewerFont.outlineSource(List.of(placed.glyph().font().face()))
+                        .map(source -> "  ·  " + source).orElse(""));
         lineAdvance.setText(placed.glyph().isZeroWidthMark() && placed.glyph().advanceWidth() != 0
                 ? String.format(Locale.US, "0 px  (originally %,d units)", placed.glyph().advanceWidth())
                 : String.format(Locale.US, "%s px  (%,d units)",
@@ -509,7 +511,9 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     /** Shows which font supplies missing characters of the line. */
     void showFallback(Optional<ViewerFont> fallback) {
-        fallbackNote.setText(fallback.map(ViewerFont::name).orElse("None. Missing characters appear as .notdef."));
+        fallbackNote.setText(fallback.map(font -> font.name()
+                        + font.outlineSource().map(source -> "\n" + source).orElse(""))
+                .orElse("None. Missing characters appear as .notdef."));
         fallbackNote.setToolTipText(fallback.map(font -> "File: " + font.path()).orElse(null));
         fallbackNote.setForeground(fallback.isPresent() ? Theme.TEXT : Theme.MUTED);
         clearFallback.setEnabled(fallback.isPresent());

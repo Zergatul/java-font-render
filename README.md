@@ -112,7 +112,8 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gposKerning(script, language)` reads the supported kerning in `GPOS`, or returns empty if there is none. `gposPositioning(script, language, substitutions)` does the same for the features selected with `Substitutions`, without the kerning. `gpos()` returns the directory of all glyph positioning features.
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
-- CFF and CFF2 faces provide everything except outlines, color layers and legacy kerning, which OpenType allows only with TrueType outlines.
+- The library reads character mappings, metrics and layout tables from CFF and CFF2 faces. It does not decode their outlines or use color layers or legacy kerning with these faces.
+- Applications can supply outlines with `face.withOutlines(provider)`. This returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. The [viewer](#cff-fonts-in-lines) uses AWT for this.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
 Line metrics are always available. The first usable entry in the following list supplies all three values. `LineMetrics.source()` reports which one was chosen.
@@ -176,7 +177,7 @@ For a whole-pixel background, round the left and top edges down and the right an
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
 - The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
-- Unless the text is empty, a font without usable horizontal metrics or TrueType outlines causes a `FontFormatException`, and so does a malformed glyph. Advance widths are never guessed.
+- Each glyph in the line needs usable horizontal metrics and an outline, either from the TrueType tables or from an `OutlineProvider`. Missing metrics, missing outlines and malformed glyphs cause a `FontFormatException`. Advance widths are never guessed.
 
 ### Kerning
 
@@ -427,7 +428,7 @@ final class DirectoryFallback implements FontFallback {
 ```
 
 - The primary font always comes first. By default, each different missing code point is resolved once for each layout, without regard to its neighbors. The first candidate with a glyph other than 0 wins. If there is none, `.notdef` of the primary font appears.
-- Candidates without TrueType outlines, usable horizontal metrics or a supported Unicode mapping are skipped, as if they did not have the character. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
+- Candidates need usable horizontal metrics, a supported Unicode mapping and either TrueType outlines or an `OutlineProvider`. Candidates missing any of these are skipped. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
 - Return the same `FontFace` instance for the same font. Consecutive glyphs of one instance form a run, and `line.runs()` lists the font, kerning source, glyph range and start in pixels of each.
 - All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
 - `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
@@ -537,7 +538,7 @@ The viewer is a desktop tool for inspecting how a single glyph or a line of text
 
 Without an argument it opens a common Windows font, such as Segoe UI. Both `Installed fonts…` and `Open file…` offer `.ttf`, `.otf`, `.ttc` and `.otc` files. For collections the viewer opens the first readable face. The drop-down in the header switches faces while keeping the selected character when possible. The viewer accepts up to 4,096 faces per file.
 
-The viewer checks the format of each face inside the file. For TrueType outlines it uses the library's own `glyf` parser. For CFF and CFF2 it asks AWT for the glyph path at the default variation settings and approximates cubic curves with quadratics. This requires a font the JDK can load. The status line marks converted glyphs. Their points and bounds describe the converted path, and there is no TrueType glyph header box. The conversion adds at most 1/64 pixel of error relative to the AWT path at 1024 pixels per em.
+The viewer checks the format of each face inside the file. For TrueType outlines it uses the library's own `glyf` parser. For CFF and CFF2 it asks AWT for the glyph path at the default variation settings and approximates cubic curves with quadratics. This requires a font the JDK can load. The header shows `CFF outlines from AWT` or `CFF2 outlines from AWT` for these fonts, and the status line marks converted glyphs. Their points and bounds describe the converted path, and there is no TrueType glyph header box. The conversion adds at most 1/64 pixel of error relative to the AWT path at 1024 pixels per em. [Lines](#cff-fonts-in-lines) use the same outlines.
 
 | Action | Input |
 | --- | --- |
@@ -607,7 +608,16 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 - The panel explains the first 12 steps of a pair. If a line has more than 65,536 steps in total, no pairs are listed.
 - `Selected kerning pair` under `Overlays` hides the marks on the canvas.
 
-Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Neither can be a fallback font. Shaping is missing, as described in [Limitations](#limitations).
+#### CFF fonts in lines
+
+Fonts with CFF and CFF2 outlines work like any others, both as the opened font and as the fallback. AWT supplies nothing but the path of each glyph ID. Characters, metrics, substitutions, kerning, marks and the selection of fallback fonts come from the library, and so do the pixels.
+
+- The status line and the note on the fallback font tell when outlines come from AWT. For a selected glyph, the tooltip of `Font` does.
+- AWT has to be able to load the font. It rejects fonts without a name, for example. If one face of a collection cannot be loaded, none of its CFF faces can be used. If AWT does not support the character mapping, it would show glyphs of a system font instead, so the viewer refuses to open such a face.
+- AWT does not report malformed CFF glyphs. They can appear empty or damaged without an error, both in lines and as single glyphs. If it cannot read any outlines at all, for example because `hmtx` is missing, all glyphs are empty.
+- Variable fonts are shown at their default settings. Hinting, color layers and legacy `kern` tables are not used with CFF outlines.
+
+Text lines need horizontal metrics, whatever the outlines are. Without them, the viewer explains this instead, and the font cannot be a fallback. Shaping is missing, as described in [Limitations](#limitations).
 
 The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout, counting the glyphs after substitutions, and lines whose different color glyphs have more than that many points, components and layers. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 

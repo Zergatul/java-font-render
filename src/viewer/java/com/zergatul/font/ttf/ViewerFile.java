@@ -71,7 +71,7 @@ final class ViewerFile {
         FontFormatException first = null;
         for (int i = 0; i < file.faceCount(); i++) {
             try {
-                FontFace face = file.face(i);
+                FontFace face = face(i);
                 if (face.supportsTextLines() && face.hasCharacterMap()) {
                     return new ViewerFont(this, i, face);
                 }
@@ -82,14 +82,21 @@ final class ViewerFile {
             }
         }
         throw first != null ? first : new FontFormatException(
-                "a fallback font needs TrueType outlines, horizontal metrics and a Unicode mapping");
+                "a fallback font needs horizontal metrics and a Unicode mapping");
     }
 
     ViewerFont openFace(int index) throws FontFormatException {
-        return new ViewerFont(this, index, file.face(index));
+        return new ViewerFont(this, index, face(index));
     }
 
-    Font cffFont(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {
+    /** Reads a face. The library reads everything except CFF outlines, which come from AWT. */
+    private FontFace face(int index) throws FontFormatException {
+        FontFace face = file.face(index);
+        return face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE ? face
+                : face.withOutlines(CffOutline.provider(cffFont(index, face.numGlyphs(), face.unitsPerEm())));
+    }
+
+    private Font cffFont(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {
         if (awtFonts == null) {
             try {
                 awtFonts = Font.createFonts(new ByteArrayInputStream(bytes));
@@ -97,9 +104,24 @@ final class ViewerFile {
                 throw new FontFormatException("AWT could not load CFF outlines: " + e.getMessage());
             }
         }
-        if (awtFonts.length != file.faceCount() || awtFonts[index].getNumGlyphs() != numGlyphs) {
-            throw new FontFormatException("AWT face or glyph count differs from the font directory");
+        if (awtFonts.length != file.faceCount()) {
+            throw new FontFormatException("AWT face count differs from the font directory");
         }
-        return awtFonts[index].deriveFont((float) unitsPerEm);
+        Font font = awtFonts[index];
+        if (font == null || isReplaced(font)) {
+            awtFonts[index] = null; // A second attempt would already start with the replacement.
+            throw new FontFormatException("AWT replaced this font because it could not read its character mapping");
+        }
+        if (font.getNumGlyphs() != numGlyphs) {
+            throw new FontFormatException("AWT glyph count differs from the font directory");
+        }
+        return font.deriveFont((float) unitsPerEm);
+    }
+
+    /** Initializing the character mapping can silently replace a face with a system font of the same glyph count. */
+    private static boolean isReplaced(Font font) {
+        String name = font.getPSName();
+        font.getMissingGlyphCode(); // Forces AWT to read the mapping.
+        return !name.equals(font.getPSName());
     }
 }

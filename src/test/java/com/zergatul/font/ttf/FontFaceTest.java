@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -212,6 +213,65 @@ class FontFaceTest {
         Map<String, byte[]> tables = cff("CFF ");
         tables.remove("CFF ");
         assertThrows(FontFormatException.class, () -> face(tables));
+    }
+
+    @Test
+    void applicationsCanProvideCffOutlines() throws FontFormatException {
+        for (String tag : List.of("CFF ", "CFF2")) {
+            Map<String, byte[]> tables = cff(tag);
+            FontFace raw = face(tables);
+            List<Integer> requests = new ArrayList<>();
+            FontFace face = raw.withOutlines(id -> {
+                requests.add(id);
+                if (id == 4) {
+                    throw new FontFormatException("glyph 4: malformed");
+                }
+                return point(id);
+            });
+            assertEquals(List.of(), requests);
+            assertTrue(face.supportsTextLines());
+            assertEquals(2, face.outline(2).x(0));
+            assertEquals(Optional.of(new GlyphMetrics(700, 20)), face.metrics(face.outline(2)));
+            assertThrows(FontFormatException.class, () -> face.outline(4));
+            assertThrows(IndexOutOfBoundsException.class, () -> face.outline(NUM_GLYPHS));
+            assertThrows(IndexOutOfBoundsException.class, () -> face.outline(-1));
+            assertEquals(List.of(2, 2, 4), requests); // neither cached, nor asked for glyphs that do not exist
+
+            // Everything else is the same as before.
+            assertEquals(raw.outlineFormat(), face.outlineFormat());
+            assertEquals(raw.unitsPerEm(), face.unitsPerEm());
+            assertEquals(raw.numGlyphs(), face.numGlyphs());
+            assertEquals(raw.fullName(), face.fullName());
+            assertEquals(raw.lineMetrics(), face.lineMetrics());
+            assertEquals(1, face.glyphId('A'));
+            assertEquals(Optional.of(new GlyphMetrics(700, 20)), face.metrics(2));
+            assertThrows(FontFormatException.class, () -> face.glyph(2));
+
+            // The original face still has no outlines.
+            assertFalse(raw.supportsTextLines());
+            assertThrows(FontFormatException.class, () -> raw.outline(2));
+
+            tables.remove("hmtx");
+            FontFace withoutMetrics = face(tables).withOutlines(FontFaceTest::point);
+            assertEquals(2, withoutMetrics.outline(2).x(0));
+            assertFalse(withoutMetrics.supportsTextLines());
+        }
+    }
+
+    @Test
+    void rejectsUnsuitableOutlineProviders() throws FontFormatException {
+        assertThrows(IllegalStateException.class, () -> face(trueType()).withOutlines(FontFaceTest::point));
+        FontFace cff = face(cff("CFF "));
+        assertThrows(NullPointerException.class, () -> cff.withOutlines(null));
+        FontFace wrong = cff.withOutlines(_ -> point(1));
+        assertEquals(1, wrong.outline(1).metricsGlyphId());
+        assertThrows(IllegalStateException.class, () -> wrong.outline(2)); // would have the wrong metrics
+    }
+
+    /** Creates an outline that consists of a single point, whose X coordinate is the glyph ID. */
+    private static GlyphOutline point(int glyphId) {
+        return new GlyphOutline(
+                new int[] { 0 }, new boolean[] { true }, new double[] { glyphId }, new double[1], false, glyphId);
     }
 
     @Test

@@ -310,6 +310,90 @@ final class TestFont {
         return this;
     }
 
+    /**
+     * Replaces the outlines by CFF ones of the same shape, except that glyph 3 is a curve. All other tables stay the
+     * same. AWT does not load a font without names, so it gets one.
+     *
+     * @param tag {@code "CFF "} or {@code "CFF2"}
+     */
+    TestFont cff(String tag) {
+        tables.remove("glyf");
+        tables.remove("loca");
+        tables.put("maxp", ByteBuffer.allocate(6).putInt(0, 0x00005000).putShort(4, (short) NUM_GLYPHS));
+        named();
+
+        boolean isCff2 = tag.equals("CFF2");
+        byte[] end = isCff2 ? new byte[0] : new byte[] { 14 }; // endchar only exists in CFF
+        byte[] glyphs = index(isCff2,
+                join(charString(21, 0, 0), charString(7, 500, 500, -500), end), // rmoveto, vlineto
+                end,
+                join(charString(21, 100, -200), charString(7, 500, 500, -500), end),
+                join(charString(21, 0, 0), charString(8, 0, 600, 600, 0, 0, -600), end)); // rrcurveto
+        byte[] noSubroutines = new byte[isCff2 ? 4 : 2];
+        if (isCff2) {
+            int start = 5 + 13 + noSubroutines.length; // header, top dictionary
+            byte[] top = join(dictionaryInt(start), new byte[] { 17 },
+                    dictionaryInt(start + glyphs.length), new byte[] { 12, 36 }); // CharStrings, FDArray
+            tables.put(tag, ByteBuffer.wrap(join(new byte[] { 2, 0, 5, 0, (byte) top.length }, top, noSubroutines,
+                    glyphs, index(true, join(dictionaryInt(0), dictionaryInt(0), new byte[] { 18 }))))); // Private
+        } else {
+            byte[] fontName = index(false, new byte[] { 'T' });
+            byte[] noStrings = new byte[2];
+            int topLength = index(false, new byte[6]).length;
+            int start = 4 + fontName.length + topLength + noStrings.length + noSubroutines.length;
+            tables.put(tag, ByteBuffer.wrap(join(new byte[] { 1, 0, 4, 1 }, fontName,
+                    index(false, join(dictionaryInt(start), new byte[] { 17 })), noStrings, noSubroutines, glyphs)));
+        }
+        return this;
+    }
+
+    /** Adds "Test CFF" as the name of the font and its family. */
+    TestFont named() {
+        byte[] name = "Test CFF".getBytes(StandardCharsets.UTF_16BE);
+        ByteBuffer names = ByteBuffer.allocate(30 + name.length);
+        names.put(shorts(0, 2, 30, 3, 1, 0x409, 1, name.length, 0, 3, 1, 0x409, 4, name.length, 0));
+        tables.put("name", names.put(name).flip());
+        return this;
+    }
+
+    /** Creates a part of a glyph description from an operator and its operands. */
+    private static byte[] charString(int operator, int... operands) {
+        ByteBuffer data = ByteBuffer.allocate(3 * operands.length + 1);
+        for (int operand : operands) {
+            data.put((byte) 28).putShort((short) operand);
+        }
+        return data.put((byte) operator).array();
+    }
+
+    private static byte[] dictionaryInt(int value) {
+        return ByteBuffer.allocate(5).put((byte) 29).putInt(value).array();
+    }
+
+    private static byte[] index(boolean isCff2, byte[]... items) {
+        ByteBuffer header = ByteBuffer.allocate((isCff2 ? 5 : 3) + 2 * (items.length + 1));
+        if (isCff2) {
+            header.putInt(items.length);
+        } else {
+            header.putShort((short) items.length);
+        }
+        header.put((byte) 2); // size of an offset
+        int offset = 1;
+        header.putShort((short) offset);
+        for (byte[] item : items) {
+            offset += item.length;
+            header.putShort((short) offset);
+        }
+        return join(header.array(), join(items));
+    }
+
+    private static byte[] join(byte[]... parts) {
+        ByteBuffer data = ByteBuffer.allocate(Arrays.stream(parts).mapToInt(part -> part.length).sum());
+        for (byte[] part : parts) {
+            data.put(part);
+        }
+        return data.array();
+    }
+
     ViewerFont open() throws FontFormatException {
         return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
     }
@@ -317,7 +401,8 @@ final class TestFont {
     byte[] bytes() {
         int size = 12 + tables.size() * 16 + tables.values().stream().mapToInt(ByteBuffer::capacity).sum();
         ByteBuffer file = ByteBuffer.allocate(size);
-        file.putInt(0x00010000).putShort((short) tables.size()).position(12);
+        file.putInt(tables.containsKey("glyf") ? 0x00010000 : 0x4F54544F);
+        file.putShort((short) tables.size()).position(12);
         int offset = 12 + tables.size() * 16;
         for (var entry : tables.entrySet()) {
             byte[] data = entry.getValue().array();

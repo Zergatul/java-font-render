@@ -285,7 +285,7 @@ class TextFallbackTest {
         assertEquals(1, ViewerFileTest.collection(new byte[12], suitable.bytes()).firstFallbackFace().faceIndex());
 
         ViewerFile unmapped = new ViewerFile(Path.of("test.ttf"), new TestFont().bytes());
-        assertEquals("a fallback font needs TrueType outlines, horizontal metrics and a Unicode mapping",
+        assertEquals("a fallback font needs horizontal metrics and a Unicode mapping",
                 assertThrows(FontFormatException.class, unmapped::firstFallbackFace).getMessage());
     }
 

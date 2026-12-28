@@ -4,14 +4,17 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.stream.Collectors;
 
 /**
  * A single face opened in the viewer.
  *
  * <p>Without a supported character mapping glyphs can still be selected by ID, and without metrics they are shown
- * without an advance. CFF outlines, which {@link FontFace} does not support, come from AWT.
+ * without an advance. CFF outlines, which {@link FontFace} does not support, come from AWT, see {@link ViewerFile}.
  */
 final class ViewerFont {
 
@@ -21,7 +24,6 @@ final class ViewerFont {
     private final ViewerFile file;
     private final int faceIndex;
     private final FontFace face;
-    private final GlyphSource glyphs;
     private final int[] codePoints; // the lowest one of each glyph
     private final GlyphSelection initialSelection;
 
@@ -30,16 +32,11 @@ final class ViewerFont {
         return new ViewerFile(path, Files.readAllBytes(path)).firstReadableFace();
     }
 
-    ViewerFont(ViewerFile file, int faceIndex, FontFace face) throws FontFormatException {
+    /** @param face has outlines, also if they are not TrueType ones */
+    ViewerFont(ViewerFile file, int faceIndex, FontFace face) {
         this.file = file;
         this.faceIndex = faceIndex;
         this.face = face;
-        if (face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE) {
-            glyphs = id -> GlyphData.read(face, id);
-        } else {
-            var font = file.cffFont(faceIndex, face.numGlyphs(), face.unitsPerEm());
-            glyphs = id -> CffOutline.read(font, face, id);
-        }
         codePoints = findCodePoints();
         initialSelection = findInitialSelection();
     }
@@ -85,7 +82,7 @@ final class ViewerFont {
     }
 
     GlyphData glyph(int glyphId) throws FontFormatException {
-        return glyphs.read(glyphId);
+        return GlyphData.read(face, glyphId);
     }
 
     /** Draws a glyph without regard to any variation selector. */
@@ -115,13 +112,17 @@ final class ViewerFont {
         return face.hasColorGlyphs() ? face.palettes().map(CpalTable::paletteCount).orElse(0) : 0;
     }
 
-    /** Tells whether the library can lay out lines with this face. It does not read CFF outlines yet. */
-    boolean supportsText() {
-        return outlineFormat() == FontFace.OutlineFormat.TRUETYPE;
+    /** Tells that the outlines come from AWT, or returns empty if the library reads them itself. */
+    Optional<String> outlineSource() {
+        return outlineSource(List.of(face));
     }
 
-    FontFace.OutlineFormat outlineFormat() {
-        return face.outlineFormat();
+    /** Tells which outlines of these faces come from AWT, or returns empty if there are none. */
+    static Optional<String> outlineSource(Collection<FontFace> faces) {
+        String formats = faces.stream().map(FontFace::outlineFormat)
+                .filter(format -> format != FontFace.OutlineFormat.TRUETYPE)
+                .distinct().sorted().map(Enum::name).collect(Collectors.joining(" and "));
+        return formats.isEmpty() ? Optional.empty() : Optional.of(formats + " outlines from AWT");
     }
 
     /** Lays out and draws a line without a fallback font. */
@@ -237,9 +238,5 @@ final class ViewerFont {
         } catch (FontFormatException _) {
             return false;
         }
-    }
-
-    private interface GlyphSource {
-        GlyphData read(int glyphId) throws FontFormatException;
     }
 }

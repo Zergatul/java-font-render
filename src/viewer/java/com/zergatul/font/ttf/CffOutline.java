@@ -7,7 +7,6 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.PathIterator;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /** Viewer-only bridge from AWT's CFF paths to the quadratic outlines used by the renderer. */
 final class CffOutline {
@@ -23,17 +22,22 @@ final class CffOutline {
         tolerance = unitsPerEm / 65536.0;
     }
 
-    /** The font is sized to one pixel per font unit. Select by ID to avoid shaping or fallback. */
-    static GlyphData read(Font font, FontFace face, int id) throws FontFormatException {
-        Shape path = font.createGlyphVector(CONTEXT, new int[] { id }).getGlyphOutline(0);
-        GlyphOutline outline = convert(path, font.getSize(), id);
-        return new GlyphData(id, face.outlineFormat() + " (AWT → quadratic)", outline, outline.bounds(),
-                Optional.empty(), face.metrics(outline), GlyphData.ImpliedPoints.of(outline));
+    /**
+     * Supplies the outlines of a font and nothing else. Glyphs are selected by ID to avoid shaping or fallback.
+     *
+     * @param font sized to one pixel per font unit
+     */
+    static OutlineProvider provider(Font font) {
+        return id -> convert(font.createGlyphVector(CONTEXT, new int[] { id }).getGlyphOutline(0), font.getSize(), id);
     }
 
     static GlyphOutline convert(Shape path, int unitsPerEm, int id) throws FontFormatException {
         CffOutline builder = new CffOutline(unitsPerEm);
-        builder.append(path.getPathIterator(AffineTransform.getScaleInstance(1, -1)));
+        try {
+            builder.append(path.getPathIterator(AffineTransform.getScaleInstance(1, -1)));
+        } catch (FontFormatException e) {
+            throw new FontFormatException("glyph " + id + ": " + e.getMessage());
+        }
         return builder.build(id);
     }
 
@@ -73,7 +77,7 @@ final class CffOutline {
             return;
         }
         if (depth >= 16) {
-            throw new FontFormatException("Cannot approximate CFF curve");
+            throw new FontFormatException("cannot approximate CFF curve");
         }
         // Split at t = 1/2, preserving both endpoints and the original contour direction.
         double ax = (x0 + x1) / 2, ay = (y0 + y1) / 2;
@@ -88,7 +92,7 @@ final class CffOutline {
 
     private void add(double x, double y, boolean onCurve) throws FontFormatException {
         if (!Double.isFinite(x) || !Double.isFinite(y) || points.size() >= 65536) {
-            throw new FontFormatException("Invalid or excessively complex CFF outline");
+            throw new FontFormatException("invalid or excessively complex CFF outline");
         }
         points.add(new Point(x, y, onCurve));
     }
