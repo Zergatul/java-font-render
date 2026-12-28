@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings unless you select [others](#other-instances). For `CFF2` fonts, these apply to single glyphs and to [lines of text](#variable-fonts-in-lines).
+A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. The variations of TrueType outlines (`gvar`) are [decoded, but not applied yet](#variations-of-truetype-outlines). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings unless you select [others](#other-instances). For `CFF2` fonts, these apply to single glyphs and to [lines of text](#variable-fonts-in-lines).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -342,6 +342,40 @@ if (positioning.isPresent()) {
 - At the default position, the values are always those of the face, even if the store has regions that apply everywhere.
 - Combine lookups from the same instance. `combine` rejects lookups that use different variation data. A default instance can share lookups with its face.
 - `gposVariations(coordinates)` of a face and `GposPositioning.at` provide the same values if `instance` fails because the outlines are not supported, as for `gvar`.
+
+#### Variations of TrueType outlines
+
+`GvarTable` decodes the `gvar` table as it is stored in the font. This is the first step toward other instances of TrueType fonts. Nothing uses the table yet, so `instance` still fails for them except at the default settings, and a malformed table has no effect on a face.
+
+```java
+TableDirectory tables = file.directory(0);
+GvarTable gvar = GvarTable.read(
+        tables.open(GvarTable.TAG), face.variations().orElseThrow().axes().size(), face.numGlyphs());
+GlyphVariations glyph = gvar.glyph(glyphId, face.glyph(glyphId));
+for (TupleVariation tuple : glyph.tuples()) {
+    int peak = tuple.region().peak(0);     // 2.14 number for the first axis, also start(0) and end(0)
+    PointDeltas deltas = tuple.deltas();   // unpacked on every call
+    for (int i = 0; i < deltas.size(); i++) {
+        System.out.println(deltas.point(i) + ": " + deltas.x(i) + ", " + deltas.y(i));
+    }
+}
+```
+
+- Peaks can be shared by several glyphs or belong to a single variation. If a region has no start and end of its own, they are the peak and 0 in ascending order. All coordinates are those of the font and not checked for their range or order.
+- The points are those of the contours for simple glyphs, and the components for composite ones, which are not resolved. Empty glyphs have none. Four phantom points for the metrics follow in every case, so `pointCount()` is at least 4.
+- `PointDeltas` only lists points with explicit deltas, even if these are 0. For others, `indexOf(point)` is -1. In simple glyphs, their deltas have to be inferred from the contour later, so they are not the same as 0.
+- If a point number occurs several times, its deltas are added up, as the specification requires.
+- The [OpenType specification](https://learn.microsoft.com/en-us/typography/opentype/spec/gvar) requires the glyph count to match the font. For compatibility with fontTools, the reader also accepts a shorter table and treats the remaining glyphs as unchanged.
+
+Opening the table checks the header, the length of the offset array and the shared peaks. The axis count must be positive and match `fvar`. The glyph count cannot exceed the number of glyphs in the font. Each glyph checks its own pair of offsets and its headers when requested. Malformed private point numbers or deltas only affect their own variation. The decoder checks the minimum size of the packed data before allocating space for the explicit deltas.
+
+The decoder rejects the following ambiguous or invalid encodings.
+
+- Point numbers that do not exist, because the variations probably belong to another outline.
+- Variations that use shared point numbers in a glyph without any. Some programs use all points then, and others none.
+- Delta runs with both the zero and word flags set. Some programs interpret this combination as 32-bit deltas and others as a run of zeros.
+
+Inferred deltas, interpolation, varying metrics from phantom points and `cvar` are not implemented.
 
 ### Normalization
 
@@ -788,7 +822,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. TrueType fonts with `gvar` and fonts with version 2 of `avar` are only available at their default settings.
+For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. TrueType fonts with `gvar` and fonts with version 2 of `avar` are only available at their default settings, although the library can already [decode](#variations-of-truetype-outlines) the former table.
 
 There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -991,6 +1025,17 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - Generated fonts have up to three axes, all sizes of deltas and map entries, both formats of maps, maps that are too short, missing maps, and glyphs without a delta set. Installed fonts, or those in `comparisonFonts`, are compared at the ends of each axis, at all named instances and at random settings. The script also compiles the tables from XML dumps in the fontTools test suite, some of which have data for side bearings.
 - For TrueType fonts, only the table is compared, because the library does not support their other instances.
 - fontTools receives the normalized coordinates from the library and does not round metrics. The script rounds them with exact fractions, as described above.
+
+`GvarComparisonTest` compares the decoded [variations of TrueType outlines](#variations-of-truetype-outlines) with fontTools. It checks the header counts and offset format, the start, peak and end of every region, the number of points including phantom points, and the point numbers and values of all explicit deltas. Everything has to be identical.
+
+```powershell
+.\gradlew.bat comparisonTest --tests "*Gvar*" "-PfontTools=../fontTools" "-PcomparisonFonts=C:/My Fonts"
+```
+
+- Generated fonts have simple, composite and empty glyphs, up to three axes, both sizes of offsets, shared and embedded peaks, and shared, private and complete lists of points. Point numbers and deltas are packed in random runs of all types. Some tables have fewer glyphs than the font.
+- The real ones are the installed fonts or those in `comparisonFonts`, and the fonts in the fontTools checkout. Up to 5,000 glyphs of each face are compared, which are selected at regular intervals in larger fonts. The script also compiles the tables from XML dumps in the fontTools test suite.
+- The output has the number of glyphs that were skipped because their outline is not supported, such as experimental cubic curves in `glyf`.
+- If a point number occurs several times, fontTools only keeps the last deltas. It also ignores points that do not exist and reads 32-bit deltas. Generated fonts contain none of this, and only the regular tests cover it.
 
 `GposVariationComparisonTest` compares the [variations of kerning and marks](#kerning-and-marks) with fontTools and HarfBuzz. The tests with HarfBuzz do not need fontTools, and the other way round.
 
