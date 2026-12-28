@@ -24,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Compares the variations of TrueType outlines with fontTools, see {@link FontTools}. This is the data as stored in the
- * font: regions, the points that have deltas, and the deltas themselves. All of it has to be identical.
+ * font: regions, the points that have deltas, and the deltas themselves. The deltas that are inferred for the other
+ * points of the same variation are compared as well. All of it has to be identical.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class GvarComparisonTest {
@@ -34,10 +35,13 @@ class GvarComparisonTest {
     // Output of the script
 
     /**
-     * @param region start, peak and end for each axis
-     * @param points those with explicit deltas, to which the elements of the other lists belong
+     * @param region         start, peak and end for each axis
+     * @param points         those with explicit deltas, to which the elements of the following lists belong
+     * @param inferredPoints those without explicit deltas, including phantom points and components
      */
-    private record Variation(int[] region, int[] points, int[] x, int[] y) {}
+    private record Variation(
+            int[] region, int[] points, int[] x, int[] y,
+            int[] inferredPoints, double[] inferredX, double[] inferredY) {}
 
     private record Variations(int id, int pointCount, Variation[] tuples) {}
 
@@ -57,6 +61,8 @@ class GvarComparisonTest {
         int partial;
         int deltas;
         int zeros;
+        int inferred;
+        int fractional;
 
         @Override
         public String toString() {
@@ -64,7 +70,8 @@ class GvarComparisonTest {
                     + " of which have long offsets. " + composites + " varying glyphs are composite and " + empty
                     + " are empty. " + intermediate + " regions have their own start and end, and " + partial
                     + " variations leave out points. " + deltas + " points have explicit deltas, " + zeros
-                    + " of which are 0,0. " + unreadable
+                    + " of which are 0,0. Of the deltas for other points, " + inferred + " are not 0,0 and "
+                    + fractional + " are fractional. " + unreadable
                     + " glyphs were skipped because their outline is not supported";
         }
     }
@@ -87,6 +94,7 @@ class GvarComparisonTest {
         assertTrue(counts.longOffsets >= 100 && counts.longOffsets <= 400, counts::toString);
         assertTrue(counts.composites >= 500 && counts.empty >= 500, counts::toString);
         assertTrue(counts.intermediate >= 2000 && counts.partial >= 2000 && counts.zeros >= 10_000, counts::toString);
+        assertTrue(counts.inferred >= 100_000 && counts.fractional >= 20_000, counts::toString);
     }
 
     /** Tables that fontTools builds from the XML dumps in its tests. */
@@ -97,7 +105,7 @@ class GvarComparisonTest {
         Counts counts = compare(files);
         System.out.println("Compared variations of TrueType outlines in dumps with fontTools: " + counts);
         assertEquals(files.size(), counts.faces);
-        assertTrue(counts.composites > 0 && counts.partial > 0, counts::toString);
+        assertTrue(counts.composites > 0 && counts.partial > 0 && counts.fractional > 0, counts::toString);
     }
 
     @Test
@@ -115,7 +123,7 @@ class GvarComparisonTest {
         assertFalse(files.isEmpty(), "fontTools has no fonts with variations of TrueType outlines");
         Counts counts = compare(files);
         System.out.println("Compared variations of TrueType outlines in fonts with fontTools: " + counts);
-        assertTrue(counts.tuples > 0 && counts.partial > 0, counts::toString);
+        assertTrue(counts.tuples > 0 && counts.partial > 0 && counts.fractional > 0, counts::toString);
     }
 
     private static boolean isVariable(TableDirectory tables) throws FontFormatException {
@@ -193,7 +201,7 @@ class GvarComparisonTest {
         assertEquals(expected.pointCount, actual.pointCount(), name);
         assertEquals(expected.tuples.length, actual.tuples().size(), name);
         for (int i = 0; i < expected.tuples.length; i++) {
-            compare(expected.tuples[i], actual, i, name + ", variation " + i, counts);
+            compare(expected.tuples[i], glyph, actual.tuples().get(i), name + ", variation " + i, counts);
         }
         counts.glyphs++;
         if (expected.tuples.length > 0) {
@@ -203,9 +211,8 @@ class GvarComparisonTest {
     }
 
     private static void compare(
-            Variation expected, GlyphVariations glyph, int index, String name, Counts counts)
+            Variation expected, Glyph glyph, TupleVariation actual, String name, Counts counts)
             throws FontFormatException {
-        TupleVariation actual = glyph.tuples().get(index);
         TupleRegion region = actual.region();
         assertArrayEquals(expected.region, IntStream.range(0, region.axisCount())
                 .flatMap(axis -> IntStream.of(region.start(axis), region.peak(axis), region.end(axis)))
@@ -214,12 +221,26 @@ class GvarComparisonTest {
         assertArrayEquals(expected.points, IntStream.range(0, deltas.size()).map(deltas::point).toArray(), name);
         assertArrayEquals(expected.x, IntStream.range(0, deltas.size()).map(deltas::x).toArray(), name);
         assertArrayEquals(expected.y, IntStream.range(0, deltas.size()).map(deltas::y).toArray(), name);
+        GlyphDeltas all = GlyphDeltas.infer(glyph, deltas);
+        assertEquals(expected.points.length + expected.inferredPoints.length, all.pointCount(), name);
+        assertArrayEquals(Arrays.stream(expected.x).asDoubleStream().toArray(),
+                IntStream.of(expected.points).mapToDouble(all::x).toArray(), name);
+        assertArrayEquals(Arrays.stream(expected.y).asDoubleStream().toArray(),
+                IntStream.of(expected.points).mapToDouble(all::y).toArray(), name);
+        assertArrayEquals(expected.inferredX, IntStream.of(expected.inferredPoints).mapToDouble(all::x).toArray(),
+                name);
+        assertArrayEquals(expected.inferredY, IntStream.of(expected.inferredPoints).mapToDouble(all::y).toArray(),
+                name);
         counts.tuples++;
         counts.intermediate += region.isIntermediate() ? 1 : 0;
-        counts.partial += deltas.size() < glyph.pointCount() ? 1 : 0;
+        counts.partial += deltas.size() < deltas.pointCount() ? 1 : 0;
         counts.deltas += deltas.size();
         counts.zeros += (int) IntStream.range(0, deltas.size())
                 .filter(i -> deltas.x(i) == 0 && deltas.y(i) == 0).count();
+        counts.inferred += (int) IntStream.of(expected.inferredPoints)
+                .filter(i -> all.x(i) != 0 || all.y(i) != 0).count();
+        counts.fractional += (int) IntStream.of(expected.inferredPoints)
+                .filter(i -> all.x(i) != Math.rint(all.x(i)) || all.y(i) != Math.rint(all.y(i))).count();
     }
 
     // Generated fonts
@@ -267,7 +288,8 @@ class GvarComparisonTest {
         boolean isComposite = type == 1 && glyphId > 0;
         // Most glyphs are small, but some need several runs and larger numbers.
         int count = 1 + random.nextInt(isComposite ? 5 : random.nextInt(4) == 0 ? 1000 : 40);
-        writeInt(glyf, isComposite ? -1 : 1, 2);
+        int[] contourEnds = isComposite ? new int[0] : contourEnds(count, random);
+        writeInt(glyf, isComposite ? -1 : contourEnds.length, 2);
         glyf.writeBytes(new byte[8]); // bounds
         if (isComposite) {
             for (int i = 0; i < count; i++) {
@@ -277,12 +299,33 @@ class GvarComparisonTest {
             }
             return count;
         }
-        writeInt(glyf, count - 1, 2); // the end of a single contour
+        for (int end : contourEnds) {
+            writeInt(glyf, end, 2);
+        }
         writeInt(glyf, 0, 2); // instructions
         for (int i = 0; i < count; i++) {
-            glyf.write(0x31); // on the curve, and the same position as before
+            glyf.write(random.nextInt(2)); // on the curve or not
         }
+        writeCoordinates(glyf, count, random);
+        writeCoordinates(glyf, count, random);
         return count;
+    }
+
+    private static int[] contourEnds(int pointCount, Random random) {
+        double share = random.nextInt(3) == 0 ? 0 : random.nextDouble() / 4; // Many of them have just a few points.
+        return IntStream.range(0, pointCount).filter(i -> i == pointCount - 1 || random.nextDouble() < share)
+                .toArray();
+    }
+
+    /** Writes the coordinates for one axis. Several points often have the same one, if there are few to choose from. */
+    private static void writeCoordinates(ByteArrayOutputStream glyf, int count, Random random) {
+        int limit = random.nextBoolean() ? 3 : 16000;
+        int previous = 0;
+        for (int i = 0; i < count; i++) {
+            int coordinate = random.nextInt(-limit, limit + 1);
+            writeInt(glyf, coordinate - previous, 2);
+            previous = coordinate;
+        }
     }
 
     private static byte[] variations(int axisCount, int sharedTupleCount, int pointCount, Random random) {

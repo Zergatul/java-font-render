@@ -5,7 +5,7 @@ import java.util.Arrays;
 /**
  * Explicit deltas of a {@link TupleVariation} in font units, in ascending order of the points. A point with the deltas
  * 0,0 is part of the list. One without explicit deltas is not, and has another meaning: in a simple glyph, its deltas
- * have to be inferred from other points of the contour. Instances are immutable.
+ * have to be inferred from other points of the contour, see {@link GlyphDeltas}. Instances are immutable.
  */
 final class PointDeltas {
 
@@ -14,12 +14,14 @@ final class PointDeltas {
     private static final int RUN_COUNT_MASK = 0x3F;
     private static final int MAX_RUN_LENGTH = 64;
 
+    private final int pointCount;
     // One element for each point with deltas. Other points take no memory, since a glyph can have very many of them.
     private final int[] points;
     private final int[] xs;
     private final int[] ys;
 
-    private PointDeltas(int[] points, int[] xs, int[] ys) {
+    private PointDeltas(int pointCount, int[] points, int[] xs, int[] ys) {
+        this.pointCount = pointCount;
         this.points = points;
         this.xs = xs;
         this.ys = ys;
@@ -48,8 +50,8 @@ final class PointDeltas {
                 size++;
             }
         }
-        return size == count ? new PointDeltas(points, xs, ys) : new PointDeltas(
-                Arrays.copyOf(points, size), Arrays.copyOf(xs, size), Arrays.copyOf(ys, size));
+        return size == count ? new PointDeltas(numbers.pointCount(), points, xs, ys) : new PointDeltas(
+                numbers.pointCount(), Arrays.copyOf(points, size), Arrays.copyOf(xs, size), Arrays.copyOf(ys, size));
     }
 
     private static int[] readAxis(FontReader reader, int count) throws FontFormatException {
@@ -77,6 +79,11 @@ final class PointDeltas {
             }
         }
         return deltas;
+    }
+
+    /** Returns the number of points of the glyph including the phantom points, with or without explicit deltas. */
+    int pointCount() {
+        return pointCount;
     }
 
     /** Returns the number of points that have explicit deltas. */

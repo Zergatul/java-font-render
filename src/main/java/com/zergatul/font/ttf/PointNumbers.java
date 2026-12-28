@@ -12,11 +12,11 @@ final class PointNumbers {
     private static final int POINTS_ARE_WORDS = 0x80;
     private static final int RUN_COUNT_MASK = 0x7F;
 
-    private final int count;
+    private final int pointCount;
     private final Optional<int[]> numbers; // empty for all points
 
-    private PointNumbers(int count, Optional<int[]> numbers) {
-        this.count = count;
+    private PointNumbers(int pointCount, Optional<int[]> numbers) {
+        this.pointCount = pointCount;
         this.numbers = numbers;
     }
 
@@ -60,12 +60,17 @@ final class PointNumbers {
                 numbers[i] = point;
             }
         }
-        return new PointNumbers(count, Optional.of(numbers));
+        return new PointNumbers(pointCount, Optional.of(numbers));
+    }
+
+    /** Returns the number of points against which the point numbers were checked, including phantom points. */
+    int pointCount() {
+        return pointCount;
     }
 
     /** Returns the number of deltas for each axis, including those for the same point. */
     int count() {
-        return count;
+        return numbers.isPresent() ? numbers.get().length : pointCount;
     }
 
     /** Returns the point to which the delta with the given index applies. */

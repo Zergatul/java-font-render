@@ -5,7 +5,8 @@ standard input has a path per line.
 
 - For "variations", the third argument is the maximum number of glyphs for each face. If a face has more, they are
   selected at regular intervals. The output has a list with an element for each face, which is null without the table.
-  Coordinates are 2.14 numbers. Nothing is interpolated, and points without explicit deltas are left out.
+  Coordinates are 2.14 numbers. Points without explicit deltas are listed separately with the deltas that iup_delta
+  infers for them. It calculates with fractions, so only the conversion to the output rounds.
 - For "compile", the paths are those of XML dumps. The tables that matter are written to fonts with nothing else in the
   directory of the third argument, and the output has their paths. Dumps without the table or axes are left out.
 """
@@ -14,8 +15,10 @@ import io
 import json
 import logging
 import os
+import runpy
 import struct
 import sys
+from fractions import Fraction
 from xml.etree import ElementTree
 
 sys.path.insert(0, sys.argv[1])
@@ -25,15 +28,35 @@ from fontTools.ttLib import TTFont, newTable
 TABLES = ("GlyphOrder", "head", "maxp", "loca", "glyf", "fvar", "gvar")
 
 
-def variation(source, tags):
+def outline(glyph):
+    # Phantom points and components have no influence on other points, so their coordinates do not matter.
+    if glyph.isComposite():
+        count = len(glyph.components)
+        return [(0, 0)] * (count + 4), list(range(count))
+    if glyph.numberOfContours <= 0:
+        return [(0, 0)] * 4, []
+    points = [(Fraction(x), Fraction(y)) for x, y in glyph.coordinates]
+    return points + [(0, 0)] * 4, list(glyph.endPtsOfContours)
+
+
+def rounded(value):
+    return value if isinstance(value, int) else float(value)
+
+
+def variation(source, tags, points, ends):
     # fontTools leaves out axes that do not matter.
     region = [round(value * 16384) for tag in tags for value in source.axes.get(tag, (0, 0, 0))]
-    points = [i for i, delta in enumerate(source.coordinates) if delta is not None]
+    explicit = [i for i, delta in enumerate(source.coordinates) if delta is not None]
+    inferred = [i for i, delta in enumerate(source.coordinates) if delta is None]
+    deltas = iup_delta(source.coordinates, points, ends) if inferred else source.coordinates
     return {
         "region": region,
-        "points": points,
-        "x": [source.coordinates[i][0] for i in points],
-        "y": [source.coordinates[i][1] for i in points],
+        "points": explicit,
+        "x": [source.coordinates[i][0] for i in explicit],
+        "y": [source.coordinates[i][1] for i in explicit],
+        "inferredPoints": inferred,
+        "inferredX": [rounded(deltas[i][0]) for i in inferred],
+        "inferredY": [rounded(deltas[i][1]) for i in inferred],
     }
 
 
@@ -48,10 +71,12 @@ def variations(font, limit):
     glyphs = []
     for glyph in range(0, len(names), max(1, -(-len(names) // limit))):
         name = names[glyph]
+        sources = table.variations.get(name, [])
+        points, ends = outline(font["glyf"][name]) if sources else ([], [])
         glyphs.append({
             "id": glyph,
             "pointCount": table.getNumPoints_(font["glyf"][name]),
-            "tuples": [variation(source, tags) for source in table.variations.get(name, [])],
+            "tuples": [variation(source, tags, points, ends) for source in sources],
         })
     return {
         "axisCount": table.axisCount,
@@ -93,6 +118,9 @@ def compile_tables(path, directory, number):
 
 logging.disable()
 mode = sys.argv[2]
+if mode == "variations":
+    # Use the source even in a checkout with a compiled extension, which would convert fractions to doubles.
+    iup_delta = runpy.run_path(os.path.join(sys.argv[1], "fontTools", "varLib", "iup.py"))["iup_delta"]
 for number, line in enumerate(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")):
     path = line.rstrip("\r\n")
     if mode == "compile":
