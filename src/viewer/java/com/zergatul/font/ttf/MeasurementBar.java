@@ -20,7 +20,8 @@ final class MeasurementBar extends JPanel {
     private static final int MIN_WIDTH_FOR_ONE_ROW = 760;
 
     private final List<JLabel> values = new ArrayList<>();
-    private final JLabel advance = add("Advance width", "Sum of the advance widths of all glyphs and their kerning");
+    private final JLabel advance = add(
+            "Advance width", "Sum of the advance widths of all glyphs, their kerning and other adjustments");
     private final JLabel lineHeight = add("Line height", "Distance to the baseline of the next line");
     private final JLabel extents = add("Ascender / descender", "Distances from the baseline, positive up");
     private final JLabel logical = add("Logical bounds", "Advance width by the distance from ascender to descender");
@@ -70,10 +71,7 @@ final class MeasurementBar extends JPanel {
         }
         var metrics = render.line().line().font().lineMetrics();
         advance.setText(pixels(render.line().line().advanceWidth()));
-        double kerning = render.kerning();
-        advance.setToolTipText(render.adjustedGlyphs() == 0 ? "Sum of the advance widths, without any kerning"
-                : "Sum of the advance widths " + pixels(render.line().line().advanceWidth() - kerning)
-                        + " and kerning " + pixels(kerning));
+        advance.setToolTipText(describeAdvance(render));
         lineHeight.setText(pixels(metrics.lineHeight()));
         lineHeight.setToolTipText("Distance to the baseline of the next line. Includes a line gap of "
                 + pixels(metrics.lineGap()) + ".");
@@ -86,6 +84,21 @@ final class MeasurementBar extends JPanel {
         ink.setToolTipText(render.ink().map(MeasurementBar::corners).orElse("There is nothing to draw"));
         overhang.setText(overhang(box, render.ink()));
         overhang.setToolTipText(overhang.getText());
+    }
+
+    /** Lists the parts of the advance width, where the kerning is separate from other features. */
+    static String describeAdvance(TextRender render) {
+        boolean isKerned = render.adjustedGlyphs() > 0;
+        boolean isPositioned = render.glyphs().stream().anyMatch(glyph -> glyph.positioning() != 0);
+        if (!isKerned && !isPositioned) {
+            return "Sum of the advance widths, without any kerning";
+        }
+        double kerning = render.kerning();
+        double positioning = render.positioning();
+        return "Sum of the advance widths "
+                + pixels(render.line().line().advanceWidth() - kerning - positioning)
+                + (isKerned ? (isPositioned ? ", kerning " : " and kerning ") + pixels(kerning) : "")
+                + (isPositioned ? " and feature positioning " + pixels(positioning) : "");
     }
 
     static String source(LineMetrics.Source source) {

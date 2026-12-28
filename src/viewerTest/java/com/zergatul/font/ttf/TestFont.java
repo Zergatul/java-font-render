@@ -22,6 +22,7 @@ final class TestFont {
     private record Feature(String tag, ByteBuffer lookup) {}
 
     private final List<Feature> substitutions = new ArrayList<>();
+    private final List<Feature> positions = new ArrayList<>();
 
     TestFont() {
         ByteBuffer square = square(0, 0, 500);
@@ -153,22 +154,43 @@ final class TestFont {
         return feature(tag, shorts(table));
     }
 
+    /**
+     * Adds a feature for Latin text that adjusts single glyphs. Like {@link #positionPair}, it can be used several
+     * times, but not together with the other methods for GPOS.
+     */
+    TestFont position(String tag, int glyph, int xPlacement, int yPlacement, int xAdvance) {
+        return feature("GPOS", positions, tag, shorts(
+                1, 0, 1, 8, // one subtable for single glyphs
+                1, 12, 7, xPlacement, yPlacement, xAdvance, 1, 1, glyph));
+    }
+
+    /** Adds a feature for Latin text that adjusts the left glyph of a pair. */
+    TestFont positionPair(String tag, int left, int right, int xPlacement, int yPlacement, int xAdvance) {
+        return feature("GPOS", positions, tag, shorts(
+                2, 0, 1, 8, // one subtable for pairs
+                1, 12, 7, 0, 1, 18, 1, 1, left, 1, right, xPlacement, yPlacement, xAdvance));
+    }
+
     private TestFont feature(String tag, ByteBuffer data) {
-        substitutions.add(new Feature(tag, data));
-        int count = substitutions.size();
-        List<ByteBuffer> tables = substitutions.stream().map(feature -> feature.lookup().duplicate()).toList();
-        int features = 28 + 2 * count;
-        int lookups = features + 2 + 12 * count;
+        return feature("GSUB", substitutions, tag, data);
+    }
+
+    private TestFont feature(String tableTag, List<Feature> features, String tag, ByteBuffer data) {
+        features.add(new Feature(tag, data));
+        int count = features.size();
+        List<ByteBuffer> tables = features.stream().map(feature -> feature.lookup().duplicate()).toList();
+        int featuresOffset = 28 + 2 * count;
+        int lookups = featuresOffset + 2 + 12 * count;
         ByteBuffer table = ByteBuffer.allocate(
                 lookups + 2 + 2 * count + tables.stream().mapToInt(ByteBuffer::limit).sum());
-        table.put(shorts(1, 0, 10, features, lookups)); // version, offsets of the scripts, features and lookups
+        table.put(shorts(1, 0, 10, featuresOffset, lookups)); // version, offsets of the scripts, features and lookups
         table.put(shorts(1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, count)); // latn with all features by default
         for (int i = 0; i < count; i++) {
             table.putShort((short) i);
         }
         table.putShort((short) count);
         for (int i = 0; i < count; i++) {
-            table.put(substitutions.get(i).tag.getBytes(StandardCharsets.US_ASCII));
+            table.put(features.get(i).tag.getBytes(StandardCharsets.US_ASCII));
             table.putShort((short) (2 + 6 * count + 6 * i));
         }
         for (int i = 0; i < count; i++) {
@@ -181,7 +203,7 @@ final class TestFont {
             offset += lookup.limit();
         }
         tables.forEach(table::put);
-        this.tables.put("GSUB", table.flip());
+        this.tables.put(tableTag, table.flip());
         return this;
     }
 

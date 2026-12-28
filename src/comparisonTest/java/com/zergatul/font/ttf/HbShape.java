@@ -14,7 +14,8 @@ import java.util.List;
 
 /**
  * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning and the selected
- * substitutions is turned off as far as possible, because the library does not have it.
+ * features is turned off as far as possible, because the library does not have it. HarfBuzz applies each feature to
+ * both {@code GSUB} and {@code GPOS}.
  *
  * @param executable see {@code comparisonTest} in the build script
  */

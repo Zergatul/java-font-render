@@ -34,9 +34,9 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Compares the kerning and substitutions of lines with HarfBuzz, see {@link KerningDiff}. The generated fonts
- * cover what the library supports. The installed ones show whether this is enough for real fonts, using characters that
- * need no other shaping.
+ * Compares the kerning, substitutions and other positions of lines with HarfBuzz, see {@link KerningDiff}. The
+ * generated fonts cover what the library supports. The installed ones show whether this is enough for real fonts, using
+ * characters that need no other shaping.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class HarfBuzzComparisonTest {
@@ -305,6 +305,92 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    static LongStream positioningSeeds() {
+        return LongStream.rangeClosed(1, 300);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("positioningSeeds")
+    void generatedPositions(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("positions-" + seed + ".ttf"), random.positioningFont(true, false));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        Substitutions substitutions = positioningCombination(seed);
+        comparison.compare(texts, Kerning.NONE, substitutions, "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.AUTO, substitutions, "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.GPOS, positioningCombination(seed + 1), "de", "DEU ");
+        // Without substitutions, only the kerning applies, which can also have single adjustments.
+        comparison.compare(texts, Kerning.GPOS, Substitutions.NONE, "de", "DEU ");
+    }
+
+    /** The features in GPOS neither replace the {@code kern} table nor depend on it. */
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("positioningSeeds")
+    void generatedPositionsWithLegacyKerning(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(
+                directory.resolve("legacy-positions-" + seed + ".ttf"), random.positioningFont(true, true));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        for (Kerning kerning : List.of(Kerning.AUTO, Kerning.LEGACY)) {
+            comparison.compare(texts, kerning, positioningCombination(seed), "en", LayoutTable.DEFAULT_LANGUAGE);
+            assertEquals(Kerning.LEGACY, comparison.used);
+        }
+        // HarfBuzz cannot restrict the kerning to GPOS, which this font does not have.
+        comparison.compare(texts, Kerning.NONE, positioningCombination(seed + 1), "de", "DEU ");
+        assertEquals(Kerning.NONE, comparison.used);
+    }
+
+    /** Every feature has to position glyphs in some fonts, in all combinations with substitutions and kerning. */
+    @Test
+    void generatedFontsCoverAllPositions() throws IOException {
+        Map<String, Integer> fonts = new TreeMap<>();
+        for (long seed : positioningSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace complete = new FontFile(new FontReader(random.positioningFont(true, false))).face(0);
+            List<String> texts = commonTexts(random);
+            FontFace withoutSingles = new FontFile(new FontReader(
+                    new RandomFont(seed).positioningFont(false, false))).face(0);
+            Substitutions requested = positioningCombination(seed);
+            Set<String> found = new TreeSet<>();
+            for (String text : texts) {
+                TextLine line = TextLine.layOut(new ScaledFont(complete, 16), text, Kerning.GPOS, requested);
+                TextLine reduced = TextLine.layOut(new ScaledFont(withoutSingles, 16), text, Kerning.GPOS, requested);
+                for (int i = 0; i < line.glyphs().size(); i++) {
+                    TextLine.LineGlyph glyph = line.glyphs().get(i);
+                    if (glyph.positioning().equals(ValueRecord.ZERO)) {
+                        continue;
+                    }
+                    found.add(glyph.isSubstituted() ? "substituted" : "not substituted");
+                    found.add(glyph.kerning() != 0 ? "kerned" : "not kerned");
+                    if (!glyph.positioning().equals(reduced.glyphs().get(i).positioning())) {
+                        found.add("single adjustment");
+                    }
+                    if (!reduced.glyphs().get(i).positioning().equals(ValueRecord.ZERO)) {
+                        found.add("pair adjustment");
+                    }
+                }
+                for (int i = 0; i < line.runs().size(); i++) {
+                    Set<String> effective = line.runs().get(i).effectivePositioning();
+                    found.addAll(effective);
+                }
+            }
+            found.forEach(name -> fonts.merge(name, 1, Integer::sum));
+        }
+        for (String name : Stream.concat(
+                Stream.concat(RandomFont.FEATURES.stream(), RandomFont.SMALL_CAPS.stream()),
+                Stream.of("substituted", "not substituted", "kerned", "not kerned", "single adjustment",
+                        "pair adjustment")).toList()) {
+            assertTrue(fonts.getOrDefault(name, 0) >= 30, name + " in " + fonts);
+        }
+    }
+
+    /** Goes through all combinations except for the one without any feature, which leaves out the required one. */
+    private static Substitutions positioningCombination(long index) {
+        return smallCapsCombination(1 + index % 143);
+    }
+
     /** Goes through all 144 combinations, where the small capitals change with every step. */
     private static Substitutions smallCapsCombination(long index) {
         return combination((int) (index / 4 % 36)).withLowercaseSmallCaps((index & 1) != 0)
@@ -444,7 +530,7 @@ class HarfBuzzComparisonTest {
             // HarfBuzz has no data for the language "en" other than the system "ENG ", which few fonts have.
             comparison.compare(texts, Kerning.NONE, "en", "ENG ");
             comparison.compare(texts, Kerning.AUTO, "en", "ENG ");
-            if (hasOnlySupportedSubstitutions(font.directory(i), Substitutions.STANDARD)) {
+            if (hasOnlySupportedLookups(font.directory(i), Substitutions.STANDARD)) {
                 comparison.compare(texts, Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
                 List<String> words = words(face);
                 if (!words.isEmpty()) {
@@ -462,7 +548,7 @@ class HarfBuzzComparisonTest {
         Path file = installedFonts().stream().filter(path -> path.endsWith("cambria.ttc")).findFirst().orElse(null);
         Assumptions.assumeTrue(file != null && Files.exists(file), "Cambria is not installed");
         FontFile font = new FontFile(FontReader.open(file));
-        assertTrue(hasOnlySupportedSubstitutions(font.directory(0), Substitutions.STANDARD));
+        assertTrue(hasOnlySupportedLookups(font.directory(0), Substitutions.STANDARD));
         List<TextLine.LineGlyph> glyphs = TextLine.layOut(
                 new ScaledFont(font.face(0), 16), "office", Kerning.NONE, Substitutions.STANDARD).glyphs();
         assertEquals(List.of(0, 1, 2, 3, 4, 5), glyphs.stream().map(TextLine.LineGlyph::textIndex).toList());
@@ -494,9 +580,10 @@ class HarfBuzzComparisonTest {
             }
             Comparison comparison = new Comparison(file, font, i);
             for (Substitutions substitutions : COMBINATIONS) {
-                if (hasOnlySupportedSubstitutions(font.directory(i), substitutions)) {
-                    comparison.compare(withoutPositioned(font.directory(i), face, texts, substitutions),
-                            Kerning.AUTO, substitutions, "en", "ENG ");
+                if (hasOnlySupportedLookups(font.directory(i), substitutions)) {
+                    for (Kerning kerning : List.of(Kerning.AUTO, Kerning.NONE)) {
+                        comparison.compare(texts, kerning, substitutions, "en", "ENG ");
+                    }
                     compared = true;
                 }
             }
@@ -521,6 +608,48 @@ class HarfBuzzComparisonTest {
                 glyphs(face, "0123456789", oldStyle.with(FigureSpacing.TABULAR)));
         assertEquals(List.of("onum"), face.gsubSubstitution(
                 "latn", "dflt", oldStyle.with(FigureSpacing.TABULAR)).orElseThrow().features());
+    }
+
+    /**
+     * Small capitals come with the subscript digits, which are as large as they are. A separate lookup in GPOS raises
+     * them to the baseline, whether the line is kerned or not.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf" })
+    void palatinoRaisesDigitsOfSmallCaps(String name) throws IOException {
+        Path file = featureFonts().stream().filter(path -> path.endsWith(name)).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), name + " is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        FontFace face = font.face(0);
+        List<String> texts = new ArrayList<>(List.of(
+                "0123456789", "Ab 10, To 47 Va 1984", "₀₁₂₃₄₅₆₇₈₉", "x0₀(1)=+2"));
+        texts.addAll(pairsOfCharacters("0123456789AVTovy .,-"));
+        Comparison comparison = new Comparison(file, font, 0);
+        for (Kerning kerning : Kerning.values()) {
+            List<TextLine.LineGlyph> glyphs = TextLine.layOut(
+                    new ScaledFont(face, 16), "0123456789", kerning, LOWERCASE_SMALL_CAPS).glyphs();
+            for (int i = 0; i < 10; i++) {
+                TextLine.LineGlyph glyph = glyphs.get(i);
+                assertEquals(face.glyphId('₀' + i), glyph.glyphId());
+                assertEquals(new ValueRecord(0, 200, 0), glyph.positioning());
+                assertEquals(200, glyph.yPlacement());
+                // The subscript digits are below the baseline, and the raised ones on it.
+                assertTrue(glyph.outline().bounds().orElseThrow().yMin() < -150);
+                assertEquals(0, glyph.outline().bounds().orElseThrow().yMin() + glyph.yPlacement(), 60);
+            }
+            if (kerning == Kerning.LEGACY) {
+                continue; // HarfBuzz always prefers GPOS in this font.
+            }
+            comparison.compare(texts, kerning, LOWERCASE_SMALL_CAPS, "en", "ENG ");
+            comparison.compare(texts, kerning, LOWERCASE_SMALL_CAPS.withUppercaseSmallCaps(true), "en", "ENG ");
+            comparison.compare(texts, kerning, Substitutions.NONE, "en", "ENG ");
+        }
+        // Neither the feature nor the digits alone are enough.
+        for (TextLine line : List.of(
+                TextLine.layOut(new ScaledFont(face, 16), "0₀", Kerning.AUTO, PROPORTIONAL),
+                TextLine.layOut(new ScaledFont(face, 16), "aA", Kerning.AUTO, LOWERCASE_SMALL_CAPS))) {
+            assertTrue(line.glyphs().stream().allMatch(glyph -> glyph.yPlacement() == 0));
+        }
     }
 
     /** Letters without a small capital of their own become several glyphs, which all stand for the same character. */
@@ -563,57 +692,50 @@ class HarfBuzzComparisonTest {
         return new FontFile(FontReader.open(file)).face(0);
     }
 
-    /**
-     * Leaves out characters whose glyphs the font also moves with a selected feature. The library only uses the
-     * substitutions of these features, but HarfBuzz applies the tag to both tables. For example, small capitals in
-     * Palatino Linotype come with subscript digits that {@code GPOS} raises.
-     */
-    private static List<String> withoutPositioned(
-            TableDirectory font, FontFace face, List<String> texts, Substitutions substitutions)
+    /** The library leaves out some lookups, so lines cannot be compared if a font uses them for a selected feature. */
+    private static boolean hasOnlySupportedLookups(TableDirectory font, Substitutions substitutions)
             throws FontFormatException {
-        if (font.find("GPOS").isEmpty()) {
-            return texts;
+        return hasOnlySupportedPositions(font, substitutions) && hasOnlySupportedSubstitutions(font, substitutions);
+    }
+
+    /** Checks the features apart from the kerning, which is always compared. */
+    private static boolean hasOnlySupportedPositions(TableDirectory font, Substitutions substitutions)
+            throws FontFormatException {
+        if (font.find(LayoutTable.GPOS_TAG).isEmpty()) {
+            return true;
         }
-        LayoutTable gpos = LayoutTable.read(font.open("GPOS"));
+        LayoutTable gpos = LayoutTable.read(font.open(LayoutTable.GPOS_TAG));
         Optional<LayoutTable.LanguageSystem> system = gpos.languageSystem("latn", "ENG ");
-        BitSet lookups = new BitSet();
-        if (system.isPresent()) {
-            for (String feature : substitutions.features()) {
-                lookups.or(system.get().lookupIndexes(feature));
-            }
+        if (system.isEmpty()) {
+            return true;
         }
-        if (lookups.isEmpty()) {
-            return texts;
-        }
-        List<CoverageTable> positioned = new ArrayList<>();
-        for (int index : lookups.stream().toArray()) {
+        for (int index : selectedLookups(system.get(), substitutions).stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);
-            assertEquals(1, lookup.type(), "Only single adjustments are expected");
             for (int i = 0; i < lookup.subtableCount(); i++) {
-                FontReader table = lookup.subtable(i);
-                table.readUInt16(); // format
-                positioned.add(CoverageTable.read(table.sliceFrom(table.readUInt16(), "coverage")));
-            }
-        }
-        String characters = String.join("", texts).codePoints().distinct()
-                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
-        Set<Integer> moved = new TreeSet<>();
-        for (int codePoint : characters.codePoints().toArray()) {
-            for (int glyph : glyphs(face, Character.toString(codePoint), substitutions)) {
-                if (positioned.stream().anyMatch(coverage -> coverage.index(glyph) != CoverageTable.NOT_COVERED)) {
-                    moved.add(codePoint);
+                int type = lookup.type();
+                if (type == 9) {
+                    FontReader table = lookup.subtable(i);
+                    table.readUInt16(); // format
+                    type = table.readUInt16();
+                }
+                if (type > 2) {
+                    return false;
                 }
             }
         }
-        List<String> remaining = texts.stream().map(text -> text.codePoints()
-                .filter(codePoint -> !moved.contains(codePoint))
-                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
-                .toString()).toList();
-        assertTrue(remaining.stream().mapToInt(String::length).sum() > 200, "Too few characters remain");
-        return remaining;
+        return true;
     }
 
-    /** The library leaves out some lookups, so lines cannot be compared if a font uses them for a selected feature. */
+    private static BitSet selectedLookups(LayoutTable.LanguageSystem system, Substitutions substitutions)
+            throws FontFormatException {
+        BitSet lookups = system.requiredLookupIndexes();
+        lookups.or(system.lookupIndexes("rlig"));
+        for (String feature : substitutions.features()) {
+            lookups.or(system.lookupIndexes(feature));
+        }
+        return lookups;
+    }
+
     private static boolean hasOnlySupportedSubstitutions(TableDirectory font, Substitutions substitutions)
             throws FontFormatException {
         if (font.find(LayoutTable.GSUB_TAG).isEmpty()) {
@@ -624,11 +746,7 @@ class HarfBuzzComparisonTest {
         if (system.isEmpty()) {
             return true;
         }
-        BitSet lookups = system.get().requiredLookupIndexes();
-        lookups.or(system.get().lookupIndexes("rlig"));
-        for (String feature : substitutions.features()) {
-            lookups.or(system.get().lookupIndexes(feature));
-        }
+        BitSet lookups = selectedLookups(system.get(), substitutions);
         BitSet checked = new BitSet();
         while (!lookups.isEmpty()) {
             int index = lookups.nextSetBit(0);

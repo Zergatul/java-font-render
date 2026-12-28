@@ -108,6 +108,9 @@ class FontFaceTest {
             assertEquals(Optional.empty(), face.gpos());
             assertEquals(Optional.empty(), face.gposKerning("latn", "dflt"));
             assertThrows(IllegalArgumentException.class, () -> face.gposKerning("latn", "de"));
+            assertEquals(Optional.empty(), face.gposPositioning("latn", "dflt", Substitutions.STANDARD));
+            assertThrows(IllegalArgumentException.class,
+                    () -> face.gposPositioning("latn", "de", Substitutions.STANDARD));
             assertEquals(Optional.empty(), face.gsubSubstitution("latn", "dflt"));
             assertThrows(IllegalArgumentException.class, () -> face.gsubSubstitution("latn", "de"));
             assertEquals(1, face.outline(3).pointCount());
@@ -154,14 +157,14 @@ class FontFaceTest {
         for (Map<String, byte[]> tables : List.of(trueType(), cff("CFF "))) {
             tables.put("GPOS", gpos);
             tables.put("GDEF", GposKerningTest.gdef());
-            GposKerning kerning = face(tables).gposKerning("latn", "dflt").orElseThrow();
-            assertEquals(-40, kerning.adjustments(new int[] { 1, 5, 3 })[0].xAdvance()); // glyph 5 is a mark
+            GposPositioning kerning = face(tables).gposKerning("latn", "dflt").orElseThrow();
+            assertEquals(-40, kerning.adjustments(new int[] { 1, 5, 3 }).kerning()[0].xAdvance()); // glyph 5 is a mark
             assertEquals(Optional.empty(), face(tables).gposKerning("grek", "dflt"));
 
             tables.put("GDEF", new byte[1]); // glyph 5 is not known to be a mark
             kerning = face(tables).gposKerning("latn", "dflt").orElseThrow();
-            assertEquals(0, kerning.adjustments(new int[] { 1, 5, 3 })[0].xAdvance());
-            assertEquals(-40, kerning.adjustments(new int[] { 1, 3 })[0].xAdvance());
+            assertEquals(0, kerning.adjustments(new int[] { 1, 5, 3 }).kerning()[0].xAdvance());
+            assertEquals(-40, kerning.adjustments(new int[] { 1, 3 }).kerning()[0].xAdvance());
 
             tables.put("GPOS", Arrays.copyOf(gpos, gpos.length - 1));
             assertTrue(face(tables).gpos().isPresent()); // the damage is not visible yet

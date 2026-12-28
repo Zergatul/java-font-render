@@ -454,7 +454,9 @@ final class ControlPanel extends JPanel implements Scrollable {
             character += "\nSubstituted for glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
         }
         lineNote.setText(character + render.part(index.getAsInt())
-                .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse(""));
+                .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse("")
+                + (TextRender.isPositioned(placed)
+                        ? "\nPositioned by features:  " + KerningText.values(placed.glyph().positioning()) : ""));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
@@ -502,7 +504,9 @@ final class ControlPanel extends JPanel implements Scrollable {
     static String describeKerning(TextRender render) {
         Kerning requested = render.settings().kerning();
         if (requested == Kerning.NONE) {
-            return "Off. Glyphs follow each other at their advance widths.";
+            return render.glyphs().stream().anyMatch(TextRender::isPositioned)
+                    ? "Off. Only the selected features position glyphs."
+                    : "Off. Glyphs follow each other at their advance widths.";
         }
         Kerning source = render.line().line().kerning();
         List<PlacedGlyph> fallback = render.glyphs().stream().filter(render::isFallback).toList();
@@ -514,7 +518,7 @@ final class ControlPanel extends JPanel implements Scrollable {
             text = primary.isEmpty() ? "" : "Primary  ·  " + describeKerning(requested, source, primary) + "\n";
             text += "Fallback  ·  " + describeKerning(requested, fallback.getFirst().glyph().run().kerning(), fallback);
         }
-        return render.adjustedGlyphs() > 0 && render.pairs().isEmpty()
+        return render.adjustedGlyphs() > 0 && render.hasTooManyPairs()
                 ? text + " There are too many pairs to list them." : text;
     }
 
@@ -616,9 +620,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineFont.putClientProperty("html.disable", Boolean.TRUE); // The name can be any string from the font.
         addRow("Font", lineFont, 4);
         addRow("Advance", lineAdvance, 4);
-        lineAdvance.setToolTipText("Advance width from the font, without kerning");
+        lineAdvance.setToolTipText("Advance width from the font, without any adjustments");
         addRow("Kerning", lineKerning, 4);
-        lineKerning.setToolTipText("Adjustment of the distance to the next glyph");
+        lineKerning.setToolTipText("Adjustment of the distance to the next glyph, without that of other features");
         idealX.setToolTipText("Glyph origin before snapping, including any placement from GPOS");
         idealY.setToolTipText(idealX.getToolTipText());
         addRow("", pair(Theme.label("X", Theme.MUTED), Theme.label("Y", Theme.MUTED)), 4);
@@ -688,7 +692,7 @@ final class ControlPanel extends JPanel implements Scrollable {
             JToggleButton button = switch (source) {
                 case NONE -> kerningButton("Off", "No kerning");
                 case AUTO -> kerningButton("Auto", "Supported GPOS kerning, or else the kern table");
-                case GPOS -> kerningButton("GPOS", "Pair adjustments of the GPOS kern feature for Latin");
+                case GPOS -> kerningButton("GPOS", "Adjustments of the GPOS kern feature for Latin");
                 case LEGACY -> kerningButton("Legacy", "Pairs from the legacy kern table");
             };
             group.add(button);
@@ -731,9 +735,11 @@ final class ControlPanel extends JPanel implements Scrollable {
         });
 
         Theme.describe(lowercaseSmallCaps, "Small capitals for lowercase letters",
-                "Apply smcp from the GSUB table for Latin, if the font has small capitals. The text stays the same");
+                "Apply smcp for Latin with its substitutions (GSUB) and positions (GPOS), if the font has small"
+                        + " capitals. The text stays the same");
         Theme.describe(uppercaseSmallCaps, "Small capitals for uppercase letters",
-                "Apply c2sc from the GSUB table for Latin, if the font has small capitals. The text stays the same");
+                "Apply c2sc for Latin with its substitutions (GSUB) and positions (GPOS), if the font has small"
+                        + " capitals. The text stays the same");
         addCheckBoxes("Small caps", lowercaseSmallCaps, uppercaseSmallCaps);
     }
 

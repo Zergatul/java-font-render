@@ -8,7 +8,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Describes the substitutions of a line and of single glyphs for the side panel.
+ * Describes the substitutions of a line and of single glyphs for the side panel, and how the same features position the
+ * glyphs.
  */
 final class SubstitutionText {
 
@@ -18,8 +19,8 @@ final class SubstitutionText {
     private SubstitutionText() {}
 
     /**
-     * Explains whether substitutions were applied and how many glyphs they changed. Selected features that a font does
-     * not have are listed separately from those that make no difference for this text.
+     * Explains whether substitutions were applied, and how many glyphs they changed and positioned. Selected
+     * features that a font does not have are listed separately from those that make no difference for this text.
      */
     static String summary(TextRender render) {
         if (render.settings().substitutions().equals(Substitutions.NONE)) {
@@ -38,8 +39,10 @@ final class SubstitutionText {
     private static String summary(TextRender render, List<PlacedGlyph> glyphs) {
         Substitutions requested = render.settings().substitutions();
         boolean limited = glyphs.stream().anyMatch(glyph -> glyph.glyph().run().substitutionLimitReached());
-        if (!limited && !glyphs.isEmpty() && glyphs.stream().allMatch(
-                glyph -> glyph.glyph().run().substitutions().equals(Substitutions.NONE))) {
+        long positioned = glyphs.stream().filter(TextRender::isPositioned).count();
+        if (!limited && positioned == 0 && !glyphs.isEmpty() && glyphs.stream().map(glyph -> glyph.glyph().run())
+                .allMatch(run -> run.substitutions().equals(Substitutions.NONE)
+                        && run.positioningFeatures().isEmpty())) {
             return "This font has no usable " + (requested.equals(Substitutions.STANDARD)
                     ? "standard substitutions" : String.join(", ", requested.features())) + " for Latin.";
         }
@@ -60,19 +63,28 @@ final class SubstitutionText {
             substituted += (substituted.isEmpty() ? "" : ", ") + expansionSummary(expanded);
         }
         String changes = substituted.isEmpty() ? "No glyphs substituted (GSUB)." : substituted + " (GSUB).";
+        if (positioned > 0) {
+            changes += String.format(Locale.US, " %,d %s positioned (GPOS).",
+                    positioned, positioned == 1 ? "glyph" : "glyphs");
+        }
         if (!glyphs.isEmpty()) {
             FontFace face = glyphs.getFirst().glyph().font().face();
             List<ResolvedRun> runs = render.runs().stream().filter(run -> run.face() == face).toList();
+            List<TextLine.Run> positionedRuns = render.line().line().runs().stream()
+                    .filter(run -> run.font().face() == face).toList();
+            // Each feature can be in either table. What is usable is the same for all runs.
             List<String> missing = new ArrayList<>(requested.features());
-            missing.removeAll(runs.getFirst().usableFeatures()); // the same for all runs
+            missing.removeAll(runs.getFirst().usableFeatures());
+            missing.removeAll(positionedRuns.getFirst().positioningFeatures());
             if (!missing.isEmpty()) {
                 changes += " No usable " + String.join(", ", missing) + " in this font.";
             }
             List<String> ineffective = new ArrayList<>(requested.features());
             ineffective.removeAll(missing);
             runs.forEach(run -> ineffective.removeAll(run.effectiveFeatures()));
+            positionedRuns.forEach(run -> ineffective.removeAll(run.effectivePositioning()));
             // Without any changes, this is clear anyway. With the limit, it would only be a guess.
-            if (!substituted.isEmpty() && !limited && !ineffective.isEmpty()) {
+            if ((!substituted.isEmpty() || positioned > 0) && !limited && !ineffective.isEmpty()) {
                 changes += " No effect on this text: " + String.join(", ", ineffective) + ".";
             }
         }

@@ -32,7 +32,7 @@ class GposKerningTest {
 
     @Test
     void listsGlyphPairs() throws FontFormatException {
-        GposKerning kerning = kerning(pairs(1, 2, -50, 1, 0x9000, 70, 0x8001, 0xFFFF, -32768, 0x8001, 3, 32767));
+        GposPositioning kerning = kerning(pairs(1, 2, -50, 1, 0x9000, 70, 0x8001, 0xFFFF, -32768, 0x8001, 3, 32767));
         assertAdvances(kerning, new int[] { 1, 2 }, -50, 0);
         assertAdvances(kerning, new int[] { 1, 0x9000 }, 70, 0);
         assertAdvances(kerning, new int[] { 0x8001, 0xFFFF }, -32768, 0);
@@ -46,7 +46,7 @@ class GposKerningTest {
     @Test
     void combinesClassesOfGlyphs() throws FontFormatException {
         // Glyphs 1 to 3 are covered, with classes 0, 1 and 2. Class 2 is outside of the matrix.
-        GposKerning kerning = kerning(classPairs(X_ADVANCE, 0, coverage(1, 2, 3),
+        GposPositioning kerning = kerning(classPairs(X_ADVANCE, 0, coverage(1, 2, 3),
                 words(1, 1, 3, 0, 1, 2), words(1, 5, 2, 1, 3), 2, 2, 10, 20, -30, 40));
         assertAdvances(kerning, new int[] { 1, 9 }, 10, 0); // both in class 0
         assertAdvances(kerning, new int[] { 1, 5 }, 20, 0);
@@ -59,7 +59,7 @@ class GposKerningTest {
 
     @Test
     void firstMatchHidesTheOtherSubtables() throws FontFormatException {
-        GposKerning kerning = kerning(
+        GposPositioning kerning = kerning(
                 pairs(1, 2, 0, 1, 3, -5),
                 classPairs(X_ADVANCE, 0, coverage(1, 4), words(1, 4, 1, 1), words(1, 9, 1, 1), 2, 2, 0, 7, 0, 8),
                 pairs(1, 2, 100, 1, 3, 100, 1, 6, 100, 4, 5, 100, 5, 6, 100));
@@ -73,7 +73,7 @@ class GposKerningTest {
 
     @Test
     void lookupsAddUp() throws FontFormatException {
-        GposKerning kerning = read(gpos(
+        GposPositioning kerning = read(gpos(
                 lookup(PAIR, 0, pairs(1, 2, 0), pairs(1, 2, 1000)),
                 lookup(PAIR, 0, pairs(1, 2, -30, 2, 3, 4)),
                 lookup(PAIR, 0, pairs(1, 2, -5))));
@@ -109,7 +109,7 @@ class GposKerningTest {
 
     @Test
     void neitherFormatStillMatches() throws FontFormatException {
-        GposKerning kerning = kerning(glyphPairs(0, 0, coverage(1), words(1, 1)), pairs(1, 1, 5, 1, 2, 6));
+        GposPositioning kerning = kerning(glyphPairs(0, 0, coverage(1), words(1, 1)), pairs(1, 1, 5, 1, 2, 6));
         assertAdvances(kerning, new int[] { 1, 1, 2 }, 0, 6, 0);
     }
 
@@ -128,12 +128,12 @@ class GposKerningTest {
         // Both formats together, where every record must have the right size
         int left = 0x4F;
         int right = 0x8016;
-        GposKerning kerning = kerning(glyphPairs(left, right, coverage(5),
+        GposPositioning kerning = kerning(glyphPairs(left, right, coverage(5),
                 words(2, 6, 10, 20, 30, 99, 99, 40, 50, 99, 99, 7, -1, -2, -3, 99, 99, -4, -5, 99, 99)));
         assertArrayEquals(new ValueRecord[] { new ValueRecord(10, 20, 30), new ValueRecord(0, 40, 50) },
-                kerning.adjustments(new int[] { 5, 6 }));
+                kerning.adjustments(new int[] { 5, 6 }).kerning());
         assertArrayEquals(new ValueRecord[] { new ValueRecord(-1, -2, -3), new ValueRecord(0, -4, -5) },
-                kerning.adjustments(new int[] { 5, 7 }));
+                kerning.adjustments(new int[] { 5, 7 }).kerning());
     }
 
     private static int[] selectFields(int[] fields, int format) {
@@ -153,7 +153,7 @@ class GposKerningTest {
     void resolvesExtensions() throws FontFormatException {
         byte[] classes = classPairs(
                 X_ADVANCE, 0, coverage(1, 2), words(1, 0, 0), words(1, 0, 0), 1, 1, 9);
-        GposKerning kerning = read(gpos(
+        GposPositioning kerning = read(gpos(
                 lookup(EXTENSION, 0, extension(PAIR, pairs(1, 2, -50)), extension(PAIR, classes)),
                 lookup(PAIR, 0, pairs(1, 2, 1))));
         assertAdvances(kerning, new int[] { 1, 2, 3 }, -49, 9, 0);
@@ -173,7 +173,7 @@ class GposKerningTest {
     @Test
     void leavesOutOtherTypesOfLookups() throws FontFormatException {
         byte[] garbage = words(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF);
-        GposKerning kerning = read(gpos(
+        GposPositioning kerning = read(gpos(
                 lookup(CHAINED_CONTEXT, Lookup.USE_MARK_FILTERING_SET, garbage),
                 lookup(EXTENSION, 0, words(1, CHAINED_CONTEXT, 0xFFFF, 0xFFFF), garbage),
                 lookup(PAIR, 0, pairs(1, 2, -50)),
@@ -208,13 +208,13 @@ class GposKerningTest {
         String[] selections = {
                 "latn", "dflt", "20", "latn", "DEU ", "30", "latn", "FRA ", "20", "cyrl", "dflt", "10" };
         for (int i = 0; i < selections.length; i += 3) {
-            GposKerning kerning = GposKerning.read(table, Optional.empty(), selections[i], selections[i + 1])
-                    .orElseThrow();
+            GposPositioning kerning = GposPositioning.readKerning(
+                    table, Optional.empty(), selections[i], selections[i + 1]).orElseThrow();
             assertAdvances(kerning, new int[] { 1, 2 }, Integer.parseInt(selections[i + 2]), 0);
         }
-        assertEquals(Optional.empty(), GposKerning.read(table, Optional.empty(), "thai", "dflt"));
+        assertEquals(Optional.empty(), GposPositioning.readKerning(table, Optional.empty(), "thai", "dflt"));
         assertThrows(IllegalArgumentException.class,
-                () -> GposKerning.read(table, Optional.empty(), "latin", "dflt"));
+                () -> GposPositioning.readKerning(table, Optional.empty(), "latin", "dflt"));
     }
 
     // Explanation
@@ -226,20 +226,20 @@ class GposKerningTest {
         byte[] classes = classPairs(X_ADVANCE, 0, coverage(1, 2), words(1, 1, 2, 0, 1), words(1, 2, 1, 1), 2, 2,
                 0, -7, 0, -9);
         GdefTable gdef = GdefTable.read(new FontReader(gdef()));
-        GposKerning kerning = tryRead(gpos(
+        GposPositioning kerning = tryRead(gpos(
                 lookup(CHAINED_CONTEXT, 0, words(0)), // neither this one nor the empty subtable shifts the indexes
                 lookup(PAIR, 0, empty, both),
                 lookup(EXTENSION, Lookup.IGNORE_MARKS, extension(PAIR, classes))), Optional.of(gdef)).orElseThrow();
 
         int[] glyphs = { 1, 2, 5, 2 };
         List<PairAdjustment> trace = new ArrayList<>();
-        ValueRecord[] adjustments = kerning.adjustments(glyphs, trace::add);
+        ValueRecord[] adjustments = kerning.adjustments(glyphs, trace::add).kerning();
         PairAdjustment.GposSource pair = new PairAdjustment.GposSource(1, 1, false, Optional.empty());
         assertEquals(List.of(
                 new PairAdjustment(0, 1, new ValueRecord(0, 0, -50), Optional.of(new ValueRecord(3, 4, 5)), pair),
                 new PairAdjustment(0, 1, new ValueRecord(0, 0, -7), Optional.empty(), classSource(0, 1)),
                 new PairAdjustment(1, 3, new ValueRecord(0, 0, -9), Optional.empty(), classSource(1, 1))), trace);
-        assertArrayEquals(kerning.adjustments(glyphs), adjustments);
+        assertArrayEquals(kerning.adjustments(glyphs).kerning(), adjustments);
         assertArrayEquals(new ValueRecord[] { new ValueRecord(0, 0, -57), new ValueRecord(3, 4, -4),
                 ValueRecord.ZERO, ValueRecord.ZERO }, adjustments);
     }
@@ -279,7 +279,7 @@ class GposKerningTest {
     void skipsGlyphsAccordingToTheFlags(String flags, String skipped) throws FontFormatException {
         byte[] gpos = gpos(lookup(PAIR, Integer.decode(flags), 1, pairs(1, 2, -50)));
         GdefTable gdef = GdefTable.read(new FontReader(gdef()));
-        GposKerning kerning = tryRead(gpos, Optional.of(gdef)).orElseThrow();
+        GposPositioning kerning = tryRead(gpos, Optional.of(gdef)).orElseThrow();
         for (int glyph = 3; glyph <= 7; glyph++) {
             int expected = skipped.contains(Integer.toString(glyph)) ? -50 : 0;
             assertAdvances(kerning, new int[] { 1, glyph, 2 }, expected, 0, 0);
@@ -293,7 +293,7 @@ class GposKerningTest {
         byte[] gpos = gpos(
                 lookup(PAIR, Lookup.IGNORE_MARKS, pairs(1, 5, -50, 5, 1, -50, 5, 5, -50, 1, 1, -7)),
                 lookup(PAIR, 0, pairs(1, 5, 3)));
-        GposKerning kerning = tryRead(gpos, Optional.of(GdefTable.read(new FontReader(gdef())))).orElseThrow();
+        GposPositioning kerning = tryRead(gpos, Optional.of(GdefTable.read(new FontReader(gdef())))).orElseThrow();
         assertAdvances(kerning, new int[] { 5, 1, 5, 5, 1 }, 0, -4, 0, 0, 0);
     }
 
@@ -303,7 +303,7 @@ class GposKerningTest {
         byte[] data = gpos(lookup(PAIR, flags, 99, pairs(1, 2, -50)));
         GdefTable gdef = GdefTable.read(new FontReader(gdef()));
         // The unused index does not refer to a real set.
-        GposKerning kerning = tryRead(data, Optional.of(gdef)).orElseThrow();
+        GposPositioning kerning = tryRead(data, Optional.of(gdef)).orElseThrow();
         assertAdvances(kerning, new int[] { 1, 5, 6, 2 }, -50, 0, 0, 0);
     }
 
@@ -373,9 +373,9 @@ class GposKerningTest {
 
     @Test
     void limitsTheNumberOfSubtables() throws FontFormatException {
-        for (int count : new int[] { GposKerning.MAX_SUBTABLES, GposKerning.MAX_SUBTABLES + 1 }) {
+        for (int count : new int[] { GposPositioning.MAX_SUBTABLES, GposPositioning.MAX_SUBTABLES + 1 }) {
             byte[] data = gposWithSharedSubtable(count, pairs(1, 2, -50));
-            if (count <= GposKerning.MAX_SUBTABLES) {
+            if (count <= GposPositioning.MAX_SUBTABLES) {
                 assertAdvances(read(data), new int[] { 1, 2 }, -50, 0);
             } else {
                 assertError("kern feature has more than 4096 subtables", () -> read(data));
@@ -429,26 +429,26 @@ class GposKerningTest {
         for (int i = 0; i < count; i++) {
             header.int16(10 + 2 * count + coverage.length);
         }
-        GposKerning kerning = kerning(header.bytes(coverage).bytes(words(set)).toArray());
+        GposPositioning kerning = kerning(header.bytes(coverage).bytes(words(set)).toArray());
         assertAdvances(kerning, new int[] { count - 1, 999, 5, 0x7000 }, -999, -5, 0, 0);
     }
 
     // Helpers
 
-    private static GposKerning kerning(byte[]... subtables) throws FontFormatException {
+    private static GposPositioning kerning(byte[]... subtables) throws FontFormatException {
         return read(gpos(lookup(PAIR, 0, subtables)));
     }
 
-    private static GposKerning read(byte[] gpos) throws FontFormatException {
+    private static GposPositioning read(byte[] gpos) throws FontFormatException {
         return tryRead(gpos).orElseThrow();
     }
 
-    private static Optional<GposKerning> tryRead(byte[] gpos) throws FontFormatException {
+    private static Optional<GposPositioning> tryRead(byte[] gpos) throws FontFormatException {
         return tryRead(gpos, Optional.empty());
     }
 
-    private static Optional<GposKerning> tryRead(byte[] gpos, Optional<GdefTable> gdef) throws FontFormatException {
-        return GposKerning.read(LayoutTable.read(new FontReader(gpos)), gdef, "latn", "dflt");
+    private static Optional<GposPositioning> tryRead(byte[] gpos, Optional<GdefTable> gdef) throws FontFormatException {
+        return GposPositioning.readKerning(LayoutTable.read(new FontReader(gpos)), gdef, "latn", "dflt");
     }
 
     /** Creates a table where the kerning for Latin text uses all of the lookups. */
@@ -520,10 +520,11 @@ class GposKerningTest {
     }
 
     /** Expects that nothing but the advances changes. */
-    private static void assertAdvances(GposKerning kerning, int[] glyphs, int... expected) throws FontFormatException {
+    private static void assertAdvances(GposPositioning kerning, int[] glyphs, int... expected)
+            throws FontFormatException {
         ValueRecord[] records = Arrays.stream(expected).mapToObj(value -> new ValueRecord(0, 0, value))
                 .toArray(ValueRecord[]::new);
-        assertArrayEquals(records, kerning.adjustments(glyphs), () -> Arrays.toString(glyphs));
+        assertArrayEquals(records, kerning.adjustments(glyphs).kerning(), () -> Arrays.toString(glyphs));
     }
 
     private static void assertInvalid(String message, byte[] subtable) {

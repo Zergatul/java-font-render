@@ -1,12 +1,12 @@
 package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -15,7 +15,8 @@ import java.util.function.Consumer;
  * <p>Every character becomes one glyph at first, in the order of the text. A variation selector after it can only
  * change which glyph this is, see {@link ResolvedGlyph}. If {@link Substitutions} are enabled, the font can then
  * replace glyphs, combine several of them into a ligature, or expand one into several. Each glyph starts where the
- * advance width of the previous one ends, moved by kerning if it is enabled. There is no complete shaping or
+ * advance width of the previous one ends, moved by kerning if it is enabled. The features selected with
+ * {@link Substitutions} can also position glyphs, whether they replace any or not. There is no complete shaping or
  * bidirectional reordering, so scripts that need them are not displayed properly. Combining marks and invisible format
  * characters are treated like any others. They also separate the glyphs around them for substitutions and kerning,
  * except where a lookup of the font skips them.
@@ -35,7 +36,8 @@ final class TextLine {
      * @param font          the primary font of the line or one from its fallback, at the same size in pixels per em
      * @param substitutions the ones that were applied, whether they changed anything or not. If the font has nothing
      *                      usable, or if applying them would take too long, this is {@link Substitutions#NONE}.
-     *                      Some of the features can still be missing, see {@link GsubSubstitution#features()}.
+     *                      Some of the features can still be missing, see {@link GsubSubstitution#features()}. The
+     *                      positions of the requested features do not depend on this.
      * @param kerning       source of the kerning that was used. It depends only on the font, see
      *                      {@link TextLine#kerning()}.
      * @param start         index of the first glyph in the line, after substitutions
@@ -43,13 +45,18 @@ final class TextLine {
      * @param x             distance in pixels from the start of the line to the start of the run, not rounded
      * @param substitutionLimitReached whether the run was left unchanged because substitutions exceeded a limit, see
      *                      {@link GsubSubstitution}
+     * @param positioningFeatures tags of the requested features that the font supports in {@code GPOS}, apart from
+     *                      kerning, see {@link GposPositioning#features()}
+     * @param effectivePositioning tags of those that adjusted any glyph of the run, see
+     *                      {@link GposPositioning.Adjustments#effectiveFeatures()}
      */
     record Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
-               boolean substitutionLimitReached) {
+               boolean substitutionLimitReached, Set<String> positioningFeatures,
+               Set<String> effectivePositioning) {
 
-        /** Creates a run without substitutions. */
+        /** Creates a run without any features. */
         Run(ScaledFont font, Kerning kerning, int start, int end, double x) {
-            this(font, Substitutions.NONE, kerning, start, end, x, false);
+            this(font, Substitutions.NONE, kerning, start, end, x, false, Set.of(), Set.of());
         }
     }
 
@@ -62,19 +69,22 @@ final class TextLine {
      * @param isExpanded   whether other glyphs of the line stand for any of these characters as well
      * @param glyphId      glyph after substitutions, or 0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
-     * @param x            distance from the start of the run to the pen position of the glyph, negative if kerning
-     *                     moves it there
+     * @param x            distance from the start of the run to the pen position of the glyph, negative if
+     *                     adjustments move it there
      * @param advanceWidth advance width from the font without any adjustments, can be 0
-     * @param kerning      adjustment of the distance to the next pen position, negative if the glyphs move closer
-     *                     together. For the last glyph of a run, it can only differ from 0 if it comes from
+     * @param kerning      adjustment of the distance to the next pen position by the kerning, negative if the glyphs
+     *                     move closer together. For the last glyph of a run, it can only differ from 0 if it comes from
      *                     {@code GPOS}.
      * @param xPlacement   distance from the pen position to the glyph origin, positive to the right. It does not affect
-     *                     other glyphs. Only {@code GPOS} can make it differ from 0.
+     *                     other glyphs. Only {@code GPOS} can make it differ from 0. This is the sum from the kerning
+     *                     and from other features.
      * @param yPlacement   distance from the baseline to the glyph origin, positive up, otherwise like xPlacement
+     * @param positioning  adjustment by the features of the requested {@link Substitutions} in {@code GPOS}. Its
+     *                     advance is not a part of the kerning, while its placement is already included above.
      */
     record LineGlyph(
             Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, GlyphOutline outline,
-            long x, int advanceWidth, int kerning, int xPlacement, int yPlacement) {
+            long x, int advanceWidth, int kerning, int xPlacement, int yPlacement, ValueRecord positioning) {
 
         /** Returns the first code point from the text, or the value of an unpaired surrogate. */
         int codePoint() {
@@ -112,9 +122,9 @@ final class TextLine {
             return run.font();
         }
 
-        /** Returns the distance to the next pen position or the end of the run. Kerning can make it negative. */
+        /** Returns the distance to the next pen position or the end of the run. Adjustments can make it negative. */
         long advance() {
-            return (long) advanceWidth + kerning;
+            return (long) advanceWidth + kerning + positioning.xAdvance();
         }
 
         /** Returns the distance from the start of the run to the origin that the outline is relative to. */
@@ -193,7 +203,7 @@ final class TextLine {
      * never have a glyph of their own.
      *
      * @param script   OpenType tag of the script of the whole text, such as {@code "latn"}. It only selects the
-     *                 kerning in {@code GPOS}, and is not derived from the text.
+     *                 features in {@code GPOS} and {@code GSUB}, and is not derived from the text.
      * @param language OpenType language system tag padded with spaces, such as {@code "DEU "}, or
      *                 {@link LayoutTable#DEFAULT_LANGUAGE}
      * @throws IllegalArgumentException if the text contains a control character, or a line or paragraph separator,
@@ -210,9 +220,10 @@ final class TextLine {
      * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, String, String)}, and explains the kerning.
      *
      * @param trace receives the pairs that the kerning comes from, including those with zero values. For each glyph,
-     *              they add up to the adjustments in {@link LineGlyph}, except that a legacy override replaces the
-     *              earlier values of its pair. Pairs in {@code GPOS} are reported lookup by lookup, and legacy ones
-     *              from left to right. If the layout fails, some pairs may already have been reported.
+     *              they add up to the kerning in {@link LineGlyph}, except that a legacy override replaces the
+     *              earlier values of its pair, and that single adjustments of the {@code kern} feature are not
+     *              reported. Neither are other features. Pairs in {@code GPOS} are reported lookup by lookup, and
+     *              legacy ones from left to right. If the layout fails, some pairs may already have been reported.
      */
     static TextLine layOut(
             ScaledFont font, String text, Kerning kerning, String script, String language,
@@ -268,6 +279,9 @@ final class TextLine {
      * Every run is substituted on its own. The script and language apply to {@code GSUB} as well. Malformed or
      * excessive data in this table does not cause an error, but leaves the runs of its font unchanged.
      *
+     * <p>The same features also adjust the result with {@code GPOS}, in addition to any kerning. They do so even if the
+     * font has no substitutions for them, or if those exceed a limit, see {@link LineGlyph#positioning()}.
+     *
      * @param trace receives the pairs with the indices of the glyphs after substitutions
      */
     static TextLine layOut(
@@ -280,44 +294,51 @@ final class TextLine {
         LayoutTable.parseTag(language);
         List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(
                 font.face(), fallback, text, substitutions, script, language);
-        return layOutResolved(font, resolvedRuns, kerning, script, language, trace);
+        return layOutResolved(font, resolvedRuns, kerning, substitutions, script, language, trace);
     }
 
-    /** Lays out the exact runs that a caller has already checked, without selecting or substituting glyphs again. */
+    /**
+     * Lays out the exact runs that a caller has already checked, without selecting or substituting glyphs again.
+     *
+     * @param requested the same as for the runs, which do not tell what was requested if a font has no substitutions
+     */
     static TextLine layOutResolved(
-            ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, String script, String language,
-            Consumer<PairAdjustment> trace) throws FontFormatException {
-        // The kerning is read only once for each face, no matter how many runs it has.
-        Map<FontFace, FontKerning> kerningByFace = new HashMap<>();
-        FontKerning primary = FontKerning.select(font, kerning, script, language);
-        kerningByFace.put(font.face(), primary);
+            ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, Substitutions requested, String script,
+            String language, Consumer<PairAdjustment> trace) throws FontFormatException {
+        // The adjustments are read only once for each face, no matter how many runs it has.
+        Map<FontFace, FontPositioning> positioningByFace = new HashMap<>();
+        FontPositioning primary = FontPositioning.select(font, kerning, requested, script, language);
+        positioningByFace.put(font.face(), primary);
         List<Run> runs = new ArrayList<>();
         List<LineGlyph> glyphs = new ArrayList<>();
         double runX = 0;
         for (ResolvedRun resolved : resolvedRuns) {
             FontFace face = resolved.face();
             int start = glyphs.size();
-            FontKerning source = kerningByFace.computeIfAbsent(face, _ -> FontKerning.select(
-                    new ScaledFont(face, font.pixelsPerEm()), kerning, script, language));
-            Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
-                    start, start + resolved.glyphs().size(), runX, resolved.substitutionLimitReached());
-            runs.add(run);
+            FontPositioning source = positioningByFace.computeIfAbsent(face, _ -> FontPositioning.select(
+                    new ScaledFont(face, font.pixelsPerEm()), kerning, requested, script, language));
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
             int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
-            ValueRecord[] adjustments = source.adjustments(glyphIds,
-                    start == 0 ? trace : pair -> trace.accept(pair.shift(run.start())));
+            GposPositioning.Adjustments adjustments = source.adjustments(glyphIds,
+                    start == 0 ? trace : pair -> trace.accept(pair.shift(start)));
+            Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
+                    start, start + glyphIds.length, runX, resolved.substitutionLimitReached(),
+                    source.gpos().map(GposPositioning::features).orElse(Set.of()), adjustments.effectiveFeatures());
+            runs.add(run);
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
                 GlyphOutline outline = face.outline(glyphIds[i]);
                 int advanceWidth = face.metrics(outline)
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();
-                ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
+                ValueRecord positioning = adjustments.positioning()[i];
+                ValueRecord kern = adjustments.kerning()[i];
                 SubstitutedGlyph substituted = resolved.glyphs().get(i);
                 LineGlyph glyph = new LineGlyph(
-                        run, substituted.characters(), substituted.isExpanded(), glyphIds[i], outline,
-                        x, advanceWidth, value.xAdvance(), value.xPlacement(), value.yPlacement());
+                        run, substituted.characters(), substituted.isExpanded(), glyphIds[i], outline, x, advanceWidth,
+                        kern.xAdvance(), kern.xPlacement() + positioning.xPlacement(),
+                        kern.yPlacement() + positioning.yPlacement(), positioning);
                 glyphs.add(glyph);
                 x += glyph.advance();
             }
@@ -330,44 +351,49 @@ final class TextLine {
     }
 
     /**
-     * Kerning selected for one font of the line.
+     * Kerning and other positioning selected for one font of the line.
      *
      * @param kerning source that is used, never {@link Kerning#AUTO}
-     * @param gpos    only present if it is the source
+     * @param gpos    has the kerning only if it is the source, and the requested features in any case
      */
-    private record FontKerning(ScaledFont font, Kerning kerning, Optional<GposKerning> gpos) {
+    private record FontPositioning(ScaledFont font, Kerning kerning, Optional<GposPositioning> gpos) {
 
-        static FontKerning select(ScaledFont font, Kerning requested, String script, String language) {
+        static FontPositioning select(
+                ScaledFont font, Kerning requested, Substitutions features, String script, String language) {
             FontFace face = font.face();
-            Optional<GposKerning> gpos = requested == Kerning.GPOS || requested == Kerning.AUTO
+            Optional<GposPositioning> gposKerning = requested == Kerning.GPOS || requested == Kerning.AUTO
                     ? face.gposKerning(script, language)
                     : Optional.empty();
-            boolean usesLegacy = gpos.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
+            // Other features do not replace a missing kerning.
+            boolean usesLegacy = gposKerning.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
                     && face.hasLegacyKerning();
-            return new FontKerning(
-                    font, gpos.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE, gpos);
+            return new FontPositioning(
+                    font, gposKerning.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE,
+                    GposPositioning.combine(gposKerning, face.gposPositioning(script, language, features)));
         }
 
-        /** Returns the adjustment of each glyph of a run, or null if there is no kerning. */
-        ValueRecord[] adjustments(int[] glyphIds, Consumer<PairAdjustment> trace) throws FontFormatException {
-            return switch (kerning) {
-                case GPOS -> gpos.get().adjustments(glyphIds, trace);
-                case LEGACY -> legacyAdjustments(font.face(), glyphIds, trace);
-                default -> null;
-            };
+        /** Returns the adjustments of a run, which are all zero if there is nothing to apply. */
+        GposPositioning.Adjustments adjustments(int[] glyphIds, Consumer<PairAdjustment> trace)
+                throws FontFormatException {
+            GposPositioning.Adjustments adjustments = gpos.isPresent()
+                    ? gpos.get().adjustments(glyphIds, trace)
+                    : GposPositioning.Adjustments.none(glyphIds.length);
+            if (kerning == Kerning.LEGACY) {
+                addLegacyKerning(font.face(), glyphIds, adjustments.kerning(), trace);
+            }
+            return adjustments;
         }
     }
 
-    private static ValueRecord[] legacyAdjustments(FontFace face, int[] glyphIds, Consumer<PairAdjustment> trace) {
-        ValueRecord[] adjustments = new ValueRecord[glyphIds.length];
-        Arrays.fill(adjustments, ValueRecord.ZERO);
+    /** @param adjustments receives the values, which are zero without {@code GPOS} kerning */
+    private static void addLegacyKerning(
+            FontFace face, int[] glyphIds, ValueRecord[] adjustments, Consumer<PairAdjustment> trace) {
         for (int i = 0; i + 1 < glyphIds.length; i++) {
             int left = i;
             int kerning = face.legacyKerning(glyphIds[i], glyphIds[i + 1], (source, value) -> trace.accept(
                     new PairAdjustment(left, left + 1, new ValueRecord(0, 0, value), Optional.empty(), source)));
             adjustments[i] = new ValueRecord(0, 0, kerning);
         }
-        return adjustments;
     }
 
     /** Returns the primary font. Glyphs can come from others, see {@link LineGlyph#font()}. */
@@ -395,8 +421,8 @@ final class TextLine {
     }
 
     /**
-     * Returns the sum of all advance widths and their kerning in pixels. It does not depend on where
-     * the line is placed. Glyphs can extend beyond it on both sides. Extreme kerning can make it negative.
+     * Returns the sum of all advance widths and their adjustments in pixels. It does not depend on where
+     * the line is placed. Glyphs can extend beyond it on both sides. Extreme adjustments can make it negative.
      */
     double advanceWidth() {
         return advanceWidth;

@@ -4,7 +4,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,9 +35,6 @@ import java.util.function.Consumer;
  * or if it creates too many glyphs.
  */
 final class GsubSubstitution {
-
-    /** Applies together with any other feature, like the one that the language system marks as required. */
-    private static final String REQUIRED_LIGATURES = "rlig";
 
     private static final int SINGLE = 1;
     private static final int MULTIPLE = 2;
@@ -128,13 +124,7 @@ final class GsubSubstitution {
             return Optional.empty();
         }
         BitSet indexes = system.get().requiredLookupIndexes();
-        indexes.or(system.get().lookupIndexes(REQUIRED_LIGATURES));
-        Map<String, BitSet> features = new LinkedHashMap<>();
-        for (String feature : requested.features()) {
-            BitSet featureIndexes = system.get().lookupIndexes(feature);
-            features.put(feature, featureIndexes);
-            indexes.or(featureIndexes);
-        }
+        Map<String, BitSet> features = requested.addLookups(system.get(), indexes);
         Map<Integer, Lookup> lookupsByIndex = new LookupReader(gsub, gdef, numGlyphs).read(indexes);
         List<Lookup> lookups = indexes.stream().mapToObj(lookupsByIndex::get).filter(Objects::nonNull).toList();
         features.values().removeIf(lookupsOfFeature -> lookupsOfFeature.stream().noneMatch(

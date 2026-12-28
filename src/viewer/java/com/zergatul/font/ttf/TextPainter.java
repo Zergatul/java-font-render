@@ -30,6 +30,9 @@ final class TextPainter extends CanvasPainter {
     static final Color SELECTION = new Color(0x7A3FD1);
     static final Color KERNING = Overlay.KERNING_PAIR.color;
 
+    /** Adjustments of the selected features, which are not a part of the kerning. */
+    static final Color POSITIONING = new Color(0x1D66D6);
+
     /** Smallest average distance on the screen between glyphs with their own marks. */
     private static final double MIN_GLYPH_SPACING = 6;
 
@@ -136,7 +139,7 @@ final class TextPainter extends CanvasPainter {
         });
     }
 
-    /** Highlights the advance of a glyph, including kerning, over the height of the line. */
+    /** Highlights the advance of a glyph, including all adjustments, over the height of the line. */
     private void paintCell(int index, Color color, int alpha) {
         PlacedGlyph glyph = render.glyphs().get(index);
         double left = viewport.toScreenX(Math.min(glyph.x(), glyph.x() + glyph.advance()));
@@ -176,16 +179,23 @@ final class TextPainter extends CanvasPainter {
             int textWidth = metrics.stringWidth(text);
             if (textWidth + 2 <= right - left) {
                 graphics.setFont(TAG_FONT);
-                graphics.setColor(glyph.glyph().kerning() == 0 ? color : KERNING);
+                graphics.setColor(glyph.glyph().kerning() != 0 ? KERNING
+                        : glyph.glyph().positioning().xAdvance() != 0 ? POSITIONING : color);
                 graphics.drawString(text, (float) ((left + right - textWidth) / 2),
                         (float) (ruler + RULER_TICK + metrics.getAscent()));
             }
         }
-        // On top of the ruler, from where each next glyph would be without the adjustment
+        // On top of the ruler, from where each next glyph would be without the adjustment. The kerning follows the
+        // other features. If it goes back over them, both remain visible because of their thickness.
         for (int i : visible) {
             PlacedGlyph glyph = render.glyphs().get(i);
+            double positioned = glyph.x() + glyph.advanceWidth() + glyph.positioning();
+            if (glyph.glyph().positioning().xAdvance() != 0) {
+                paintRuler(viewport.toScreenX(glyph.x() + glyph.advanceWidth()), viewport.toScreenX(positioned),
+                        ruler, POSITIONING, 7);
+            }
             if (glyph.glyph().kerning() != 0) {
-                paintRuler(viewport.toScreenX(glyph.x() + glyph.advanceWidth()),
+                paintRuler(viewport.toScreenX(positioned),
                         viewport.toScreenX(glyph.x() + glyph.advance()), ruler, KERNING, 4);
             }
         }

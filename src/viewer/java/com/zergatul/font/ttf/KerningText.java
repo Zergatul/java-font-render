@@ -81,7 +81,7 @@ final class KerningText {
         return String.join("\n", lines);
     }
 
-    /** Describes how far the pen position of a glyph is from where it would be without any kerning. */
+    /** Describes how far the pen position of a glyph is from where it would be with the other features alone. */
     private static String kerningBefore(TextRender render, int index) {
         double scale = TextRender.scaleOf(render.glyphs().get(index));
         List<PlacedGlyph> kerned = render.glyphs().subList(0, index).stream()
@@ -107,7 +107,7 @@ final class KerningText {
                 .orElse("Listed glyph pair");
     }
 
-    private static String values(ValueRecord value) {
+    static String values(ValueRecord value) {
         List<String> parts = new ArrayList<>();
         if (value.xAdvance() != 0) {
             parts.add("advance " + signed(value.xAdvance()));

@@ -18,7 +18,8 @@ import java.util.OptionalInt;
  * @param fallback font for characters that the primary one does not have, whether the line uses it or not
  * @param runs     resolved glyphs of each of {@link TextLine#runs()}, which tell what the substitutions did
  * @param pairs    pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
- *                 if there are too many.
+ *                 if there are too many. Pairs of other features do not count.
+ * @param hasTooManyPairs whether the pairs are missing because of their number
  * @param shapes   shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}. Glyphs that are the same share
  *                 it.
  * @param ink      result of {@link PlacedTextLine#inkBounds()}, or of {@link PlacedTextLine#colorInkBounds()} if color
@@ -30,8 +31,8 @@ import java.util.OptionalInt;
  */
 record TextRender(
         RenderSettings settings, PlacedTextLine line, Optional<ViewerFont> fallback, List<ResolvedRun> runs,
-        List<KerningPair> pairs, List<GlyphShape> shapes, Optional<PixelBounds> ink, PlacedMask placed,
-        Optional<ColorImage> image, Optional<String> problem) {
+        List<KerningPair> pairs, boolean hasTooManyPairs, List<GlyphShape> shapes, Optional<PixelBounds> ink,
+        PlacedMask placed, Optional<ColorImage> image, Optional<String> problem) {
 
     /**
      * Number of UTF-16 code units, which limits the layout and the number of overlays. Substitutions can add glyphs,
@@ -72,14 +73,15 @@ record TextRender(
         checkOutlines(face, runs);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
-                new ScaledFont(face, settings.pixelsPerEm()), runs, settings.kerning(),
+                new ScaledFont(face, settings.pixelsPerEm()), runs, settings.kerning(), settings.substitutions(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
                     }
                 });
         // A part of the steps would not add up to the actual kerning.
-        List<KerningPair> pairs = kerning.size() > MAX_KERNING_STEPS ? List.of() : KerningPair.group(kerning);
+        boolean hasTooManyPairs = kerning.size() > MAX_KERNING_STEPS;
+        List<KerningPair> pairs = hasTooManyPairs ? List.of() : KerningPair.group(kerning);
         PlacedTextLine line = layout.place(settings.originX(), settings.originY(), settings.positioning());
 
         Map<GlyphKey, GlyphShape> shapesByGlyph = new HashMap<>();
@@ -132,7 +134,8 @@ record TextRender(
             }
         }
         return new TextRender(
-                settings, line, fallback, List.copyOf(runs), pairs, List.copyOf(shapes), ink, placed, image, problem);
+                settings, line, fallback, List.copyOf(runs), pairs, hasTooManyPairs, List.copyOf(shapes), ink, placed,
+                image, problem);
     }
 
     private static GlyphShape readLayers(LineGlyph glyph, ColorGlyph color, double scale, int samplesPerAxis)
@@ -250,19 +253,31 @@ record TextRender(
         return line.logicalBounds();
     }
 
-    /** Returns the number of glyphs with their own adjustment, of either the advance or the origin. */
+    /** Returns the number of glyphs that the kerning adjusts itself, either their advance or their origin. */
     int adjustedGlyphs() {
         return (int) glyphs().stream().filter(TextRender::isAdjusted).count();
     }
 
     static boolean isAdjusted(PlacedGlyph placed) {
         LineGlyph glyph = placed.glyph();
-        return glyph.kerning() != 0 || glyph.xPlacement() != 0 || glyph.yPlacement() != 0;
+        ValueRecord positioning = glyph.positioning();
+        return glyph.kerning() != 0 || glyph.xPlacement() != positioning.xPlacement()
+                || glyph.yPlacement() != positioning.yPlacement();
+    }
+
+    /** Tells whether any of the selected features adjusts the glyph, not counting the kerning. */
+    static boolean isPositioned(PlacedGlyph placed) {
+        return !placed.glyph().positioning().equals(ValueRecord.ZERO);
     }
 
     /** Returns the part of the advance width of the line that comes from kerning, in pixels. */
     double kerning() {
         return glyphs().stream().mapToDouble(PlacedGlyph::kerning).sum();
+    }
+
+    /** Returns the part of the advance width of the line that comes from other features, in pixels. */
+    double positioning() {
+        return glyphs().stream().mapToDouble(PlacedGlyph::positioning).sum();
     }
 
     /** Returns the font that a glyph comes from, which is either the primary one of this line or its fallback. */

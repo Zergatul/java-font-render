@@ -11,6 +11,7 @@ import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -94,6 +95,36 @@ class TextPainterTest {
     }
 
     @Test
+    void rulerDistinguishesFeaturesFromKerning() throws FontFormatException {
+        // Without kerning, the feature moves the second glyph from 10 to 14. The kerning moves it back to 12.
+        TestFont builder = new TestFont().position("smcp", 2, 0, 0, 400).positionPair("kern", 2, 2, 0, 0, -200);
+        ViewerFont font = TextRenderTest.font(1000, builder);
+        Viewport viewport = new Viewport(10, 10, 100);
+        for (Kerning kerning : List.of(Kerning.NONE, Kerning.GPOS)) {
+            TextRender render = font.renderText("pp", new RenderSettings(10, 1, 1, 1, 0, 0, kerning,
+                    Substitutions.NONE.withLowercaseSmallCaps(true), Coloring.MONOCHROME));
+            assertEquals(kerning == Kerning.NONE ? 14 : 12, render.glyphs().get(1).x(), 1e-12);
+            BufferedImage ruler = paint(new TextScene(render, LineBackground.OFF, OptionalInt.empty()), viewport, 1,
+                    EnumSet.of(Overlay.LINE_ADVANCES));
+            boolean isKerned = kerning != Kerning.NONE;
+            assertEquals(List.of(true, false), barsAt(ruler, 120)); // only the feature
+            assertEquals(List.of(true, isKerned), barsAt(ruler, 142));
+            assertEquals(List.of(false, false), barsAt(ruler, 105));
+        }
+    }
+
+    /** Tells whether a column has any pixels in the colors of features and of the kerning. */
+    private static List<Boolean> barsAt(BufferedImage image, int x) {
+        boolean hasFeature = false;
+        boolean hasKerning = false;
+        for (int row = 0; row < SIZE; row++) {
+            hasFeature |= image.getRGB(x, row) == TextPainter.POSITIONING.getRGB();
+            hasKerning |= image.getRGB(x, row) == TextPainter.KERNING.getRGB();
+        }
+        return List.of(hasFeature, hasKerning);
+    }
+
+    @Test
     void highlightsNegativeAdvancesToTheLeftOfTheOrigin() throws FontFormatException {
         TextRender render = TextRenderTest.kernedFont(600, -1500).renderText(
                 "pp", new RenderSettings(10, 1, 1, 1, 0, 0, Kerning.LEGACY));
@@ -145,6 +176,16 @@ class TextPainterTest {
         int arrow = 120 - 80 - 7; // the ascender is at -8
         assertEquals(TextPainter.KERNING.getRGB(), shown.getRGB(145, Math.max(arrow, 34)));
         assertEquals(hidden.getRGB(185, 34), shown.getRGB(185, 34));
+
+        // The feature still moves the second square to the right by 2, so it would go from 19 to 24 without the pair.
+        TextRender positioned = TextRenderTest.font(1600, new TestFont().position("smcp", 2, 0, 0, 200)
+                .positionPair("kern", 2, 2, 0, 0, -400)).renderText("pp", new RenderSettings(10, 1, 1, 1, 0, 0,
+                Kerning.GPOS, Substitutions.NONE.withLowercaseSmallCaps(true), Coloring.MONOCHROME));
+        TextScene both = new TextScene(positioned, LineBackground.OFF, OptionalInt.of(0),
+                Optional.of(positioned.pairs().getFirst()));
+        BufferedImage moved = paint(both, viewport, 1, overlay);
+        assertNotEquals(moved.getRGB(150, 115), moved.getRGB(235, 115)); // the first one only has the highlight
+        assertEquals(shown.getRGB(130, 115), shown.getRGB(235, 115));
 
         // Without a pair, the overlay has no effect.
         TextScene none = new TextScene(render, LineBackground.OFF, OptionalInt.of(0));

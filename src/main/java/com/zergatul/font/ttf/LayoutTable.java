@@ -193,6 +193,11 @@ final class LayoutTable {
             return collectLookups(selected);
         }
 
+        /** Tells whether the feature that always applies has the given tag. */
+        boolean isRequired(String feature) {
+            return requiredFeature != NO_REQUIRED_FEATURE && features.tags[requiredFeature] == parseTag(feature);
+        }
+
         /**
          * Returns the lookups of a feature, or an empty set if the language system does not have it. Iterating over the
          * set in ascending order gives the order in which to apply the lookups, each of them once.

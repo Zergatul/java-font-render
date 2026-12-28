@@ -3,8 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Optional;
 
 /**
- * What a single subtable does to two glyphs of a line. Several of them can apply to the same pair, and a glyph can be
- * the right one of a pair and the left one of the next. Both glyphs always come from the same font.
+ * What a single subtable of the kerning does to two glyphs of a line. Several of them can apply to the same pair, and
+ * a glyph can be the right one of a pair and the left one of the next. Both glyphs always come from the same font.
  *
  * <p>They are reported while a line is laid out, and only explain the result. See
  * {@link TextLine#layOut(ScaledFont, String, Kerning, String, String, java.util.function.Consumer)}.

@@ -292,6 +292,89 @@ class SubstitutionRenderTest {
                 + "Fallback  ·  1 character expanded into 2 glyphs (GSUB).", SubstitutionText.summary(render));
     }
 
+    // Positions of the same features
+
+    @Test
+    void positionsAreExplainedSeparatelyFromSubstitutionsAndKerning() throws FontFormatException {
+        // The feature also exists in GSUB in the second font, where it replaces the space by the square.
+        ViewerFont only = TextRenderTest.font(600, new TestFont().position("smcp", SQUARE, 0, 200, 100));
+        ViewerFont both = TextRenderTest.font(600, new TestFont().position("smcp", SQUARE, 0, 200, 100)
+                .replace("smcp", EMPTY, SQUARE));
+        assertEquals("No glyphs substituted (GSUB). 2 glyphs positioned (GPOS).",
+                SubstitutionText.summary(only.renderText("psp", EXPANDED)));
+        assertEquals("1 single glyph substituted (GSUB). 3 glyphs positioned (GPOS).",
+                SubstitutionText.summary(both.renderText("psp", EXPANDED)));
+        assertEquals("No glyphs substituted (GSUB).", SubstitutionText.summary(only.renderText("s", EXPANDED)));
+        assertEquals("This font has no usable tnum for Latin.",
+                summary(only, "p", Substitutions.NONE.with(FigureSpacing.TABULAR)));
+        assertEquals("No glyphs substituted (GSUB). 1 glyph positioned (GPOS). No usable liga in this font.",
+                summary(only, "p", Substitutions.STANDARD.withLowercaseSmallCaps(true)));
+        ViewerFont two = TextRenderTest.font(600, new TestFont().position("smcp", SQUARE, 0, 200, 0)
+                .position("tnum", EMPTY, 0, 0, 50));
+        assertEquals("No glyphs substituted (GSUB). 1 glyph positioned (GPOS). No effect on this text: tnum.",
+                summary(two, "p", Substitutions.NONE.with(FigureSpacing.TABULAR).withLowercaseSmallCaps(true)));
+
+        TextRender render = only.renderText("pp", EXPANDED);
+        assertEquals(new PixelBounds(1, -5, 13, 0), render.ink().orElseThrow()); // 2 pixels higher, 1 further apart
+        assertEquals(0, render.adjustedGlyphs());
+        assertEquals(0, render.kerning());
+        assertEquals(2, render.positioning(), 1e-12);
+        assertEquals(List.of(), render.pairs());
+        assertEquals("Off. Only the selected features position glyphs.", ControlPanel.describeKerning(render));
+        assertEquals("Sum of the advance widths 12.00 px and feature positioning 2.00 px",
+                MeasurementBar.describeAdvance(render));
+        assertEquals("Sum of the advance widths, without any kerning",
+                MeasurementBar.describeAdvance(only.renderText("pp", OFF)));
+
+        RenderSettings settings = settings(Kerning.LEGACY, EXPANDED.substitutions());
+        assertEquals("This font has no usable kern table.",
+                ControlPanel.describeKerning(only.renderText("p", settings)));
+    }
+
+    @Test
+    void positionsAndKerningOfTheSameLineAreKeptApart() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().position("smcp", SQUARE, 0, 200, 100)
+                .positionPair("smcp", SQUARE, SQUARE, 0, 0, 50)
+                .positionPair("kern", SQUARE, EMPTY, 0, 0, -300));
+        TextRender render = font.renderText("pps", settings(Kerning.AUTO, EXPANDED.substitutions()));
+        assertEquals("1 glyph adjusted, -3.00 px in total (GPOS).", ControlPanel.describeKerning(render));
+        assertEquals("No glyphs substituted (GSUB). 2 glyphs positioned (GPOS).", SubstitutionText.summary(render));
+        assertEquals("Sum of the advance widths 18.00 px, kerning -3.00 px and feature positioning 2.50 px",
+                MeasurementBar.describeAdvance(render));
+        assertEquals(1, render.pairs().size()); // the other one belongs to the feature
+        KerningPair pair = render.pairs().getFirst();
+        assertEquals(List.of(1, 2), List.of(pair.left(), pair.right()));
+        assertEquals("p + s:  -300 units (-3.00 px)", KerningText.summary(render, pair));
+        assertTrue(KerningText.details(render, pair).endsWith("All kerning before s:  -300 units (-3.00 px)"));
+
+        ControlPanel panel = new ControlPanel((ControlPanel.Listener) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { ControlPanel.Listener.class }, (_, _, _) -> null));
+        panel.showLineGlyph(render, OptionalInt.of(1));
+        List<String> texts = texts(panel);
+        assertTrue(texts.contains("p U+0070  LATIN SMALL LETTER P\nPositioned by features:  advance +100, y +200"),
+                texts.toString());
+        assertTrue(texts.contains("-3 px  (-300 units)"), texts.toString());
+        panel.showLineGlyph(render, OptionalInt.of(2));
+        assertTrue(texts(panel).stream().noneMatch(text -> text.contains("Positioned by")));
+    }
+
+    /** Neither a feature nor single adjustments of the kerning have pairs, but this is not because of too many. */
+    @Test
+    void singleAdjustmentsOfTheKerningHaveNoPairs() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().position("kern", SQUARE, 0, 0, -100));
+        assertEquals("2 glyphs adjusted, -2.00 px in total (GPOS).",
+                ControlPanel.describeKerning(font.renderText("pp", settings(Kerning.GPOS, Substitutions.NONE))));
+    }
+
+    @Test
+    void fontsAreDescribedSeparately() throws FontFormatException {
+        ViewerFont fallback = new TestFont().map('f', 'f', SQUARE).position("smcp", SQUARE, 0, 200, 0).open();
+        TextRender render = TextRenderTest.font(600).renderText("pfp", EXPANDED, Optional.of(fallback));
+        assertEquals("Primary  ·  This font has no usable smcp for Latin.\n"
+                + "Fallback  ·  No glyphs substituted (GSUB). 1 glyph positioned (GPOS).",
+                SubstitutionText.summary(render));
+    }
+
     private static List<String> texts(Container container) {
         List<String> texts = new ArrayList<>();
         for (Component component : container.getComponents()) {

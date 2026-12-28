@@ -198,18 +198,35 @@ final class FontFace {
     }
 
     /**
-     * Reads the pair kerning in {@code GPOS} for a script and language. The result is empty if the font has none that
+     * Reads the kerning in {@code GPOS} for a script and language. The result is empty if the font has none that
      * is supported, or if it is malformed. It is read again on every call.
      *
      * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
      * @param language see {@link LayoutTable#languageSystem}
      * @throws IllegalArgumentException if a tag is not valid
      */
-    Optional<GposKerning> gposKerning(String script, String language) {
+    Optional<GposPositioning> gposKerning(String script, String language) {
         LayoutTable.parseTag(script); // also without a table
         LayoutTable.parseTag(language);
-        return gpos.flatMap(table -> optional(() -> GposKerning.read(table, gdef, script, language)))
+        return gpos.flatMap(table -> optional(() -> GposPositioning.readKerning(table, gdef, script, language)))
                 .flatMap(kerning -> kerning);
+    }
+
+    /**
+     * Reads the features in {@code GPOS} that belong to the selected substitutions, without the kerning. The result is
+     * empty if the font has none that are supported, or if they are malformed. They are read again on every call, and
+     * do not depend on {@link #gsubSubstitution(String, String, Substitutions)} or {@link #gposKerning}.
+     *
+     * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
+     * @param language see {@link LayoutTable#languageSystem}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    Optional<GposPositioning> gposPositioning(String script, String language, Substitutions requested) {
+        LayoutTable.parseTag(script); // also without a table
+        LayoutTable.parseTag(language);
+        return gpos.flatMap(table -> optional(
+                        () -> GposPositioning.readFeatures(table, gdef, script, language, requested)))
+                .flatMap(positioning -> positioning);
     }
 
     /**
@@ -241,7 +258,7 @@ final class FontFace {
 
     /**
      * Returns the directory of glyph positioning features, or empty if the font has no usable one. Parts of it are read
-     * on request, so they can turn out to be malformed later. Only the kerning is applied to text so far.
+     * on request, so they can turn out to be malformed later.
      */
     Optional<LayoutTable> gpos() {
         return gpos;

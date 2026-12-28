@@ -2,11 +2,12 @@ package com.zergatul.font.ttf;
 
 /**
  * Source of the adjustments between neighboring glyphs of a line. Each font of a line always uses a single source, and
- * different ones are never added up.
+ * different ones are never added up. Features in {@code GPOS} that belong to {@link Substitutions} are independent of
+ * it and apply in every mode.
  */
 enum Kerning {
 
-    /** Glyphs follow each other at their advance widths alone. */
+    /** No kerning. Without {@link Substitutions}, glyphs follow each other at their advance widths alone. */
     NONE,
 
     /**
@@ -16,7 +17,7 @@ enum Kerning {
     AUTO,
 
     /**
-     * Pair adjustments of the {@code kern} feature in {@code GPOS}, see {@link FontFace#gposKerning}. A font without
+     * Adjustments of the {@code kern} feature in {@code GPOS}, see {@link FontFace#gposKerning}. A font without
      * usable ones is laid out as with {@link #NONE}.
      */
     GPOS,

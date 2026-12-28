@@ -100,6 +100,9 @@ final class KerningDiff {
                     : Character.toString(codePoint) + String.format(" U+%04X", codePoint)));
             rows.add("      library   " + (ours == null ? "nothing" : ours));
             rows.add("      HarfBuzz  " + (theirs == null ? "nothing" : theirs));
+            if (ours != null && !line.glyphs().get(i).positioning().equals(ValueRecord.ZERO)) {
+                rows.add("      features  " + line.glyphs().get(i).positioning());
+            }
             for (PairAdjustment pair : trace) {
                 if (pair.left() == i || pair.right() == i) {
                     rows.add("      kerning   " + pair);
@@ -113,13 +116,13 @@ final class KerningDiff {
                 + " in font units, " + line.kerning() + " kerning:\n" + String.join("\n", rows);
     }
 
-    /** Returns the advance that HarfBuzz should have if the kerning is the same. */
+    /** Returns the advance that HarfBuzz should have if the adjustments are the same. */
     private long expectedAdvance(LineGlyph glyph) {
         if (gdef.isPresent() && gdef.get().classOf(glyph.glyphId()) == GdefTable.MARK) {
             return 0;
         }
         return glyph.outline().metricsGlyphId() == glyph.glyphId()
                 ? glyph.advance()
-                : (long) hmtx.metrics(glyph.glyphId()).advanceWidth() + glyph.kerning();
+                : hmtx.metrics(glyph.glyphId()).advanceWidth() + glyph.advance() - glyph.advanceWidth();
     }
 }

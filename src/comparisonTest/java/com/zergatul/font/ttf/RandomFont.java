@@ -211,8 +211,72 @@ final class RandomFont {
         return hasSequences ? lookup : struct(2, 0, 0);
     }
 
-    /** Assigns some of the lookups at the start to each of the features and to {@code rlig}. */
+    /**
+     * Creates a font where the {@link #FEATURES}, the {@link #SMALL_CAPS} and {@code rlig} use lookups in both layout
+     * tables. Those in {@code GPOS} adjust single glyphs and pairs, and can share lookups with each other and with
+     * the kerning. The default language also requires a feature there, which has another tag than all of them.
+     *
+     * @param hasSingles whether there are adjustments of single glyphs. Everything else is the same without them for
+     *                   the same seed.
+     * @param isLegacy   whether the kerning is in a {@code kern} table instead. The font has no marks then, because
+     *                   HarfBuzz does not kern them with this table.
+     */
+    byte[] positioningFont(boolean hasSingles, boolean isLegacy) {
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 8));
+        tables.put("GDEF", isLegacy ? gdef(0, BASE, BASE, LIGATURE) : gdef());
+        List<String> tags = new ArrayList<>(FEATURES);
+        tags.addAll(SMALL_CAPS);
+        List<Object> substitutions = new ArrayList<>();
+        for (int i = 3 + random.nextInt(4); i > 0; i--) {
+            substitutions.add(random.nextInt(4) == 0 ? sequenceLookup(true) : substitutionLookup());
+        }
+        tables.put("GSUB", gsub(substitutions, substitutions.size(), tags));
+
+        if (isLegacy) {
+            tables.put("kern", kern());
+        } else {
+            tags.add("kern");
+        }
+        List<Object> positions = new ArrayList<>();
+        for (int i = 6 + random.nextInt(4); i > 0; i--) {
+            positions.add(random.nextInt(3) == 0 ? lookup() : singlePositions(hasSingles));
+        }
+        tables.put("GPOS", layout(positions, positions.size(), tags, true));
+        return sfnt(tables, 0);
+    }
+
+    /** Creates a lookup that adjusts single glyphs, or one that never matches. */
+    private byte[] singlePositions(boolean hasSingles) {
+        List<byte[]> subtables = new ArrayList<>();
+        for (int i = 1 + random.nextInt(3); i > 0; i--) {
+            TreeSet<Integer> covered = random.nextBoolean() ? commonGlyphs(5) : glyphs(12);
+            int format = pick(LEFT_FORMATS);
+            boolean isShared = random.nextBoolean();
+            List<Object> fields = new ArrayList<>(List.of(isShared ? 1 : 2, coverage(covered), format));
+            if (!isShared) {
+                fields.add(covered.size());
+            }
+            for (int j = isShared ? 1 : covered.size(); j > 0; j--) {
+                addValues(fields, format);
+            }
+            subtables.add(struct(fields.toArray()));
+        }
+        byte[] lookup = lookup(1, 9, filter(), subtables);
+        return hasSingles ? lookup : struct(1, 0, 0);
+    }
+
     private byte[] gsub(List<Object> lookups, int count, List<String> optional) {
+        return layout(lookups, count, optional, false);
+    }
+
+    /**
+     * Assigns some of the lookups at the start to each of the features and to {@code rlig}. The structure is the same
+     * for both layout tables.
+     *
+     * @param hasRequired whether the default language requires a feature that has another tag
+     */
+    private byte[] layout(List<Object> lookups, int count, List<String> optional, boolean hasRequired) {
         // The language systems have the same features. The one for German has the second half, with other lookups.
         List<String> tags = new ArrayList<>(optional);
         tags.add("rlig");
@@ -226,6 +290,11 @@ final class RandomFont {
             for (int j = 0; j < 2; j++) {
                 features.addAll(List.of(tags.get(i), sparseFeature(count)));
             }
+        }
+        if (hasRequired) {
+            standard.set(1, 2 * tags.size());
+            features.set(0, 2 * tags.size() + 1);
+            features.addAll(List.of("zero", sparseFeature(count)));
         }
         byte[] script = struct(struct(standard.toArray()), 1, "DEU ", struct(german.toArray()));
         lookups.addFirst(lookups.size());
@@ -267,6 +336,11 @@ final class RandomFont {
     /** Creates a font with nothing but a {@code kern} table to position the glyphs. */
     byte[] legacyFont() {
         Map<String, byte[]> tables = commonTables();
+        tables.put("kern", kern());
+        return sfnt(tables, 0);
+    }
+
+    private byte[] kern() {
         int count = 1 + random.nextInt(3);
         ByteArrayOutputStream kern = new ByteArrayOutputStream();
         kern.writeBytes(words(0, count));
@@ -282,8 +356,7 @@ final class RandomFont {
                 kern.writeBytes(words(pair >> 16, pair, value()));
             }
         }
-        tables.put("kern", kern.toByteArray());
-        return sfnt(tables, 0);
+        return kern.toByteArray();
     }
 
     /** Creates a text that repeats a few characters often enough to have many pairs. Some of them have no glyph. */
@@ -385,10 +458,16 @@ final class RandomFont {
         return new Filter(pick(FILTER_FLAGS), random.nextInt(2));
     }
 
-    /** Creates a lookup from subtables of the same type, sometimes with extensions. */
+    /** Creates a lookup of {@code GSUB}. */
     private byte[] lookup(int type, Filter filter, List<byte[]> subtables) {
+        return lookup(type, 7, filter, subtables);
+    }
+
+    /** Creates a lookup from subtables of the same type, sometimes with extensions. */
+    private byte[] lookup(int type, int extensionType, Filter filter, List<byte[]> subtables) {
         boolean extension = random.nextInt(3) == 0;
-        List<Object> fields = new ArrayList<>(List.of(extension ? 7 : type, filter.flags, subtables.size()));
+        List<Object> fields = new ArrayList<>(List.of(
+                extension ? extensionType : type, filter.flags, subtables.size()));
         for (byte[] subtable : subtables) {
             fields.add(extension ? concat(words(1, type, 0, 8), subtable) : subtable);
         }
@@ -614,9 +693,14 @@ final class RandomFont {
     // Glyph classes
 
     private byte[] gdef() {
+        return gdef(0, BASE, BASE, BASE, BASE, LIGATURE, MARK, MARK);
+    }
+
+    /** @param choices classes to choose from */
+    private byte[] gdef(int... choices) {
         int[] classes = new int[NUM_GLYPHS];
         for (int i = 1; i < classes.length; i++) {
-            classes[i] = pick(new int[] { 0, BASE, BASE, BASE, BASE, LIGATURE, MARK, MARK });
+            classes[i] = pick(choices);
         }
         byte[] first = coverage(glyphs(10));
         byte[] sets = concat(words(1, 2, 0, 12, 0, 12 + first.length), first, coverage(glyphs(10)));

@@ -39,7 +39,8 @@ enum Overlay {
             "Measured from the requested baseline, before any positioning", ViewMode.TEXT),
     LINE_ADVANCES("Glyph advances", new Color(0x2B7A35), true,
             "Pen positions before any rounding, with the distances between them in pixels below the line. Orange"
-                    + " numbers include kerning, and bars show how much it is.", ViewMode.TEXT),
+                    + " numbers include kerning, and bars show how much it is. Blue is for the selected features.",
+            ViewMode.TEXT),
     KERNING_PAIR("Selected kerning pair", new Color(0xE0561B), true,
             "Dashed outlines show where the glyphs would be without this pair, and arrows how it moves them."
                     + " Needs kerning and a selected glyph or pair.", ViewMode.TEXT),

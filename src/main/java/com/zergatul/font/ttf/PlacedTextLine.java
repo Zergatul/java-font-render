@@ -23,6 +23,7 @@ final class PlacedTextLine {
      * @param baselineY    requested position of the baseline, the same for the whole line
      * @param advanceWidth advance width from the font without any adjustments
      * @param kerning      adjustment of the distance to the next glyph, see {@link LineGlyph#kerning()}
+     * @param positioning  the same from features other than kerning, see {@link LineGlyph#positioning()}
      * @param originX      ideal position of the glyph origin, before positioning. It differs from the pen position only
      *                     by {@link LineGlyph#xPlacement()}.
      * @param originY      ideal vertical position of the glyph origin. It differs from the baseline only by
@@ -30,12 +31,12 @@ final class PlacedTextLine {
      * @param position     resolved origin where the glyph is drawn
      */
     record PlacedGlyph(
-            LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning,
+            LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning, double positioning,
             double originX, double originY, GlyphPosition position) {
 
-        /** Returns the distance to the pen position of the next glyph. Kerning can make it negative. */
+        /** Returns the distance to the pen position of the next glyph. Adjustments can make it negative. */
         double advance() {
-            return advanceWidth + kerning;
+            return advanceWidth + kerning + positioning;
         }
     }
 
@@ -62,7 +63,7 @@ final class PlacedTextLine {
             glyphs.add(new PlacedGlyph(
                     glyph, x + (runX + scale * glyph.x()), baselineY,
                     scale * glyph.advanceWidth(), scale * glyph.kerning(),
-                    originX, originY, positioning.resolve(originX, originY)));
+                    scale * glyph.positioning().xAdvance(), originX, originY, positioning.resolve(originX, originY)));
         }
         return new PlacedTextLine(line, x, baselineY, List.copyOf(glyphs));
     }
@@ -79,7 +80,7 @@ final class PlacedTextLine {
     /**
      * Returns the area that the line occupies in a layout, regardless of what its glyphs draw. It extends from the
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
-     * If kerning makes the advance width negative, the area is to the left of the start.
+     * If adjustments make the advance width negative, the area is to the left of the start.
      *
      * <p>The ascender and descender are always those of the primary font. The height of the area therefore does not
      * depend on the text, and taller glyphs from other fonts can extend beyond it.

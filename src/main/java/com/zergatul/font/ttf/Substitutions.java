@@ -1,17 +1,23 @@
 package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * Glyph substitutions of the {@code GSUB} table that are applied to a line, separately for each of its runs.
+ * Features that are applied to a line, separately for each of its runs. They substitute glyphs with the {@code GSUB}
+ * table, and then position the result with the features of the same tags in {@code GPOS}, see {@link GposPositioning}.
+ * A font can have either of them without the other. The positions are independent of {@link Kerning}.
  *
  * <p>Enabling any feature also enables required ligatures ({@code rlig}) and the feature required by the
- * selected script and language. With all choices off, layout skips the table entirely, see {@link #NONE}.
+ * selected script and language. With all choices off, layout skips all of this, see {@link #NONE}.
  *
- * <p>Only a part of the lookup types is supported, see {@link GsubSubstitution}. A feature that the font does not have,
- * or only with other types, does not affect the rest. A font without anything usable is laid out as with {@link #NONE}.
+ * <p>Only a part of the lookup types is supported, see also {@link GsubSubstitution}. A feature that the font does not
+ * have, or only with other types, does not affect the rest. A font without anything usable is laid out as with
+ * {@link #NONE}.
  *
  * @param standardLigatures      whether to apply {@code liga}, such as a single glyph for "fi". It can depend on the
  *                               glyphs around it, and also replace a letter instead of combining it.
@@ -53,7 +59,7 @@ record Substitutions(
         OLD_STYLE
     }
 
-    /** Every character has the glyph from the character map. */
+    /** Every character has the glyph from the character map, and only kerning can move it. */
     static final Substitutions NONE = new Substitutions(false, false, FigureSpacing.DEFAULT, FigureStyle.DEFAULT);
 
     /** Standard ligatures ({@code liga}) and required substitutions. */
@@ -99,6 +105,23 @@ record Substitutions(
     Substitutions withUppercaseSmallCaps(boolean uppercaseSmallCaps) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
                 lowercaseSmallCaps, uppercaseSmallCaps);
+    }
+
+    /**
+     * Adds the selected features and required ligatures to the lookups required by this table. Returns the
+     * indexes by tag so the caller can report which selected features were supported and which took effect.
+     */
+    Map<String, BitSet> addLookups(LayoutTable.LanguageSystem system, BitSet indexes) throws FontFormatException {
+        Map<String, BitSet> byTag = new LinkedHashMap<>();
+        if (!equals(NONE)) {
+            indexes.or(system.lookupIndexes("rlig"));
+            for (String feature : features()) {
+                BitSet featureIndexes = system.lookupIndexes(feature);
+                byTag.put(feature, featureIndexes);
+                indexes.or(featureIndexes);
+            }
+        }
+        return byTag;
     }
 
     /**
