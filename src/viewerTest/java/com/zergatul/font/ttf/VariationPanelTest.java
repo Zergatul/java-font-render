@@ -31,14 +31,21 @@ class VariationPanelTest {
             new Instance("Strong", 700, 100) };
 
     private final List<List<Double>> changes = new ArrayList<>();
-    private final VariationPanel panel = new VariationPanel(this::changed);
+    private final AxisSelection selection = new AxisSelection();
+    private final VariationPanel panel = new VariationPanel(selection, "", () -> changes.add(values()));
+    private FontAxes axes;
 
-    private void changed() {
-        changes.add(panel.values());
+    private List<Double> values() {
+        return selection.values(axes);
     }
 
     private void show(TestFont font) throws FontFormatException {
-        panel.show(font.open().axes());
+        show(font.open().axes());
+    }
+
+    private void show(FontAxes axes) {
+        this.axes = axes;
+        panel.show(axes);
     }
 
     // Controls
@@ -47,7 +54,7 @@ class VariationPanelTest {
     void everyAxisHasItsOwnControls() throws FontFormatException {
         show(TestFont.variable());
         assertTrue(panel.isVisible());
-        assertEquals(List.of(400.0, 100.0), panel.values());
+        assertEquals(List.of(400.0, 100.0), values());
         assertEquals(2, all(panel, JSlider.class).size());
         assertNotNull(text("Weight (wght)"));
         assertNotNull(text("100 – 900"));
@@ -72,7 +79,7 @@ class VariationPanelTest {
         JSlider slider = slider("wght");
         slider.setValue(slider.getMinimum() + 1);
         assertEquals(0.101, spinner("wght").getValue());
-        assertEquals(Fixed.toDouble(Fixed.of(0.101)), panel.values().getFirst());
+        assertEquals(Fixed.toDouble(Fixed.of(0.101)), values().getFirst());
         choose(1);
         assertEquals(0.7, spinner("wght").getValue());
         assertEquals("A", instances().getSelectedItem().toString());
@@ -92,7 +99,7 @@ class VariationPanelTest {
         assertTrue(weight.isEnabled() && !width.isEnabled() && all.isEnabled());
         slider("Width (wdth)").setValue(500);
         weight.doClick();
-        assertEquals(List.of(400.0, 50.0), panel.values());
+        assertEquals(List.of(400.0, 50.0), values());
         assertEquals(400, slider("Weight (wght)").getValue());
         assertTrue(!weight.isEnabled() && width.isEnabled() && all.isEnabled());
         slider("Weight (wght)").setValue(100);
@@ -162,7 +169,7 @@ class VariationPanelTest {
         font.cff2(new Cff2Builder(CharStrings.encode("")).store(
                 Cff2Builder.store(count, new double[][] { new double[3 * count] }, new int[] { 0 })));
         show(font);
-        assertEquals(count, panel.values().size());
+        assertEquals(count, values().size());
         assertEquals(VariationPanel.AXES_PER_PAGE, all(panel, JSlider.class).size());
         JComboBox<?> pages = all(panel, JComboBox.class).getFirst();
         JSlider first = all(panel, JSlider.class).getFirst();
@@ -172,10 +179,10 @@ class VariationPanelTest {
         all(panel, JSlider.class).getLast().setValue(700);
         pages.setSelectedIndex(0);
         assertEquals(650, all(panel, JSlider.class).getFirst().getValue());
-        assertEquals(700.0, panel.values().getLast());
+        assertEquals(700.0, values().getLast());
         assertEquals(2, changes.size());
         button("Reset all axes").doClick();
-        assertEquals(Collections.nCopies(count, 400.0), panel.values());
+        assertEquals(Collections.nCopies(count, 400.0), values());
     }
 
     // Fonts
@@ -192,12 +199,12 @@ class VariationPanelTest {
         assertTrue(all(panel, JButton.class).isEmpty());
         assertTrue(all(panel, JSlider.class).isEmpty());
         assertTrue(all(panel, JComboBox.class).isEmpty());
-        assertEquals(List.of(400.0, 100.0), panel.values());
+        assertEquals(List.of(400.0, 100.0), values());
         show(TestFont.variable());
         assertEquals(2, all(panel, JSlider.class).size());
         show(new TestFont().cff("CFF2"));
         assertFalse(panel.isVisible());
-        assertEquals(List.of(), panel.values());
+        assertEquals(List.of(), values());
         assertEquals(List.of(), changes);
     }
 
@@ -205,29 +212,30 @@ class VariationPanelTest {
     void everyOpenFontKeepsItsValues() throws FontFormatException {
         FontAxes primary = TestFont.variable(INSTANCES).open().axes();
         FontAxes fallback = TestFont.variable(INSTANCES).open().axes();
-        panel.show(primary);
+        show(primary);
         choose(1);
         JSlider slider = slider("Weight (wght)");
-        panel.show(primary); // happens for every other glyph
+        show(primary); // happens for every other glyph
         assertSame(slider, slider("Weight (wght)"));
         changes.clear();
-        panel.show(fallback);
-        assertEquals(fallback.defaults(), panel.values());
+        show(fallback);
+        assertEquals(fallback.defaults(), values());
         assertEquals("Regular (default)", shownInstance());
         slider("Width (wdth)").setValue(600);
-        panel.show(primary);
-        assertEquals(List.of(700.0, 100.0), panel.values());
+        show(primary);
+        assertEquals(List.of(700.0, 100.0), values());
         assertEquals("Bold", shownInstance());
         assertEquals(700, slider("Weight (wght)").getValue());
-        panel.show(fallback);
-        assertEquals(List.of(400.0, 60.0), panel.values());
+        show(fallback);
+        assertEquals(List.of(400.0, 60.0), values());
         assertEquals(1, changes.size()); // only the user's
 
-        panel.reset();
+        selection.reset();
+        panel.refresh();
         assertEquals(1, changes.size());
-        assertEquals(fallback.defaults(), panel.values());
-        panel.show(primary);
-        assertEquals(primary.defaults(), panel.values());
+        assertEquals(fallback.defaults(), values());
+        show(primary);
+        assertEquals(primary.defaults(), values());
     }
 
     /** A spinner commits its text when it loses the focus, which can happen after another font was opened. */
@@ -239,12 +247,12 @@ class VariationPanelTest {
         JComboBox<?> instances = instances();
         for (TestFont next : List.of(TestFont.variable(INSTANCES), new TestFont())) {
             show(next);
-            List<Double> expected = panel.values();
+            List<Double> expected = values();
             weight.setValue(weight.getValue().equals(900.0) ? 300.0 : 900.0);
             instances.setSelectedIndex((instances.getSelectedIndex() + 1) % 3);
             reset.setEnabled(true);
             reset.doClick();
-            assertEquals(expected, panel.values());
+            assertEquals(expected, values());
         }
         assertEquals(List.of(), changes);
     }
@@ -292,7 +300,7 @@ class VariationPanelTest {
     }
 
     /** Without a window, nothing lays out components on its own. */
-    private static void layOut(Container container) {
+    static void layOut(Container container) {
         container.doLayout();
         for (Component child : container.getComponents()) {
             if (child instanceof Container nested && child.isVisible()) {

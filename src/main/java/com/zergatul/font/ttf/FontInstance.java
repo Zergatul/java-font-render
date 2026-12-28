@@ -9,8 +9,8 @@ import java.util.OptionalDouble;
  * {@link FontFace#instance(VariationSettings)}. It is immutable and does not affect the face or its other instances.
  * Everything that does not depend on the glyph is calculated once, so keep the instance for drawing several of them.
  *
- * <p>Line metrics and lines of text do not vary so far. They come from the face and are those of the default instance.
- * The kerning, marks and other positions are only available for lists of glyphs.
+ * <p>Use it in a {@link ScaledFont} or a {@link FontFallback} to lay out lines of text. Characters, substitutions and
+ * line metrics do not vary. They come from the face.
  */
 final class FontInstance {
 

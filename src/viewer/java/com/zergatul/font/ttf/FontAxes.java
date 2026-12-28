@@ -57,8 +57,8 @@ final class FontAxes {
                 face.instance(VariationSettings.DEFAULT.with("wght", 0));
                 return Optional.empty();
             }
-            if (!face.hasVaryingOutlines() && !face.hasVaryingMetrics()) {
-                return Optional.of("the outlines and horizontal metrics of this font do not vary");
+            if (!face.hasVaryingOutlines() && !face.hasVaryingMetrics() && !face.hasVaryingPositioning()) {
+                return Optional.of("the outlines, horizontal metrics and positions of this font do not vary");
             }
             face.variations().orElseThrow().checkMapping();
             // The remaining problems do not depend on the position, as long as it is not the default one.
@@ -113,6 +113,9 @@ final class FontAxes {
 
     /** Tells what the axes change, given that the font is {@linkplain #isAdjustable adjustable}. */
     String effect() {
+        if (!face.hasVaryingOutlines() && !face.hasVaryingMetrics()) {
+            return "Only kerning and marks in text lines can change.";
+        }
         Optional<String> problem = face.advanceVariationProblem();
         String effect;
         if (!face.hasMetrics()) {
@@ -124,7 +127,9 @@ final class FontAxes {
         } else {
             effect = face.hasVaryingMetrics() ? "The outline and its advance can change." : "Only the outline changes.";
         }
-        return effect + " Text lines use the default instance.";
+        return effect + face.gposVariationProblem()
+                .map(reason -> " Kerning and marks in text lines keep their default positions (" + reason + ").")
+                .orElse(face.hasVaryingPositioning() ? " Kerning and marks in text lines can change too." : "");
     }
 
     List<VariationAxis> axes() {
@@ -173,7 +178,7 @@ final class FontAxes {
     }
 
     /**
-     * Returns the outlines and metrics at a position.
+     * Returns the outlines, metrics and positioning at a position.
      *
      * @throws FontFormatException if it is not the default one, and the font is not {@linkplain #isAdjustable
      *                             adjustable}

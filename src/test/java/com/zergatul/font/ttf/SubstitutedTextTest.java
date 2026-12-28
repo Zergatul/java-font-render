@@ -293,7 +293,7 @@ class SubstitutedTextTest {
         second.put("cmap", TextLineTest.cmap(new int[][] { { 'B', BOX } }));
         Map<String, byte[]> third = tables(null);
         third.put("cmap", TextLineTest.cmap(new int[][] { { 'x', BOX } }));
-        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary),
+        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary).defaultInstance(),
                 FontFallback.of(FontFaceTest.face(second), FontFaceTest.face(third)), "bBxb",
                 Substitutions.STANDARD.with(FigureSpacing.TABULAR).with(FigureStyle.OLD_STYLE), "latn", "dflt");
         assertEquals(List.of(WIDE, EMOJI, BOX, WIDE),
@@ -439,7 +439,7 @@ class SubstitutedTextTest {
         primary.put("cmap", TextLineTest.cmap(new int[][] { { 'b', BOX }, { 'j', HOOK } }));
         Map<String, byte[]> fallback = tables(expand);
         fallback.put("cmap", TextLineTest.cmap(new int[][] { { 'B', BOX } }));
-        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary),
+        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary).defaultInstance(),
                 FontFallback.of(FontFaceTest.face(fallback)), "bBj", Substitutions.STANDARD, "latn", "dflt");
         assertEquals(List.of(3000, 1, 2), runs.stream().map(run -> run.glyphs().size()).toList());
         assertEquals(List.of(false, true, false), runs.stream().map(ResolvedRun::substitutionLimitReached).toList());

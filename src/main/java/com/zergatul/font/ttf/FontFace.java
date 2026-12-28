@@ -16,8 +16,9 @@ import java.util.function.ObjIntConsumer;
  * supported, the face still provides everything else, see {@link #checkOutlines}. An application that can read the
  * outlines in another way can supply them, see {@link #withOutlines}.
  *
- * <p>Variable fonts are used at their default settings. {@link #variations} describes the others, and
- * {@link #instance(VariationSettings)} provides outlines, horizontal metrics and positioning at the selected settings.
+ * <p>The face itself uses the default settings of a variable font. {@link #variations} describes the others, and
+ * {@link #instance(VariationSettings)} provides outlines, horizontal metrics and positioning at the selected settings,
+ * also for lines of text.
  */
 final class FontFace {
 
@@ -47,6 +48,7 @@ final class FontFace {
     private final Optional<String> hvarProblem; // why a font with axes and metrics cannot adjust them
     private final Optional<ItemVariationStore> gposVariationStore; // for the axes of the font
     private final Optional<String> gposVariationProblem; // why a font with axes and GPOS has a store, but no usable one
+    private final FontInstance defaultInstance;
 
     private FontFace(TableDirectory directory) throws FontFormatException {
         HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
@@ -142,6 +144,7 @@ final class FontFace {
         }
         gposVariationStore = Optional.ofNullable(positionVariations);
         gposVariationProblem = Optional.ofNullable(problem);
+        defaultInstance = createDefaultInstance();
     }
 
     private FontFace(FontFace face, OutlineProvider provider) {
@@ -169,6 +172,13 @@ final class FontFace {
         hvarProblem = face.hvarProblem;
         gposVariationStore = face.gposVariationStore;
         gposVariationProblem = face.gposVariationProblem;
+        defaultInstance = createDefaultInstance();
+    }
+
+    /** Called at the end of a constructor. */
+    private FontInstance createDefaultInstance() {
+        return FontInstance.ofDefault(this, variations.map(FontVariations::defaultCoordinates)
+                .orElseGet(NormalizedCoordinates::new));
     }
 
     static FontFace read(TableDirectory directory) throws FontFormatException {
@@ -223,6 +233,14 @@ final class FontFace {
     }
 
     /**
+     * Returns the instance with everything as in the face itself, which is always the same object. Unlike the other
+     * instances, it exists even if the face has no usable outlines. Only reading them fails then.
+     */
+    FontInstance defaultInstance() {
+        return defaultInstance;
+    }
+
+    /**
      * Returns the outlines, metrics and positioning for the selected values. They are limited to the range of their
      * axis and ignored for axes that the font does not have, as in {@link FontVariations#normalize}. A font without
      * {@code fvar}, or whose table has no axes, is not variable and ignores all of them.
@@ -260,7 +278,7 @@ final class FontFace {
         checkCoordinates(coordinates);
         checkOutlines();
         if (coordinates.isDefault()) {
-            return FontInstance.ofDefault(this, coordinates);
+            return defaultInstance;
         }
         if (provider.isPresent()) {
             throw new FontFormatException("the application only provides outlines of the default instance");

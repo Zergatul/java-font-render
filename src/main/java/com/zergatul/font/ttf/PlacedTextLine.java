@@ -85,8 +85,8 @@ final class PlacedTextLine {
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
      * If adjustments make the advance width negative, the area is to the left of the start.
      *
-     * <p>The ascender and descender are always those of the primary font. The height of the area therefore does not
-     * depend on the text, and taller glyphs from other fonts can extend beyond it.
+     * <p>The ascender and descender are always those of the primary font, at its default settings. The height
+     * of the area therefore does not depend on the text, and taller glyphs from other fonts can extend beyond it.
      *
      * <p>The area is based on the requested position, so rounding of glyph origins does not affect it. It has zero
      * width but the usual height if the text is empty.
@@ -127,11 +127,11 @@ final class PlacedTextLine {
     Optional<PixelBounds> colorInkBounds() throws FontFormatException {
         PixelBounds ink = null;
         // The same glyph can occur with and without its layers.
-        record Key(FontFace face, int glyphId, boolean isText) {}
+        record Key(FontInstance instance, int glyphId, boolean isText) {}
         Map<Key, Optional<OutlineBounds>> known = new HashMap<>();
         for (PlacedGlyph placed : glyphs) {
             LineGlyph glyph = placed.glyph();
-            Key key = new Key(glyph.font().face(), glyph.glyphId(), glyph.isText());
+            Key key = new Key(glyph.font().instance(), glyph.glyphId(), glyph.isText());
             Optional<OutlineBounds> bounds = known.get(key);
             if (bounds == null) {
                 bounds = glyph.colorGlyph().bounds();

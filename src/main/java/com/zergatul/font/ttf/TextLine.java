@@ -28,9 +28,12 @@ import java.util.function.Consumer;
  * and its accent stay two characters with a glyph each, even if the font also has a single one for both.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
- * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
- * is substituted and kerned on its own, so there are neither ligatures nor kerning between different fonts. A mark is
- * not attached to a glyph of another font either. {@link FallbackStrategy#COMBINING_SEQUENCE} avoids this if possible.
+ * same size in pixels per em and share the baseline, while the {@linkplain ScaledFont#instance() instance} of each
+ * variable font is selected on its own. It affects outlines, advances, kerning, marks and other positions, but neither
+ * the choice of fonts and glyphs nor the line metrics. Consecutive glyphs of the same font form a {@link Run}. Every
+ * run is substituted and kerned on its own, so there are neither ligatures nor kerning between different fonts. A mark
+ * is not attached to a glyph of another font either. {@link FallbackStrategy#COMBINING_SEQUENCE} avoids this if
+ * possible.
  *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
  * rounding errors nor positioning on the pixel grid accumulate along it.
@@ -40,7 +43,8 @@ final class TextLine {
     /**
      * Consecutive glyphs of the same font. A line in a single font has one run, or none if it is empty.
      *
-     * @param font          the primary font of the line or one from its fallback, at the same size in pixels per em
+     * @param font          the primary font of the line or one from its fallback, at the same size in pixels per
+     *                      em. All runs of a face have the same instance.
      * @param substitutions the ones that were applied, whether they changed anything or not. If the font has nothing
      *                      usable, or if applying them would take too long, this is {@link Substitutions#NONE}.
      *                      Some of the features can still be missing, see {@link GsubSubstitution#features()}. The
@@ -82,7 +86,8 @@ final class TextLine {
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
      * @param x            distance from the start of the run to the pen position of the glyph, negative if
      *                     adjustments move it there
-     * @param advanceWidth advance width from the font without any adjustments, can be 0
+     * @param advanceWidth advance width from the font without any adjustments, can be 0. It is that of the instance,
+     *                     or the default one if the font cannot adjust it, see {@link FontInstance#metrics(int)}.
      * @param kerning      adjustment of the distance to the next pen position by the kerning, negative if the glyphs
      *                     move closer together. For the last glyph of a run, it can only differ from 0 if it comes from
      *                     {@code GPOS}.
@@ -295,7 +300,8 @@ final class TextLine {
      * <p>All fonts use the same script and language, but each one selects its own source for {@link Kerning#AUTO}.
      *
      * @param font     primary font, which also supplies the line metrics
-     * @param fallback fonts to try for each character that is missing and each variation sequence that is not supported
+     * @param fallback fonts to try for each character that is missing and each variation sequence that is not
+     *                 supported, together with their {@linkplain FontFallback#instance instances}
      * @param trace    receives the pairs of one run after the other, with the indices of the glyphs in the whole line
      * @throws IllegalArgumentException also if the size is not suitable for a fallback font, see {@link ScaledFont}
      */
@@ -362,7 +368,7 @@ final class TextLine {
         LayoutTable.parseTag(script); // also if they are not needed
         LayoutTable.parseTag(language);
         List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(
-                font.face(), fallback, text, substitutions, script, language);
+                font.instance(), fallback, text, substitutions, script, language);
         return layOutResolved(font, resolvedRuns, kerning, substitutions, marks, script, language, trace);
     }
 
@@ -375,18 +381,18 @@ final class TextLine {
             ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, Substitutions requested,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
-        // The adjustments are read only once for each face, no matter how many runs it has.
-        Map<FontFace, FontPositioning> positioningByFace = new HashMap<>();
+        // The adjustments are read only once for each instance, no matter how many runs it has.
+        Map<FontInstance, FontPositioning> positioningByInstance = new HashMap<>();
         FontPositioning primary = FontPositioning.select(font, kerning, requested, marks, script, language);
-        positioningByFace.put(font.face(), primary);
+        positioningByInstance.put(font.instance(), primary);
         List<Run> runs = new ArrayList<>();
         List<LineGlyph> glyphs = new ArrayList<>();
         double runX = 0;
         for (ResolvedRun resolved : resolvedRuns) {
-            FontFace face = resolved.face();
+            FontInstance instance = resolved.instance();
             int start = glyphs.size();
-            FontPositioning source = positioningByFace.computeIfAbsent(face, _ -> FontPositioning.select(
-                    new ScaledFont(face, font.pixelsPerEm()), kerning, requested, marks, script, language));
+            FontPositioning source = positioningByInstance.computeIfAbsent(instance, _ -> FontPositioning.select(
+                    new ScaledFont(instance, font.pixelsPerEm()), kerning, requested, marks, script, language));
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
             int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
@@ -404,8 +410,8 @@ final class TextLine {
             runs.add(run);
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
-                FaceOutline outline = face.outline(glyphIds[i]);
-                int advanceWidth = face.metrics(outline)
+                FaceOutline outline = instance.outline(glyphIds[i]);
+                int advanceWidth = instance.metrics(outline)
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();
                 ValueRecord positioning = adjustments.positioning()[i];
@@ -484,20 +490,20 @@ final class TextLine {
         static FontPositioning select(
                 ScaledFont font, Kerning requested, Substitutions features, MarkPositioning marks, String script,
                 String language) {
-            FontFace face = font.face();
+            FontInstance instance = font.instance();
             Optional<GposPositioning> gposKerning = requested == Kerning.GPOS || requested == Kerning.AUTO
-                    ? face.gposKerning(script, language)
+                    ? instance.gposKerning(script, language)
                     : Optional.empty();
             // Other features do not replace a missing kerning.
             boolean usesLegacy = gposKerning.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
-                    && face.hasLegacyKerning();
+                    && font.face().hasLegacyKerning();
             Optional<GposPositioning> gpos = GposPositioning.combine(
-                    gposKerning, face.gposPositioning(script, language, features));
+                    gposKerning, instance.gposPositioning(script, language, features));
             if (marks != MarkPositioning.NONE) {
-                gpos = GposPositioning.combine(gpos, face.gposMarks(script, language));
+                gpos = GposPositioning.combine(gpos, instance.gposMarks(script, language));
             }
             if (marks == MarkPositioning.GPOS_STACKED) {
-                gpos = GposPositioning.combine(gpos, face.gposStackedMarks(script, language));
+                gpos = GposPositioning.combine(gpos, instance.gposStackedMarks(script, language));
             }
             return new FontPositioning(font,
                     gposKerning.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE, gpos);

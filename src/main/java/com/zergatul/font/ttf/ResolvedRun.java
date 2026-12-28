@@ -10,6 +10,8 @@ import java.util.Set;
 /**
  * Consecutive glyphs of a line from the same font, before any outline is read.
  *
+ * @param instance      the design that the glyphs are drawn and positioned with, which has no effect on their
+ *                      selection. It is the same for all runs of a face.
  * @param substitutions the ones that were applied. If the font has nothing usable, or if applying them would take too
  *                      long, this is {@link Substitutions#NONE}. Some of the features can still be missing.
  * @param substitutionLimitReached whether the run was left unchanged because applying the substitutions exceeded any
@@ -19,8 +21,8 @@ import java.util.Set;
  * @param effectiveFeatures tags of those that changed any glyph of the run
  */
 record ResolvedRun(
-        FontFace face, Substitutions substitutions, boolean substitutionLimitReached, Set<String> usableFeatures,
-        Set<String> effectiveFeatures, List<SubstitutedGlyph> glyphs) {
+        FontInstance instance, Substitutions substitutions, boolean substitutionLimitReached,
+        Set<String> usableFeatures, Set<String> effectiveFeatures, List<SubstitutedGlyph> glyphs) {
 
     /**
      * Selects the fonts and glyphs for a line of text, see {@link ResolvedGlyph#resolve}, and applies substitutions to
@@ -30,11 +32,16 @@ record ResolvedRun(
      * @param script   see {@link LayoutTable#languageSystem}
      * @param language see {@link LayoutTable#languageSystem}
      * @throws IllegalArgumentException if the text cannot be a line, or if a tag is not valid
+     * @throws IllegalStateException    if the fallback returns an instance of another face than the requested one
+     * @throws FontFormatException      if the fallback cannot provide the instance of a face
      */
     static List<ResolvedRun> resolve(
-            FontFace primary, FontFallback fallback, String text, Substitutions requested, String script,
-            String language) {
-        List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary, fallback, text);
+            FontInstance primary, FontFallback fallback, String text, Substitutions requested, String script,
+            String language) throws FontFormatException {
+        List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary.face(), fallback, text);
+        // Every face has a single instance, which is only requested once, even if the answers would differ.
+        Map<FontFace, FontInstance> instances = new HashMap<>();
+        instances.put(primary.face(), primary);
         // The substitutions are read only once for each face, no matter how many runs it has.
         Map<FontFace, Optional<GsubSubstitution>> substitutionByFace = new HashMap<>();
         GsubSubstitution.ExpansionBudget budget = new GsubSubstitution.ExpansionBudget();
@@ -46,20 +53,32 @@ record ResolvedRun(
             while (end < characters.size() && characters.get(end).face() == face) {
                 end++;
             }
+            FontInstance instance = instances.get(face);
+            if (instance == null) {
+                instance = fallback.instance(face);
+                if (instance.face() != face) {
+                    throw new IllegalStateException("The fallback returned an instance of another face");
+                }
+                instances.put(face, instance);
+            }
             List<SubstitutedGlyph> glyphs = characters.subList(start, end).stream().map(SubstitutedGlyph::of).toList();
             Optional<GsubSubstitution> rules = requested.equals(Substitutions.NONE)
                     ? Optional.empty()
                     : substitutionByFace.computeIfAbsent(face, _ -> face.gsubSubstitution(script, language, requested));
             if (rules.isEmpty()) {
-                runs.add(new ResolvedRun(face, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
+                runs.add(new ResolvedRun(instance, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
                 continue;
             }
             List<String> effective = new ArrayList<>();
             Optional<List<SubstitutedGlyph>> substituted = rules.get().apply(glyphs, effective::add, budget);
-            runs.add(new ResolvedRun(face, substituted.isPresent() ? requested : Substitutions.NONE,
+            runs.add(new ResolvedRun(instance, substituted.isPresent() ? requested : Substitutions.NONE,
                     substituted.isEmpty(), Set.copyOf(rules.get().features()),
                     Set.copyOf(effective), substituted.orElse(glyphs)));
         }
         return runs;
+    }
+
+    FontFace face() {
+        return instance.face();
     }
 }

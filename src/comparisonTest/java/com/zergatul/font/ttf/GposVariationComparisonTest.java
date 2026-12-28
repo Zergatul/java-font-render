@@ -38,6 +38,9 @@ import static org.junit.jupiter.api.Assertions.*;
  *     which {@link HarfBuzzComparisonTest} covers, and has to get the same adjustments without any tolerance.
  * </ul>
  *
+ * <p>Texts for HarfBuzz are also laid out as {@link TextLine}, except for TrueType fonts whose outlines vary. This has
+ * to place every glyph in the same way.
+ *
  * <p>Both get normalized coordinates from the library, which {@link VariationComparisonTest} compares. For real fonts,
  * HarfBuzz reads copies with other axes for this reason. They also have a character for each glyph, so that HarfBuzz
  * neither composes nor substitutes anything. Lookups that the library ignores, such as contextual ones, are empty
@@ -87,6 +90,7 @@ class GposVariationComparisonTest {
         int stackedAnchors;
         int markAnchors;
         int singlePrecision;
+        int lines;
 
         void add(Adjustments defaults, Adjustments varied) {
             for (int i = 0; i < varied.kerning().length; i++) {
@@ -118,6 +122,7 @@ class GposVariationComparisonTest {
                     + "instance are the kerning of " + kerning + " glyphs, other adjustments of " + positioning
                     + ", and the anchors of " + baseAnchors + " base glyphs, " + componentAnchors + " components, "
                     + stackedAnchors + " marks below others and " + markAnchors + " attached marks"
+                    + (lines == 0 ? "" : ". Lines laid out: " + lines)
                     + (singlePrecision == 0 ? "" : ". Single precision needed for " + singlePrecision + " lines");
         }
     }
@@ -156,6 +161,7 @@ class GposVariationComparisonTest {
         System.out.println("Compared variable positioning of generated fonts with HarfBuzz: " + counts);
         assertEquals(0, counts.singlePrecision); // The generated coordinates are exact in both precisions.
         assertCovered(counts);
+        assertTrue(counts.lines > 1000, counts::toString);
     }
 
     @Test
@@ -199,6 +205,8 @@ class GposVariationComparisonTest {
         GposPositioning defaults = varied.at(GposVariations.NONE);
         Optional<RegionScalars> scalars = hvar.isPresent()
                 ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty();
+        Optional<FontInstance> instance = face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE
+                && face.hasVaryingOutlines() ? Optional.empty() : Optional.of(face.instance(coordinates));
         for (int i = 0; i < expected.size(); i++) {
             Line line = request.lines.get(i);
             Adjustments adjustments = line.adjust(varied);
@@ -209,6 +217,10 @@ class GposVariationComparisonTest {
                         : (int) Math.round(hvar.get().advanceWidthDelta(glyphIds[j], scalars.orElseThrow())));
             }
             List<HbShape.Glyph> actual = place(glyphIds, advances, adjustments, expected.get(i), false);
+            if (instance.isPresent()) {
+                assertEquals(actual, layOut(instance.get(), request, line, expected.get(i)), line.text);
+                counts.lines++;
+            }
             if (!actual.equals(expected.get(i))) {
                 actual = place(glyphIds, advances, adjustments, expected.get(i), true);
                 counts.singlePrecision++;
@@ -226,7 +238,26 @@ class GposVariationComparisonTest {
         }
     }
 
-    /** Calculates the same values as {@link TextLine}, which does not support other instances. */
+    /** Lays out the glyphs of a line, whose characters can be unknown. */
+    private static List<HbShape.Glyph> layOut(
+            FontInstance instance, Request request, Line line, List<HbShape.Glyph> reference)
+            throws FontFormatException {
+        ResolvedRun run = new ResolvedRun(
+                instance, request.substitutions, false, Set.of(), Set.of(), line.glyphs);
+        List<TextLine.LineGlyph> glyphs = TextLine.layOutResolved(new ScaledFont(instance, 16), List.of(run),
+                request.isKerned ? Kerning.GPOS : Kerning.NONE, request.substitutions, request.marks,
+                "latn", "dflt", _ -> {}).glyphs();
+        return IntStream.range(0, glyphs.size()).mapToObj(i -> {
+            TextLine.LineGlyph glyph = glyphs.get(i);
+            return new HbShape.Glyph(glyph.glyphId(), i < reference.size() ? reference.get(i).cluster() : 0,
+                    Math.toIntExact(glyph.advance()), 0, glyph.xPlacement(), glyph.yPlacement());
+        }).toList();
+    }
+
+    /**
+     * Calculates the same values as {@link TextLine}, also for fonts whose outlines are not supported and with the
+     * precision of HarfBuzz.
+     */
     private static List<HbShape.Glyph> place(
             int[] glyphIds, int[] advances, Adjustments adjustments, List<HbShape.Glyph> reference,
             boolean singlePrecision) {
@@ -406,7 +437,7 @@ class GposVariationComparisonTest {
         List<Line> lines = new ArrayList<>();
         for (String text : HarfBuzzComparisonTest.ligatureTexts(generator, face, substitutions, "dflt")) {
             List<SubstitutedGlyph> glyphs = ResolvedRun.resolve(
-                    face, FontFallback.NONE, text, substitutions, "latn", "dflt").getFirst().glyphs();
+                    face.defaultInstance(), FontFallback.NONE, text, substitutions, "latn", "dflt").getFirst().glyphs();
             // The parts of an expanded character would need more information than there is in a line.
             if (glyphs.stream().noneMatch(SubstitutedGlyph::isExpanded)) {
                 lines.add(new Line(text, glyphs));

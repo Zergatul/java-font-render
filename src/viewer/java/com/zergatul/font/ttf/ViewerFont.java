@@ -129,15 +129,15 @@ final class ViewerFont {
         return face.hasColorGlyphs() ? face.palettes().map(CpalTable::paletteCount).orElse(0) : 0;
     }
 
-    /** Lays out and draws a line without a fallback font. */
+    /** Lays out and draws a line of the default instance without a fallback font. */
     TextRender renderText(String text, RenderSettings settings) throws FontFormatException {
         return renderText(text, settings, Optional.empty());
     }
 
-    /** Lays out and draws a line, see {@link TextRender#create}. */
+    /** Lays out and draws a line of the default instances of both fonts, see {@link TextRender#create}. */
     TextRender renderText(String text, RenderSettings settings, Optional<ViewerFont> fallback)
             throws FontFormatException {
-        return TextRender.create(face, fallback, text, settings);
+        return TextRender.create(FontDesign.ofDefault(this), fallback.map(FontDesign::ofDefault), text, settings);
     }
 
     /** Returns a glyph worth showing first, preferably a common letter. */

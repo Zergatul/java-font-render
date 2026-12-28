@@ -4,7 +4,6 @@ import com.zergatul.font.ttf.TestFont.Instance;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.JSlider;
-import javax.swing.JTextArea;
 import java.awt.Component;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
@@ -147,15 +146,6 @@ class VariableGlyphTest {
         assertArrayEquals(new double[] { 0, 0, 300, 300 }, font.glyph(2).points().xs());
     }
 
-    @Test
-    void linesUseTheDefaultInstance() throws FontFormatException {
-        ViewerFont font = TestFont.variable().open();
-        PixelBounds before = font.renderText("a", SETTINGS).ink().orElseThrow();
-        font.render(font.selectCodePoint('a'), BOLD, SETTINGS);
-        assertEquals(before, font.renderText("a", SETTINGS).ink().orElseThrow());
-        assertEquals(10, before.right() - before.left(), 1e-9);
-    }
-
     /** The glyph is only malformed at some positions. */
     @Test
     void malformedInstancesDoNotAffectOthers() throws FontFormatException {
@@ -245,7 +235,7 @@ class VariableGlyphTest {
         return font.render(font.selectCodePoint(character), values, settings);
     }
 
-    private static GlyphCanvas canvas() {
+    static GlyphCanvas canvas() {
         GlyphCanvas canvas = new GlyphCanvas("Canvas", new GlyphCanvas.Listener() {
             @Override
             public void viewChanged() {}
@@ -269,22 +259,21 @@ class VariableGlyphTest {
         JSlider weight = VariationPanelTest.slider(panel, "Weight (wght)");
         assertTrue(isShown(weight));
         weight.setValue(900);
-        assertEquals(BOLD, panel.axisValues());
+        assertEquals(BOLD, panel.axisValues(font));
         panel.showSelection(font, font.selectCodePoint('b'));
-        assertEquals(BOLD, panel.axisValues());
+        assertEquals(BOLD, panel.axisValues(font));
 
         panel.setMode(ViewMode.TEXT);
-        assertFalse(isShown(weight));
-        assertTrue(isShown(lineNote()));
-        assertTrue(lineNote().getText().contains("only apply to a single glyph"));
+        assertTrue(isShown(weight));
+        assertEquals(BOLD, panel.axisValues(font));
         panel.showSelection(font, font.selectCodePoint('b')); // as for the glyph of a line
         panel.setMode(ViewMode.GLYPH);
         assertTrue(isShown(weight));
-        assertEquals(BOLD, panel.axisValues());
+        assertEquals(BOLD, panel.axisValues(font));
         assertEquals(900, weight.getValue());
 
         panel.reset(); // together with all other parameters
-        assertEquals(DEFAULT, panel.axisValues());
+        assertEquals(DEFAULT, panel.axisValues(font));
         assertEquals(400, weight.getValue());
     }
 
@@ -295,27 +284,18 @@ class VariableGlyphTest {
         VariationPanelTest.slider(panel, "Weight (wght)").setValue(900);
         ViewerFont next = TestFont.variable().open();
         panel.showSelection(next, next.initialSelection());
-        assertEquals(DEFAULT, panel.axisValues());
-
-        ViewerFont unsupported = new TestFont().axes(TestFont.AXES).open();
-        panel.showSelection(unsupported, unsupported.initialSelection());
-        assertEquals("Lines always use the default instance.", lineNote().getText());
+        assertEquals(DEFAULT, panel.axisValues(next));
+        assertEquals(BOLD, panel.axisValues(font));
 
         ViewerFont fixed = new TestFont().open();
         panel.showSelection(fixed, fixed.initialSelection());
-        assertEquals(List.of(), panel.axisValues());
+        assertEquals(List.of(), panel.axisValues(fixed));
         for (ViewMode mode : ViewMode.values()) {
             panel.setMode(mode);
-            assertFalse(isShown(lineNote()));
             assertTrue(VariationPanelTest.all(panel, VariationPanel.class).stream().noneMatch(this::isShown));
         }
         // The controls always fit to the font that they were read for.
-        fixed.render(fixed.initialSelection(), panel.axisValues(), SETTINGS);
-    }
-
-    private JTextArea lineNote() {
-        return VariationPanelTest.all(panel, JTextArea.class).stream()
-                .filter(note -> note.getText().startsWith("Lines always use")).findFirst().orElse(null);
+        fixed.render(fixed.initialSelection(), panel.axisValues(fixed), SETTINGS);
     }
 
     private boolean isShown(Component component) {
@@ -341,7 +321,7 @@ class VariableGlyphTest {
         List<Double> widths = new ArrayList<>();
         ViewerFont[] shown = { font };
         Runnable request = () -> {
-            List<Double> values = panel.axisValues();
+            List<Double> values = panel.axisValues(font);
             tasks.submit(() -> shown[0] == font, () -> font.render(glyph, values, SETTINGS),
                     render -> widths.add(render.bounds().orElseThrow().xMax()), e -> fail(e));
         };

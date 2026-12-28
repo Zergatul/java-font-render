@@ -49,32 +49,39 @@ record TextRender(
     /** Limits the memory for explanations. Real fonts have one or two lookups per pair, but there can be thousands. */
     static final int MAX_KERNING_STEPS = 1 << 16;
 
-    /** Glyph IDs are only comparable within a face. The same glyph looks different if its color layers are not used. */
-    private record GlyphKey(FontFace face, int glyphId, boolean isText) {}
+    /**
+     * Glyph IDs are only comparable within a face, and their shapes within an instance. The same glyph looks different
+     * if its color layers are not used.
+     */
+    private record GlyphKey(FontInstance instance, int glyphId, boolean isText) {}
 
     /**
      * Lays out and draws a line. If drawing it would take too much time or memory, only the measurements are
      * available.
      *
-     * @param fallback font for characters and variation sequences that the face does not have
+     * @param primary  main font of the line
+     * @param fallback font for characters and variation sequences that the primary one does not have. Both have their
+     *                 own values for their axes.
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph or a color layer that is
      *                                  needed is malformed
      */
     static TextRender create(
-            FontFace face, Optional<ViewerFont> fallback, String text, RenderSettings settings)
+            FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings)
             throws FontFormatException {
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
-        FontFallback candidates = fallback.map(font -> FontFallback.of(font.face())).orElse(FontFallback.NONE)
+        FontInstance instance = primary.instance();
+        FontFallback candidates = (fallback.isPresent()
+                ? FontFallback.ofInstances(fallback.get().instance()) : FontFallback.NONE)
                 .with(settings.fallbackStrategy());
-        List<ResolvedRun> runs = ResolvedRun.resolve(face, candidates, text, settings.substitutions(),
+        List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, settings.substitutions(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
-        checkOutlines(face, runs);
+        checkOutlines(instance.face(), runs);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
-                new ScaledFont(face, settings.pixelsPerEm()), runs, settings.kerning(), settings.substitutions(),
+                new ScaledFont(instance, settings.pixelsPerEm()), runs, settings.kerning(), settings.substitutions(),
                 settings.marks(), TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
@@ -92,7 +99,7 @@ record TextRender(
         PixelBounds bounds = null;
         for (PlacedGlyph placed : line.glyphs()) {
             LineGlyph glyph = placed.glyph();
-            GlyphKey key = new GlyphKey(glyph.font().face(), glyph.glyphId(), glyph.isText());
+            GlyphKey key = new GlyphKey(glyph.font().instance(), glyph.glyphId(), glyph.isText());
             GlyphShape shape = shapesByGlyph.get(key);
             if (shape == null) {
                 double scale = glyph.font().scale();
@@ -126,7 +133,7 @@ record TextRender(
             Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
             try {
                 if (hasColors) {
-                    image = Optional.of(draw(line, ink.get(), rasterizer, settings.coloring().colors(face)));
+                    image = Optional.of(draw(line, ink.get(), rasterizer, settings.coloring().colors(instance.face())));
                 } else {
                     placed = draw(line, ink.get(), rasterizer);
                 }
@@ -135,8 +142,8 @@ record TextRender(
             }
         }
         return new TextRender(
-                settings, line, fallback, List.copyOf(runs), pairs, hasTooManyPairs, List.copyOf(shapes), ink, placed,
-                image, problem);
+                settings, line, fallback.map(FontDesign::font), List.copyOf(runs), pairs, hasTooManyPairs,
+                List.copyOf(shapes), ink, placed, image, problem);
     }
 
     private static GlyphShape readLayers(LineGlyph glyph, ColorGlyph color, double scale, int samplesPerAxis)
@@ -159,11 +166,11 @@ record TextRender(
         long points = 0;
         for (ResolvedRun run : runs) {
             for (SubstitutedGlyph glyph : run.glyphs()) {
-                GlyphKey key = new GlyphKey(run.face(), glyph.glyphId(), false); // Color does not matter here.
+                GlyphKey key = new GlyphKey(run.instance(), glyph.glyphId(), false); // Color does not matter here.
                 Integer count = pointCounts.get(key);
                 if (count == null) {
                     try {
-                        count = run.face().outline(glyph.glyphId()).pointCount();
+                        count = run.instance().outline(glyph.glyphId()).pointCount();
                     } catch (FontFormatException e) {
                         throw new FontFormatException(GlyphInput.describe(glyph.characters())
                                 + (run.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());

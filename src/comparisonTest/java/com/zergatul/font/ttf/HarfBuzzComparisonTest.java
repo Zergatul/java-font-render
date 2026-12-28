@@ -269,7 +269,7 @@ class HarfBuzzComparisonTest {
             Set<String> features = new TreeSet<>();
             boolean isAffected = false;
             for (String text : texts) {
-                ResolvedRun.resolve(complete, FontFallback.NONE, text, requested, "latn", "dflt")
+                ResolvedRun.resolve(complete.defaultInstance(), FontFallback.NONE, text, requested, "latn", "dflt")
                         .forEach(run -> features.addAll(run.effectiveFeatures()));
                 isAffected |= !glyphs(complete, text, requested).equals(glyphs(reduced, text, requested));
             }
@@ -321,7 +321,7 @@ class HarfBuzzComparisonTest {
                 if (!glyphs.equals(glyphs(notNested, text, requested))) {
                     found.add("nested lookup");
                 }
-                ResolvedRun.resolve(complete, FontFallback.NONE, text, requested, "latn", "dflt")
+                ResolvedRun.resolve(complete.defaultInstance(), FontFallback.NONE, text, requested, "latn", "dflt")
                         .forEach(run -> found.addAll(run.effectiveFeatures()));
                 for (TextLine.LineGlyph glyph : TextLine.layOut(
                         new ScaledFont(complete, 16), text, Kerning.GPOS, requested).glyphs()) {
@@ -567,7 +567,8 @@ class HarfBuzzComparisonTest {
                 TextLine line = TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, text, Kerning.GPOS,
                         substitutions, MarkPositioning.GPOS_STACKED, "latn", "dflt", trace::add);
                 List<SubstitutedGlyph> glyphs = ResolvedRun.resolve(
-                        face, FontFallback.NONE, text, substitutions, "latn", "dflt").getFirst().glyphs();
+                        face.defaultInstance(), FontFallback.NONE, text, substitutions, "latn", "dflt")
+                                .getFirst().glyphs();
                 addCases(line, glyphs, trace, found);
             }
             found.forEach(name -> fonts.merge(name, 1, Integer::sum));
@@ -599,7 +600,8 @@ class HarfBuzzComparisonTest {
         for (int i = 0; i < 40 && texts.size() < 24; i++) {
             String text = random.commonText(20);
             List<SubstitutedGlyph> glyphs = ResolvedRun.resolve(
-                    face, FontFallback.NONE, text, substitutions, "latn", language).getFirst().glyphs();
+                    face.defaultInstance(), FontFallback.NONE, text, substitutions, "latn", language)
+                            .getFirst().glyphs();
             boolean isComparable = true;
             for (int j = 0; j < glyphs.size(); j++) {
                 SubstitutedGlyph glyph = glyphs.get(j);

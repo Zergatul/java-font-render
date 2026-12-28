@@ -47,7 +47,8 @@ final class KerningDiff {
 
     /** Reads the tables that explain the differences in advance widths. */
     KerningDiff(TableDirectory font) throws FontFormatException {
-        MaxpTable maxp = MaxpTable.read(font.open(MaxpTable.TAG));
+        FontReader profile = font.open(MaxpTable.TAG);
+        MaxpTable maxp = font.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
         hmtx = HmtxTable.read(font.open(HmtxTable.TAG), HheaTable.read(font.open(HheaTable.TAG)), maxp);
         gdef = font.find(GdefTable.TAG).isPresent()
                 ? Optional.of(GdefTable.read(font.open(GdefTable.TAG)))

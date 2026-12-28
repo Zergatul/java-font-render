@@ -689,7 +689,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void requestGlyph(RenderSettings settings) {
         ViewerFont font = glyphFont;
         GlyphSelection selection = this.selection;
-        List<Double> axisValues = controls.axisValues(); // for the same font, because the controls always show it
+        List<Double> axisValues = controls.axisValues(font);
         RenderSettings glyphSettings = font == this.font
                 ? settings : settings.withColoring(settings.coloring().forFallback());
         submitRender(
@@ -703,9 +703,12 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         ViewerFont font = this.font;
         String text = textInput.text();
         ViewerFont fallback = this.fallback;
+        FontDesign design = new FontDesign(font, controls.axisValues(font));
+        Optional<FontDesign> fallbackDesign = Optional.ofNullable(fallback)
+                .map(other -> new FontDesign(other, controls.axisValues(other)));
         submitRender(
                 () -> this.font == font && this.fallback == fallback,
-                () -> font.renderText(text, settings, Optional.ofNullable(fallback)),
+                () -> TextRender.create(design, fallbackDesign, text, settings),
                 this::showText, this::showTextError);
     }
 

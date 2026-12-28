@@ -1,12 +1,18 @@
 package com.zergatul.font.ttf;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
  * Supplies faces for characters that the primary face of a line does not have. The application decides which fonts
  * there are, when they are loaded and how long they are cached. The line retains the faces it uses, and the
  * library keeps no separate cache between layouts.
+ *
+ * <p>Characters are assigned to faces, since the axes of a variable font do not affect which ones it has.
+ * {@link #instance} then selects the design of each face, independent of the primary font and of other candidates. This
+ * is the default one unless the fallback selects another, for example with {@link #ofInstances}.
  *
  * <p>By default, every character is resolved on its own, without regard to its neighbors. The first candidate that is
  * usable and maps the code point to a glyph other than 0 wins. To keep combining marks in the same font as their base
@@ -41,6 +47,29 @@ interface FontFallback {
     }
 
     /**
+     * Creates a fallback from instances of faces that are already loaded, in the order of preference. If a face occurs
+     * more than once, the first instance applies, because the others have the same characters.
+     */
+    static FontFallback ofInstances(FontInstance... instances) {
+        Map<FontFace, FontInstance> byFace = new LinkedHashMap<>();
+        for (FontInstance instance : instances) {
+            byFace.putIfAbsent(instance.face(), instance);
+        }
+        List<FontFace> candidates = List.copyOf(byFace.keySet());
+        return new FontFallback() {
+            @Override
+            public Iterable<FontFace> candidates(int codePoint) {
+                return candidates;
+            }
+
+            @Override
+            public FontInstance instance(FontFace face) {
+                return byFace.get(face);
+            }
+        };
+    }
+
+    /**
      * Returns the faces to try for a character, in the order of preference. The iteration stops at the first match, so
      * an iterator can load each font only when it is reached.
      *
@@ -61,12 +90,27 @@ interface FontFallback {
      */
     Iterable<FontFace> candidates(int codePoint);
 
+    /**
+     * Returns the instance of a candidate to use, which is the default one unless this is overridden. The primary font
+     * of a line has its own instance, even if it is a candidate as well.
+     *
+     * <p>During a layout, this is called once for each face that a character of the line comes from, and applies to all
+     * of its runs. Reuse the instance for the same settings, because creating one takes some effort.
+     *
+     * @param face one of the {@link #candidates}
+     * @return an instance of exactly this face
+     * @throws FontFormatException to stop the layout if the face cannot be used at the settings
+     */
+    default FontInstance instance(FontFace face) throws FontFormatException {
+        return face.defaultInstance();
+    }
+
     /** Returns how the candidates are used, which is {@link FallbackStrategy#CHARACTER} by default. */
     default FallbackStrategy strategy() {
         return FallbackStrategy.CHARACTER;
     }
 
-    /** Returns a fallback with the same candidates and another strategy. This one stays as it is. */
+    /** Returns a fallback with the same candidates and instances, but another strategy. This one stays as it is. */
     default FontFallback with(FallbackStrategy strategy) {
         Objects.requireNonNull(strategy, "strategy");
         FontFallback source = this;
@@ -74,6 +118,11 @@ interface FontFallback {
             @Override
             public Iterable<FontFace> candidates(int codePoint) {
                 return source.candidates(codePoint);
+            }
+
+            @Override
+            public FontInstance instance(FontFace face) throws FontFormatException {
+                return source.instance(face);
             }
 
             @Override

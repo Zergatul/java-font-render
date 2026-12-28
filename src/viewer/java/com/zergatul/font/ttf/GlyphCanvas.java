@@ -16,6 +16,7 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.awt.geom.Point2D;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -23,7 +24,8 @@ import java.util.Set;
  * Shows a rendered glyph or line of text and lets the user zoom, pan and inspect pixels.
  *
  * <p>The view fits the content until the user moves it. From then on it stays as it is, also for other content. While
- * it fits, changing the instance of the same glyph leaves the view in place.
+ * it fits, changing the instance of the same glyph leaves the view in place. So does changing those of a line, as long
+ * as all of it stays visible.
  */
 final class GlyphCanvas extends JPanel {
 
@@ -47,7 +49,7 @@ final class GlyphCanvas extends JPanel {
     private String placeholder = "";
     private Viewport viewport = new Viewport(1, 0, 0);
     private boolean fitting = true;
-    private FittedGlyph fitted; // survives an invalid instance without retaining any rendered images
+    private FittedContent fitted; // survives an invalid instance without retaining any rendered images
     private Point pointer; // screen position, or null if it is outside
     private Dimension lastSize = new Dimension();
 
@@ -68,7 +70,10 @@ final class GlyphCanvas extends JPanel {
         });
     }
 
-    private record FittedGlyph(FontFace face, int glyphId, double scale, boolean colored) {
+    /** Identifies what the view fits, apart from the selected values of the axes. */
+    private sealed interface FittedContent {}
+
+    private record FittedGlyph(FontFace face, int glyphId, double scale, boolean colored) implements FittedContent {
         static FittedGlyph of(CanvasContent content) {
             if (content instanceof GlyphRender render && render.glyph().instance().isPresent()) {
                 GlyphData glyph = render.glyph();
@@ -78,14 +83,33 @@ final class GlyphCanvas extends JPanel {
         }
     }
 
+    /** Does not include the instances, which affect neither the characters nor their glyphs. */
+    private record FittedLine(FontFace primary, RenderSettings settings, List<ResolvedGlyph> characters)
+            implements FittedContent {
+        static FittedLine of(TextRender render) {
+            return new FittedLine(render.line().line().font().face(), render.settings(), render.glyphs().stream()
+                    .flatMap(glyph -> glyph.glyph().characters().stream()).toList());
+        }
+    }
+
+    private static FittedContent withoutInstance(CanvasContent content) {
+        return content instanceof TextScene scene ? FittedLine.of(scene.render()) : FittedGlyph.of(content);
+    }
+
     void show(CanvasContent content) {
         this.content = content;
         // The content before this one does not matter, because an instance in between can be malformed.
-        if (fitting && (fitted == null || !fitted.equals(FittedGlyph.of(content)))) {
+        if (fitting && (fitted == null || !fitted.equals(withoutInstance(content))
+                || content instanceof TextScene && !isVisible(content.viewArea()))) {
             fit();
         } else {
             contentChanged();
         }
+    }
+
+    private boolean isVisible(OutlineBounds area) {
+        return viewport.toScreenX(area.xMin()) >= 0 && viewport.toScreenX(area.xMax()) <= getWidth()
+                && viewport.toScreenY(area.yMin()) >= 0 && viewport.toScreenY(area.yMax()) <= getHeight();
     }
 
     /** Removes the content and shows a message instead. */
@@ -129,7 +153,7 @@ final class GlyphCanvas extends JPanel {
         fitted = null; // Without any content, the next one has to be fitted.
         if (content != null && getWidth() > 0 && getHeight() > 0) {
             viewport = content.fit(getWidth(), getHeight());
-            fitted = FittedGlyph.of(content);
+            fitted = withoutInstance(content);
         }
         contentChanged();
     }

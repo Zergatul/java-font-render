@@ -90,7 +90,7 @@ class MarkRenderTest {
 
         TestFont onlyBase = new TestFont().map('s', 's', EMPTY);
         onlyBase.tables.put("hmtx", hmtx());
-        TextRender mixed = TextRender.create(onlyBase.open().face(), Optional.of(font), "ss\u0301", settings);
+        TextRender mixed = onlyBase.open().renderText("ss\u0301", settings, Optional.of(font));
         assertEquals("Primary  ·  This font has no usable GPOS anchors of marks for Latin.\n"
                 + "Fallback  ·  0 of 1 mark attached (GPOS).", MarkText.summary(mixed));
     }

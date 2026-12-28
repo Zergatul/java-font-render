@@ -62,6 +62,9 @@ import java.util.function.Supplier;
  */
 final class ControlPanel extends JPanel implements Scrollable {
 
+    private static final String ADVANCE_TOOLTIP =
+            "Advance width from the font, without any adjustments. Not used for marks if they are attached.";
+
     /** Receives user input. Texts are passed as they were typed. */
     interface Listener {
 
@@ -122,9 +125,10 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JTextArea selectionNote = note();
     private String shownCharacter = "";
     private String shownGlyphId = "";
-    private final VariationPanel variations = new VariationPanel(this::settingsChanged);
-    private final JPanel lineVariations = new JPanel(new BorderLayout(0, 6)); // for a line, which has no controls
-    private final JTextArea lineVariationNote = note();
+    private final AxisSelection axisSelection = new AxisSelection();
+    private final VariationPanel variations = new VariationPanel(axisSelection, "", this::axesChanged);
+    private final VariationPanel fallbackVariations = new VariationPanel(
+            axisSelection, "Fallback", this::axesChanged); // only for a line
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
@@ -211,7 +215,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         }
         addSelection();
         addLineSelection();
-        addVariations();
+        addPanel(variations);
         addFallback();
         addRendering();
         addColors();
@@ -254,9 +258,19 @@ final class ControlPanel extends JPanel implements Scrollable {
                         ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER);
     }
 
-    /** Returns the selected value for each axis of the font whose glyph is shown. It does not affect a line. */
-    List<Double> axisValues() {
-        return variations.values();
+    /**
+     * Returns the selected value for each axis of an open font. This is the same for single glyphs and lines, and does
+     * not depend on which controls are shown.
+     */
+    List<Double> axisValues(ViewerFont font) {
+        return axisSelection.values(font.axes());
+    }
+
+    private void axesChanged() {
+        // Both panels have the same font while a glyph of the fallback is shown on its own.
+        variations.refresh();
+        fallbackVariations.refresh();
+        settingsChanged();
     }
 
     private MarkPositioning marks() {
@@ -397,7 +411,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         setInkColor(DEFAULT_INK);
         palette.reset();
         fallbackPalette.reset();
-        variations.reset();
+        axisSelection.reset();
+        variations.refresh();
+        fallbackVariations.refresh();
         resetting = false;
         listener.settingsChanged();
         listener.overlaysChanged();
@@ -416,9 +432,6 @@ final class ControlPanel extends JPanel implements Scrollable {
             return;
         }
         variations.show(font.axes());
-        lineVariations.setVisible(font.axes().isVariable());
-        lineVariationNote.setText("Lines always use the default instance."
-                + (font.axes().isAdjustable() ? " The axes only apply to a single glyph." : ""));
         previousGlyph.setEnabled(selection.glyphId() > 0);
         nextGlyph.setEnabled(selection.glyphId() < font.numGlyphs() - 1);
         shownGlyphId = Integer.toString(selection.glyphId());
@@ -477,6 +490,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                 label.setText("–");
             }
             lineFont.setToolTipText(null);
+            lineAdvance.setToolTipText(ADVANCE_TOOLTIP);
             return;
         }
         PlacedGlyph placed = render.glyphs().get(index.getAsInt());
@@ -505,10 +519,15 @@ final class ControlPanel extends JPanel implements Scrollable {
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
         lineFont.setText(FallbackText.source(render, placed));
         lineFont.setToolTipText("Font: " + lineFont.getText());
+        // The controls below must stay in place while an axis moves, so this has no line of its own.
+        Optional<String> advanceProblem = placed.glyph().font().instance().metrics(placed.glyph().outline())
+                .flatMap(InstanceMetrics::advanceProblem);
         lineAdvance.setText(placed.glyph().isZeroWidthMark() && placed.glyph().advanceWidth() != 0
                 ? String.format(Locale.US, "0 px  (originally %,d units)", placed.glyph().advanceWidth())
-                : String.format(Locale.US, "%s px  (%,d units)",
-                        formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
+                : String.format(Locale.US, "%s px  (%,d units%s)", formatPixels(placed.advanceWidth()),
+                        placed.glyph().advanceWidth(), advanceProblem.isPresent() ? ", default" : ""));
+        lineAdvance.setToolTipText(ADVANCE_TOOLTIP + advanceProblem
+                .map(problem -> " It does not follow the axes: " + problem + ".").orElse(""));
         lineKerning.setText(String.format(Locale.US, "%s px  (%,d units)",
                 formatPixels(placed.kerning()), placed.glyph().kerning()));
         GlyphPosition position = placed.position();
@@ -522,12 +541,13 @@ final class ControlPanel extends JPanel implements Scrollable {
         shiftY.setText(formatShift(resolvedY - placed.originY()));
     }
 
-    /** Shows which font supplies missing characters of the line. */
+    /** Shows which font supplies missing characters of the line, together with its axes. */
     void showFallback(Optional<ViewerFont> fallback) {
         fallbackNote.setText(fallback.map(ViewerFont::name).orElse("None. Missing characters appear as .notdef."));
         fallbackNote.setToolTipText(fallback.map(font -> "File: " + font.path()).orElse(null));
         fallbackNote.setForeground(fallback.isPresent() ? Theme.TEXT : Theme.MUTED);
         clearFallback.setEnabled(fallback.isPresent());
+        fallback.ifPresentOrElse(font -> fallbackVariations.show(font.axes()), fallbackVariations::clear);
         revalidate();
     }
 
@@ -668,8 +688,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         lineFont.putClientProperty("html.disable", Boolean.TRUE); // The name can be any string from the font.
         addRow("Font", lineFont, 4);
         addRow("Advance", lineAdvance, 4);
-        lineAdvance.setToolTipText(
-                "Advance width from the font, without any adjustments. Not used for marks if they are attached.");
+        lineAdvance.setToolTipText(ADVANCE_TOOLTIP);
         addRow("Kerning", lineKerning, 4);
         lineKerning.setToolTipText("Adjustment of the distance to the next glyph, without that of other features");
         idealX.setToolTipText("Glyph origin before snapping, including any placement from GPOS");
@@ -727,30 +746,12 @@ final class ControlPanel extends JPanel implements Scrollable {
         addWide(strategies, 6);
         strategyNote.setForeground(Theme.MUTED);
         addWide(strategyNote, 4);
+        addPanel(fallbackVariations);
         showOnlyIn(ViewMode.TEXT, first);
     }
 
-    /**
-     * Adds the controls of the axes for a single glyph, and a note for a line. The rows belong to the modes, while the
-     * panels inside of them hide themselves if the font is not variable.
-     */
-    private void addVariations() {
-        int first = getComponentCount();
-        addPanel(variations);
-        showOnlyIn(ViewMode.GLYPH, first);
-
-        first = getComponentCount();
-        lineVariations.setOpaque(false);
-        lineVariations.setBorder(BorderFactory.createEmptyBorder(VariationPanel.GAP, 0, 0, 0));
-        lineVariations.add(header("VARIATIONS", null), BorderLayout.PAGE_START);
-        lineVariationNote.setForeground(Theme.MUTED);
-        lineVariations.add(lineVariationNote);
-        lineVariations.setVisible(false);
-        addPanel(lineVariations);
-        showOnlyIn(ViewMode.TEXT, first);
-    }
-
-    private void addPanel(JPanel panel) {
+    /** Adds the controls for the axes of a font. The mode can hide the row, while the panel in it hides itself. */
+    private void addPanel(VariationPanel panel) {
         JPanel row = new JPanel(new BorderLayout());
         row.setOpaque(false);
         row.add(panel);

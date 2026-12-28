@@ -54,7 +54,7 @@ class GposVariationsTest {
     private static final int VARYING_ADVANCE = X_ADVANCE | X_ADVANCE_DEVICE;
 
     private static final double[][] REGIONS = { { 0, 1, 1 } };
-    private static final byte[] STORE = VariationBuilder.store(1, REGIONS, VariationBuilder.list(1, new int[] { 0 },
+    static final byte[] STORE = VariationBuilder.store(1, REGIONS, VariationBuilder.list(1, new int[] { 0 },
             new int[] { 0 }, new int[] { 10 }, new int[] { 20 }, new int[] { 30 }, new int[] { 40 }, new int[] { 50 },
             new int[] { 60 }));
 
@@ -525,12 +525,12 @@ class GposVariationsTest {
         return tables;
     }
 
-    private static byte[] varyingAdvance(int deltaSet) {
+    static byte[] varyingAdvance(int deltaSet) {
         return concat(words(1, 10, VARYING_ADVANCE, 5, 16), coverage(1), variationIndex(0, deltaSet));
     }
 
     /** Attaches glyph 5 to another one at (100, 200), where x varies. */
-    private static byte[] attachment(int base, int deltaSet, boolean isLigature) {
+    static byte[] attachment(int base, int deltaSet, boolean isLigature) {
         byte[] anchors = concat(words(1, 4), words(3, 100, 200, 10, 0), variationIndex(0, deltaSet));
         return concat(words(1, 12, 18, 1, 24, 36), coverage(5), coverage(base), words(1, 0, 6), words(1, 10, 20),
                 isLigature ? words(1, 4) : new byte[0], anchors);

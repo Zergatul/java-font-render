@@ -47,10 +47,10 @@ class FontAxesTest {
 
     @Test
     void tellsWhatTheAxesChange() throws FontFormatException {
-        assertEquals("The outline and its advance can change. Text lines use the default instance.",
+        assertEquals("The outline and its advance can change.",
                 TestFont.variable().hvar(false).open().axes().effect());
-        assertEquals("Using the default advance (the font has no 'HVAR' table)."
-                + " Text lines use the default instance.", TestFont.variable().open().axes().effect());
+        assertEquals("Using the default advance (the font has no 'HVAR' table).",
+                TestFont.variable().open().axes().effect());
         TestFont broken = TestFont.variable();
         broken.tables.put("HVAR", ByteBuffer.allocate(3));
         assertTrue(broken.open().axes().isAdjustable());
@@ -83,7 +83,8 @@ class FontAxesTest {
     @Test
     void unsupportedVariationsAreExplained() throws FontFormatException {
         TestFont trueType = new TestFont().axes(TestFont.AXES, new Instance("Bold", 700, 100));
-        assertUnsupported("the outlines and horizontal metrics of this font do not vary. Axes: wght, wdth.", trueType);
+        assertUnsupported("the outlines, horizontal metrics and positions of this font do not vary. Axes: wght, wdth.",
+                trueType);
         trueType.tables.put("gvar", ByteBuffer.allocate(1));
         assertUnsupported("variations of TrueType outlines ('gvar') are not supported", trueType);
         assertUnsupported("do not vary", new TestFont().cff("CFF ").axes(TestFont.AXES));

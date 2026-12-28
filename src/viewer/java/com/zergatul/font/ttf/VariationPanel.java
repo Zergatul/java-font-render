@@ -19,16 +19,15 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
+import java.util.Locale;
 
 /**
  * Controls for the axes of a variable font. It is only visible for such a font, and explains why there are no controls
  * if its axes cannot be changed.
  *
  * <p>The controls are only created again for another font or group of axes. Values never change their size.
- * The panel remembers the values of every font as long as it is open, for example while a glyph of the fallback font is
- * shown.
+ * Several panels can share an {@link AxisSelection}, which has the values of every font. If two of them show the same
+ * font, {@link #refresh} the other one after a change.
  */
 final class VariationPanel extends JPanel {
 
@@ -38,66 +37,79 @@ final class VariationPanel extends JPanel {
     /** Build only one group at a time, since a font can declare thousands of axes. */
     static final int AXES_PER_PAGE = 16;
 
+    private final AxisSelection selection;
+    private final String title;
+    private final String prefix; // of accessible names, which would otherwise be the same in several panels
     private final Runnable onChange;
-    private final Map<FontAxes, List<Double>> remembered = new WeakHashMap<>(); // unless they are the defaults
-    private final JButton resetAll = resetButton("Reset all axes", "Go back to the default value of every axis");
+    private final JButton resetAll;
     private FontAxes axes; // null until there is a font
     private List<Double> values = List.of();
     private List<AxisRow> rows = List.of();
     private JComboBox<FontAxes.Instance> instances; // null if the font has none to choose from
     private boolean updating;
 
-    /** @param onChange called once after the user has changed any number of values */
-    VariationPanel(Runnable onChange) {
+    /**
+     * @param selection receives the values, and provides those that were selected before
+     * @param owner     describes the font if it is not the main one, or is empty
+     * @param onChange  called once after the user has changed any number of values
+     */
+    VariationPanel(AxisSelection selection, String owner, Runnable onChange) {
         super(new GridBagLayout());
+        this.selection = selection;
         this.onChange = onChange;
+        title = (owner.isEmpty() ? "" : owner.toUpperCase(Locale.ROOT) + " ") + "VARIATIONS";
+        prefix = owner.isEmpty() ? "" : owner + ": ";
+        resetAll = resetButton("Reset all axes", "Go back to the default value of every axis");
         setOpaque(false);
         setBorder(BorderFactory.createEmptyBorder(GAP, 0, 0, 0));
         setVisible(false);
         resetAll.addActionListener(_ -> select(axes.defaults()));
     }
 
-    /** Returns the selected value for each axis of the font that is shown. */
-    List<Double> values() {
-        return values;
-    }
-
     /** Shows the axes of a font with the values that were selected for it before. */
     void show(FontAxes axes) {
         if (this.axes == axes) {
+            refresh();
             return;
         }
+        removeControls();
         this.axes = axes;
-        removeAll();
-        rows = List.of(); // Controls that are removed while they have the focus can still report a last change.
-        instances = null;
         if (axes.isAdjustable()) {
             addControls();
         } else if (axes.isVariable()) {
-            add(ControlPanel.header("VARIATIONS", null), 0);
+            add(ControlPanel.header(title, null), 0);
             addNote(axes.explanation(), 3);
         }
         setVisible(axes.isVariable());
-        showValues(remembered.getOrDefault(axes, axes.defaults()));
+        refresh();
         revalidate();
         repaint();
     }
 
-    /** Selects the default instance of all fonts without reporting it as a change. */
-    void reset() {
-        remembered.clear();
+    /** Hides the panel until there is a font again. */
+    void clear() {
+        removeControls();
+        axes = null;
+        values = List.of();
+        setVisible(false);
+    }
+
+    private void removeControls() {
+        removeAll();
+        rows = List.of(); // Controls that are removed while they have the focus can still report a last change.
+        instances = null;
+    }
+
+    /** Shows the values that are selected now, without reporting them as a change. */
+    void refresh() {
         if (axes != null) {
-            showValues(axes.defaults());
+            showValues(selection.values(axes));
         }
     }
 
     private void select(List<Double> values) {
         if (!values.equals(this.values)) {
-            if (values.equals(axes.defaults())) {
-                remembered.remove(axes);
-            } else {
-                remembered.put(axes, values);
-            }
+            selection.select(axes, values);
             showValues(values);
             onChange.run();
         }
@@ -110,7 +122,7 @@ final class VariationPanel extends JPanel {
             row.control.setValue(FontAxes.shortest(values.get(row.index)));
             row.reset.setEnabled(!values.get(row.index).equals(axes.defaults().get(row.index)));
         }
-        resetAll.setEnabled(axes != null && !values.equals(axes.defaults()));
+        resetAll.setEnabled(!values.equals(axes.defaults()));
         // Several instances can have the same values. Keep the chosen one.
         if (instances != null && !(instances.getSelectedItem() instanceof FontAxes.Instance selected
                 && selected.values().equals(values))) {
@@ -123,11 +135,12 @@ final class VariationPanel extends JPanel {
     // Layout
 
     private void addControls() {
-        add(ControlPanel.header("VARIATIONS", resetAll), 0);
+        add(ControlPanel.header(title, resetAll), 0);
         if (!axes.instances().isEmpty()) {
             instances = new JComboBox<>(
                     new DefaultComboBoxModel<>(axes.instances().toArray(FontAxes.Instance[]::new)));
-            Theme.describe(instances, "Named instance", "Design that the font has a name for. It sets all axes");
+            Theme.describe(instances, prefix + "Named instance",
+                    "Design that the font has a name for. It sets all axes");
             instances.setRenderer(new InstanceRenderer());
             // Do not measure all names, which can be long and numerous.
             instances.setPrototypeDisplayValue(new FontAxes.Instance(0, "Default", List.of()));
@@ -144,7 +157,8 @@ final class VariationPanel extends JPanel {
         controls.setOpaque(false);
         int count = axes.axes().size();
         if (count > AXES_PER_PAGE) {
-            JComboBox<String> pages = Theme.describe(new JComboBox<>(), "Axis group", "Choose the axes to adjust");
+            JComboBox<String> pages = Theme.describe(
+                    new JComboBox<>(), prefix + "Axis group", "Choose the axes to adjust");
             for (int first = 0; first < count; first += AXES_PER_PAGE) {
                 pages.addItem("Axes " + (first + 1) + "–" + Math.min(count, first + AXES_PER_PAGE) + " of " + count);
             }
@@ -158,7 +172,7 @@ final class VariationPanel extends JPanel {
         }
         showRows(controls, 0);
         add(controls, 8);
-        addNote(axes.effect(), 2);
+        addNote(axes.effect(), 3);
     }
 
     private void showRows(JPanel controls, int first) {
@@ -191,8 +205,8 @@ final class VariationPanel extends JPanel {
         add(component, constraints);
     }
 
-    private static JButton resetButton(String name, String tooltip) {
-        JButton button = Theme.describe(new JButton("Reset"), name, tooltip);
+    private JButton resetButton(String name, String tooltip) {
+        JButton button = Theme.describe(new JButton("Reset"), prefix + name, tooltip);
         button.setMargin(new Insets(0, 6, 0, 6));
         return button;
     }
@@ -236,7 +250,7 @@ final class VariationPanel extends JPanel {
             header.add(actions, BorderLayout.LINE_END);
             add(header, BorderLayout.PAGE_START);
 
-            control = SliderSpinner.ofRange(name, tooltip, FontAxes.shortest(axis.minValue()),
+            control = SliderSpinner.ofRange(prefix + name, tooltip, FontAxes.shortest(axis.minValue()),
                     FontAxes.shortest(axis.maxValue()), this::moved);
             control.setEnabled(axis.minValue() < axis.maxValue());
             add(control);
