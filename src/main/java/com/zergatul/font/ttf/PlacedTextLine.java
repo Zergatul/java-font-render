@@ -122,13 +122,16 @@ final class PlacedTextLine {
      */
     Optional<PixelBounds> colorInkBounds() throws FontFormatException {
         PixelBounds ink = null;
-        Map<FontFace, Map<Integer, Optional<OutlineBounds>>> known = new HashMap<>();
+        // The same glyph can occur with and without its layers.
+        record Key(FontFace face, int glyphId, boolean isText) {}
+        Map<Key, Optional<OutlineBounds>> known = new HashMap<>();
         for (PlacedGlyph placed : glyphs) {
-            var boundsById = known.computeIfAbsent(placed.glyph().font().face(), _ -> new HashMap<>());
-            Optional<OutlineBounds> bounds = boundsById.get(placed.glyph().glyphId());
+            LineGlyph glyph = placed.glyph();
+            Key key = new Key(glyph.font().face(), glyph.glyphId(), glyph.isText());
+            Optional<OutlineBounds> bounds = known.get(key);
             if (bounds == null) {
-                bounds = placed.glyph().colorGlyph().bounds();
-                boundsById.put(placed.glyph().glyphId(), bounds);
+                bounds = glyph.colorGlyph().bounds();
+                known.put(key, bounds);
             }
             ink = addInk(ink, placed, bounds);
         }

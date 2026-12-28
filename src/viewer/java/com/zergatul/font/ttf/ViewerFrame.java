@@ -351,7 +351,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         // Keep the character to make it easy to compare fonts. A glyph ID means nothing in another font.
         GlyphSelection next = glyphFont == null || !opened.hasCharacters() || selection.codePoint().isEmpty()
                 ? opened.initialSelection()
-                : opened.selectCodePoint(selection.codePoint().getAsInt());
+                : opened.selectCharacter(selection.codePoint().getAsInt(), selection.variation()
+                        .map(variation -> OptionalInt.of(variation.selector())).orElseGet(OptionalInt::empty));
         if (font == null || font.file() != opened.file()) {
             List<String> labels = opened.file().faceLabels();
             faces.setModel(new DefaultComboBoxModel<>(labels.toArray(String[]::new)));
@@ -516,7 +517,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void characterEntered(String text) {
-        enter(() -> select(glyphFont.selectCodePoint(GlyphInput.parseCodePoint(text))));
+        enter(() -> {
+            GlyphInput.Input input = GlyphInput.parseCharacter(text);
+            select(glyphFont.selectCharacter(input.codePoint(), input.selector()));
+        });
     }
 
     @Override
@@ -689,7 +693,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 ? settings : settings.withColoring(settings.coloring().forFallback());
         submitRender(
                 () -> glyphFont == font,
-                () -> font.render(selection.glyphId(), glyphSettings),
+                () -> font.render(selection, glyphSettings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
@@ -790,7 +794,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         if (render.problem().isPresent()) {
             showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (selection.isMissing()) {
-            showStatus(GlyphInput.format(selection.codePoint().getAsInt())
+            showStatus(GlyphInput.format(selection.codePoint().getAsInt(), selection.variation())
                     + " is not in this font. Showing .notdef (glyph 0).", Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else {
             showStatus(describe(render), Theme.MUTED, Theme.PANEL);

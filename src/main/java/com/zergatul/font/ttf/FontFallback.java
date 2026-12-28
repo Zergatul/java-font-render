@@ -7,8 +7,12 @@ import java.util.List;
  * there are, when they are loaded and how long they are cached. The line retains the faces it uses, and the
  * library keeps no separate cache between layouts.
  *
- * <p>Every code point is resolved on its own, without regard to its neighbors. The first candidate that is usable and
+ * <p>Every character is resolved on its own, without regard to its neighbors. The first candidate that is usable and
  * maps the code point to a glyph other than 0 wins.
+ *
+ * <p>The only exception is a variation selector after the character. The first font that explicitly supports the
+ * sequence wins then, starting with the primary one. Candidates are therefore also tried if the primary face has the
+ * character, but does not support the sequence. If no font supports it, the font is the same as without the selector.
  * <ul>
  * <li>A candidate that cannot be used for lines at all, see {@link FontFace#supportsTextLines}, is skipped as if it did
  *     not have the character. So is one without a supported Unicode mapping.
@@ -38,8 +42,11 @@ interface FontFallback {
      * an iterator can load each font only when it is reached.
      *
      * <p>During a layout, this is called at most once for each different code point that the primary face does not
-     * have. It is not called for unpaired surrogates. To avoid loading the same font repeatedly, and to keep
-     * neighboring characters from the same font in one run, return the same {@link FontFace} instance every time.
+     * have, and at most once for each different variation sequence that it does not support. The selector is not passed
+     * on. If no font supports a sequence, all candidates are tried. It is not called for unpaired surrogates.
+     *
+     * <p>To avoid loading the same font repeatedly, and to keep neighboring characters from the same font in one run,
+     * return the same {@link FontFace} instance every time.
      *
      * <p>If a font cannot be loaded, leave it out to try the next one, or throw an unchecked exception to stop the
      * layout. Exceptions are passed on to the caller of the layout.
@@ -60,5 +67,32 @@ interface FontFallback {
             }
         }
         return primary;
+    }
+
+    /**
+     * Returns the face that shows a character followed by a variation selector. If no face supports the sequence, this
+     * is the same as {@link #select(FontFace, int)}.
+     *
+     * @param codePoint not a surrogate
+     */
+    default FontFace select(FontFace primary, int codePoint, int selector) {
+        VariationGlyph own = primary.variation(codePoint, selector);
+        if (own.isSupported()) {
+            return primary;
+        }
+        FontFace first = own.glyphId() != 0 ? primary : null; // that has the character
+        for (FontFace candidate : candidates(codePoint)) {
+            if (!candidate.supportsTextLines()) {
+                continue;
+            }
+            VariationGlyph glyph = candidate.variation(codePoint, selector);
+            if (glyph.isSupported()) {
+                return candidate;
+            }
+            if (first == null && glyph.glyphId() != 0) {
+                first = candidate;
+            }
+        }
+        return first == null ? primary : first;
     }
 }

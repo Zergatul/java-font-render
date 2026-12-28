@@ -88,11 +88,22 @@ final class ViewerFont {
         return glyphs.read(glyphId);
     }
 
+    /** Draws a glyph without regard to any variation selector. */
     GlyphRender render(int glyphId, RenderSettings settings) throws FontFormatException {
+        return render(glyphId, false, settings);
+    }
+
+    /** Draws the selected glyph. It has no color layers if the selection requests text presentation. */
+    GlyphRender render(GlyphSelection selection, RenderSettings settings) throws FontFormatException {
+        return render(selection.glyphId(), selection.isText(), settings);
+    }
+
+    private GlyphRender render(int glyphId, boolean isText, RenderSettings settings) throws FontFormatException {
         ScaledFont font = new ScaledFont(face, settings.pixelsPerEm());
         GlyphData glyph = glyph(glyphId);
+        ColorGlyph color = isText ? face.textGlyph(glyphId, glyph.outline()) : face.colorGlyph(glyphId);
         try {
-            return GlyphRender.createAtScale(glyph, face.colorGlyph(glyphId), font.scale(), settings);
+            return GlyphRender.createAtScale(glyph, color, font.scale(), settings);
         } catch (FontFormatException e) { // The outline itself has already been read.
             throw new FontFormatException("its color layers cannot be drawn: " + e.getMessage()
                     + ". Choose Monochrome to show the glyph without them");
@@ -134,12 +145,27 @@ final class ViewerFont {
         return new GlyphSelection(glyphId(codePoint), OptionalInt.of(codePoint));
     }
 
-    /** Selects a glyph of a line that comes from this font. */
+    /**
+     * Selects the glyph of a character with a variation selector. If the font does not support the sequence, this is
+     * the glyph of the character.
+     *
+     * @param selector empty to select only the character
+     */
+    GlyphSelection selectCharacter(int codePoint, OptionalInt selector) {
+        if (selector.isEmpty()) {
+            return selectCodePoint(codePoint);
+        }
+        VariationGlyph glyph = face.variation(codePoint, selector.getAsInt());
+        return new GlyphSelection(glyph.glyphId(), OptionalInt.of(codePoint),
+                Optional.of(new Variation(selector.getAsInt(), glyph.support())));
+    }
+
+    /** Selects a glyph of a line that comes from this font. It is the same glyph, including its variation. */
     GlyphSelection select(TextLine.LineGlyph glyph) {
         // An unpaired surrogate is not a character that could be selected.
         return Character.getType(glyph.codePoint()) == Character.SURROGATE
                 ? selectGlyph(glyph.glyphId())
-                : selectCodePoint(glyph.codePoint());
+                : new GlyphSelection(glyph.glyphId(), OptionalInt.of(glyph.codePoint()), glyph.variation());
     }
 
     /** Selects a glyph together with the lowest code point mapped to it, if there is one. */

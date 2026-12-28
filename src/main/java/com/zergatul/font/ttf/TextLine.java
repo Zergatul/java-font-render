@@ -12,10 +12,11 @@ import java.util.function.Consumer;
 /**
  * A single line of text laid out from left to right, not yet placed on a canvas.
  *
- * <p>Every code point becomes one glyph, in the order of the text. Each glyph starts where the advance width of the
- * previous one ends, moved by kerning if it is enabled. There is no shaping or bidirectional reordering, so scripts
- * that need them are not displayed properly. Combining marks and invisible format characters are treated like any
- * others. They also separate the glyphs around them for kerning, except where a lookup in {@code GPOS} skips them.
+ * <p>Every character becomes one glyph, in the order of the text. A variation selector after it can only change which
+ * glyph this is, see {@link ResolvedGlyph}. Each glyph starts where the advance width of the previous one ends, moved
+ * by kerning if it is enabled. There is no shaping or bidirectional reordering, so scripts that need them are not
+ * displayed properly. Combining marks and invisible format characters are treated like any others. They also separate
+ * the glyphs around them for kerning, except where a lookup in {@code GPOS} skips them.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
@@ -42,6 +43,7 @@ final class TextLine {
      *
      * @param run          run that the glyph belongs to
      * @param codePoint    code point from the text, or the value of an unpaired surrogate
+     * @param variation    variation selector after the code point, or empty if there is none
      * @param textIndex    index of the first UTF-16 code unit of the code point in the text
      * @param glyphId      0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
@@ -56,8 +58,8 @@ final class TextLine {
      * @param yPlacement   distance from the baseline to the glyph origin, positive up, otherwise like xPlacement
      */
     record LineGlyph(
-            Run run, int codePoint, int textIndex, int glyphId, GlyphOutline outline, long x, int advanceWidth,
-            int kerning, int xPlacement, int yPlacement) {
+            Run run, int codePoint, Optional<Variation> variation, int textIndex, int glyphId, GlyphOutline outline,
+            long x, int advanceWidth, int kerning, int xPlacement, int yPlacement) {
 
         /** Returns the font that the glyph comes from. All measurements of the glyph are in its units. */
         ScaledFont font() {
@@ -74,9 +76,18 @@ final class TextLine {
             return x + xPlacement;
         }
 
-        /** Returns the layers for drawing the glyph in color. */
+        /** Tells whether the text requests a glyph without its own colors, with selector U+FE0E after the character. */
+        boolean isText() {
+            return variation.isPresent() && variation.get().isText();
+        }
+
+        /**
+         * Returns the layers for drawing the glyph in color. Glyphs with the same ID can differ in {@link #isText()},
+         * and only those where it is false use the color layers of the font.
+         */
         ColorGlyph colorGlyph() {
-            return font().face().colorGlyph(glyphId, outline);
+            FontFace face = font().face();
+            return isText() ? face.textGlyph(glyphId, outline) : face.colorGlyph(glyphId, outline);
         }
     }
 
@@ -115,7 +126,8 @@ final class TextLine {
      * Lays out a text and reads the outlines of its glyphs. The text can be empty.
      *
      * <p>Line breaks and other control characters, including tabs, are not accepted. Split or expand them first.
-     * Characters missing from the font and unpaired surrogates are shown as glyph 0 (.notdef).
+     * Characters missing from the font and unpaired surrogates are shown as glyph 0 (.notdef). Variation selectors
+     * never have a glyph of their own.
      *
      * @param script   OpenType tag of the script of the whole text, such as {@code "latn"}. It only selects the
      *                 kerning in {@code GPOS}, and is not derived from the text.
@@ -157,12 +169,13 @@ final class TextLine {
     /**
      * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, String, String, Consumer)}, but takes characters
      * that the font does not have from others. Only characters that none of them has appear as glyph 0 (.notdef) of the
-     * primary font. The text is checked for control characters before the fallback is used.
+     * primary font. If a character is followed by a variation selector, the first font that supports the sequence is
+     * preferred, see {@link FontFallback}. The text is checked for control characters before the fallback is used.
      *
      * <p>All fonts use the same script and language, but each one selects its own source for {@link Kerning#AUTO}.
      *
      * @param font     primary font, which also supplies the line metrics
-     * @param fallback fonts to try for each missing character
+     * @param fallback fonts to try for each character that is missing and each variation sequence that is not supported
      * @param trace    receives the pairs of one run after the other, with the indices of the glyphs in the whole line
      * @throws IllegalArgumentException also if the size is not suitable for a fallback font, see {@link ScaledFont}
      */
@@ -173,23 +186,20 @@ final class TextLine {
         Objects.requireNonNull(fallback, "fallback");
         LayoutTable.parseTag(script); // also if they are not needed
         LayoutTable.parseTag(language);
-        checkCharacters(text);
-        int[] codePoints = text.codePoints().toArray();
-        FontFace[] faces = selectFaces(font.face(), fallback, codePoints);
+        List<ResolvedGlyph> characters = ResolvedGlyph.resolve(font.face(), fallback, text);
 
         // The kerning is read only once for each face, no matter how many runs it has.
         Map<FontFace, FontKerning> kerningByFace = new HashMap<>();
         FontKerning primary = FontKerning.select(font, kerning, script, language);
         kerningByFace.put(font.face(), primary);
         List<Run> runs = new ArrayList<>();
-        List<LineGlyph> glyphs = new ArrayList<>(codePoints.length);
+        List<LineGlyph> glyphs = new ArrayList<>(characters.size());
         double runX = 0;
-        int textIndex = 0;
         int end;
-        for (int start = 0; start < codePoints.length; start = end) {
-            FontFace face = faces[start];
+        for (int start = 0; start < characters.size(); start = end) {
+            FontFace face = characters.get(start).face();
             end = start + 1;
-            while (end < codePoints.length && faces[end] == face) {
+            while (end < characters.size() && characters.get(end).face() == face) {
                 end++;
             }
             FontKerning source = kerningByFace.computeIfAbsent(face, _ -> FontKerning.select(
@@ -198,22 +208,22 @@ final class TextLine {
             runs.add(run);
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
-            int[] glyphIds = Arrays.stream(codePoints, start, end).map(face::glyphId).toArray();
+            int[] glyphIds = characters.subList(start, end).stream().mapToInt(ResolvedGlyph::glyphId).toArray();
             ValueRecord[] adjustments = source.adjustments(glyphIds,
                     start == 0 ? trace : pair -> trace.accept(pair.shift(run.start())));
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
-                int codePoint = codePoints[start + i];
+                ResolvedGlyph character = characters.get(start + i);
                 GlyphOutline outline = face.outline(glyphIds[i]);
                 int advanceWidth = face.metrics(outline)
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();
                 ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
-                LineGlyph glyph = new LineGlyph(run, codePoint, textIndex, glyphIds[i], outline, x, advanceWidth,
-                        value.xAdvance(), value.xPlacement(), value.yPlacement());
+                LineGlyph glyph = new LineGlyph(
+                        run, character.codePoint(), character.variation(), character.textIndex(), glyphIds[i], outline,
+                        x, advanceWidth, value.xAdvance(), value.xPlacement(), value.yPlacement());
                 glyphs.add(glyph);
                 x += glyph.advance();
-                textIndex += Character.charCount(codePoint);
             }
             runX += run.font().scale() * x;
         }
@@ -221,34 +231,6 @@ final class TextLine {
             throw new IllegalArgumentException("Cannot represent the width of the line");
         }
         return new TextLine(font, primary.kerning(), List.copyOf(runs), List.copyOf(glyphs), runX);
-    }
-
-    private static void checkCharacters(String text) {
-        int codePoint;
-        for (int i = 0; i < text.length(); i += Character.charCount(codePoint)) {
-            codePoint = text.codePointAt(i);
-            if (isControl(codePoint)) {
-                throw new IllegalArgumentException(String.format(
-                        "Text must be a single line without control characters, found U+%04X at index %d",
-                        codePoint, i));
-            }
-        }
-    }
-
-    /** Returns the face of each code point, asking the fallback only once for each different one. */
-    private static FontFace[] selectFaces(FontFace primary, FontFallback fallback, int[] codePoints) {
-        FontFace[] faces = new FontFace[codePoints.length];
-        if (fallback == FontFallback.NONE) {
-            Arrays.fill(faces, primary);
-            return faces;
-        }
-        Map<Integer, FontFace> missing = new HashMap<>();
-        for (int i = 0; i < codePoints.length; i++) {
-            faces[i] = primary.glyphId(codePoints[i]) != 0
-                    ? primary
-                    : missing.computeIfAbsent(codePoints[i], codePoint -> fallback.select(primary, codePoint));
-        }
-        return faces;
     }
 
     /**
@@ -290,13 +272,6 @@ final class TextLine {
             adjustments[i] = new ValueRecord(0, 0, kerning);
         }
         return adjustments;
-    }
-
-    private static boolean isControl(int codePoint) {
-        return switch (Character.getType(codePoint)) {
-            case Character.CONTROL, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true;
-            default -> false;
-        };
     }
 
     /** Returns the primary font. Glyphs can come from others, see {@link LineGlyph#font()}. */

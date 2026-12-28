@@ -17,7 +17,8 @@ class FontReaderTest {
                 0xFE, 0xFE,
                 0x80, 0x01, 0x80, 0x01,
                 0x80, 0x00, 0x00, 0x01, 0x80, 0x00, 0x00, 0x01,
-                0x12, 0x34, 0x56, 0x78);
+                0x12, 0x34, 0x56, 0x78,
+                0xFE, 0xDC, 0xBA);
         assertEquals(254, reader.readUInt8());
         assertEquals(-2, reader.readInt8());
         assertEquals(0x8001, reader.readUInt16());
@@ -25,6 +26,7 @@ class FontReaderTest {
         assertEquals(0x80000001L, reader.readUInt32());
         assertEquals(-2147483647, reader.readInt32());
         assertEquals(0x12345678L, reader.readUInt32());
+        assertEquals(0xFEDCBA, reader.readUInt24());
         assertEquals(0, reader.remaining());
     }
 

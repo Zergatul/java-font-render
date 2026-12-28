@@ -33,7 +33,7 @@ final class ColorGlyph {
     private final GlyphOutline ownOutline; // null if it is not known yet, or not used
 
     /**
-     * @param layers     color layers, or an empty list if the glyph has none
+     * @param layers     color layers, or an empty list if the glyph has none or should not use them
      * @param ownOutline outline of the glyph itself if it has already been read, or null
      */
     ColorGlyph(FontFace face, int glyphId, List<ColorLayer> layers, GlyphOutline ownOutline) {
@@ -48,7 +48,7 @@ final class ColorGlyph {
         return face;
     }
 
-    /** Tells whether the font has color layers for the glyph. All of them can still use the foreground color. */
+    /** Tells whether the glyph is drawn from color layers. All of them can still use the foreground color. */
     boolean isColored() {
         return colored;
     }

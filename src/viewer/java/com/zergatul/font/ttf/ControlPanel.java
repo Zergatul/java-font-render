@@ -375,13 +375,15 @@ final class ControlPanel extends JPanel implements Scrollable {
                     : "No supported Unicode mapping. Select glyphs by ID.", Theme.MUTED);
         } else {
             int codePoint = selection.codePoint().getAsInt();
-            String code = GlyphInput.format(codePoint);
-            shownCharacter = GlyphInput.isPrintable(codePoint) ? Character.toString(codePoint) : code;
+            Optional<Variation> variation = selection.variation();
+            String code = GlyphInput.format(codePoint, variation);
+            shownCharacter = GlyphInput.isPrintable(codePoint) ? GlyphInput.toString(codePoint, variation) : code;
             if (selection.isMissing()) {
                 showNote(code + " is not in this font.", Theme.WARNING);
             } else {
                 String name = Character.getName(codePoint);
-                showNote(name == null ? code : code + "  " + name, Theme.MUTED);
+                showNote((name == null ? code : code + "  " + name)
+                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse(""), Theme.MUTED);
             }
         }
         character.setText(shownCharacter);
@@ -411,8 +413,10 @@ final class ControlPanel extends JPanel implements Scrollable {
         String name = Character.getName(codePoint);
         boolean missing = TextRender.isMissing(placed);
         String missingNote = render.fallback().isPresent() ? " is in neither font." : " is not in this font.";
-        lineNote.setText(GlyphInput.describe(codePoint)
-                + (missing ? missingNote : name == null ? "" : "  " + name));
+        Optional<Variation> variation = placed.glyph().variation();
+        lineNote.setText(GlyphInput.describe(codePoint, variation) + (missing ? missingNote
+                : (name == null ? "" : "  " + name)
+                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse("")));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
@@ -535,7 +539,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         int first = getComponentCount();
         addHeader("GLYPH", null, 0);
         Theme.describe(character, "Character",
-                "One character or a code point such as U+1F600, applied by Enter");
+                "One character or a code point such as U+1F600, or a sequence such as U+2764 U+FE0F, applied by Enter");
         Theme.describe(previousCharacter, "Previous character", "Previous character in the font (Alt+Shift+Left)");
         Theme.describe(nextCharacter, "Next character", "Next character in the font (Alt+Shift+Right)");
         addRow("Character", withButtons(character, previousCharacter, nextCharacter), 8);

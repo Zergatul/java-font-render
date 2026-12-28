@@ -44,14 +44,14 @@ record TextRender(
     /** Limits the memory for explanations. Real fonts have one or two lookups per pair, but there can be thousands. */
     static final int MAX_KERNING_STEPS = 1 << 16;
 
-    /** Glyph IDs are only comparable within a face. */
-    private record GlyphKey(FontFace face, int glyphId) {}
+    /** Glyph IDs are only comparable within a face. The same glyph looks different if its color layers are not used. */
+    private record GlyphKey(FontFace face, int glyphId, boolean isText) {}
 
     /**
      * Lays out and draws a line. If drawing it would take too much time or memory, only the measurements are
      * available.
      *
-     * @param fallback font for characters that the face does not have
+     * @param fallback font for characters and variation sequences that the face does not have
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph or a color layer that is
      *                                  needed is malformed
@@ -83,7 +83,7 @@ record TextRender(
         PixelBounds bounds = null;
         for (PlacedGlyph placed : line.glyphs()) {
             LineGlyph glyph = placed.glyph();
-            GlyphKey key = new GlyphKey(glyph.font().face(), glyph.glyphId());
+            GlyphKey key = new GlyphKey(glyph.font().face(), glyph.glyphId(), glyph.isText());
             GlyphShape shape = shapesByGlyph.get(key);
             if (shape == null) {
                 double scale = glyph.font().scale();
@@ -133,8 +133,9 @@ record TextRender(
         try {
             return GlyphShape.ofLayers(color, scale, samplesPerAxis);
         } catch (FontFormatException e) {
-            throw new FontFormatException("the color layers of " + GlyphInput.describe(glyph.codePoint())
-                    + " cannot be drawn: " + e.getMessage() + ". Choose Monochrome to show the text without them");
+            throw new FontFormatException("the color layers of "
+                    + GlyphInput.describe(glyph.codePoint(), glyph.variation()) + " cannot be drawn: "
+                    + e.getMessage() + ". Choose Monochrome to show the text without them");
         }
     }
 
@@ -143,18 +144,17 @@ record TextRender(
             throws FontFormatException {
         Map<GlyphKey, Integer> pointCounts = new HashMap<>();
         long points = 0;
-        for (int codePoint : text.codePoints().toArray()) {
-            FontFace face = fallback.select(primary, codePoint);
-            GlyphKey glyph = new GlyphKey(face, face.glyphId(codePoint));
-            Integer count = pointCounts.get(glyph);
+        for (ResolvedGlyph glyph : ResolvedGlyph.resolve(primary, fallback, text)) {
+            GlyphKey key = new GlyphKey(glyph.face(), glyph.glyphId(), false); // Color does not matter here.
+            Integer count = pointCounts.get(key);
             if (count == null) {
                 try {
-                    count = face.outline(glyph.glyphId()).pointCount();
+                    count = glyph.face().outline(glyph.glyphId()).pointCount();
                 } catch (FontFormatException e) {
-                    throw new FontFormatException(GlyphInput.describe(codePoint)
-                            + (face == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
+                    throw new FontFormatException(GlyphInput.describe(glyph.codePoint(), glyph.variation())
+                            + (glyph.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
                 }
-                pointCounts.put(glyph, count);
+                pointCounts.put(key, count);
             }
             points += count;
             if (points > MAX_POINTS) {

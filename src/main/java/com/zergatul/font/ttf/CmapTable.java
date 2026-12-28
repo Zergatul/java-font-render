@@ -1,9 +1,11 @@
 package com.zergatul.font.ttf;
 
 import java.util.Comparator;
+import java.util.Optional;
 
 /**
- * Mapping from Unicode code points to glyph IDs, backed by a single subtable in format 4 or 12.
+ * Mapping from Unicode code points to glyph IDs, backed by a single subtable in format 4 or 12, and an optional one in
+ * format 14 for variation sequences.
  *
  * <p>Only subtables with a Unicode encoding are considered. Format 12 is preferred because it can cover all planes.
  * Within a format, prefer matching encoding IDs, then Windows, then higher encoding IDs, then file order.
@@ -11,6 +13,9 @@ import java.util.Comparator;
  *
  * <p>Ranges that would make a lookup ambiguous or read outside of the subtable are an error. Mappings to glyphs that
  * do not exist, and mappings of values that are not Unicode characters, are kept but never returned.
+ *
+ * <p>If the subtable for variation sequences is malformed, the font counts as supporting none. This does not affect the
+ * mapping of single characters.
  */
 final class CmapTable {
 
@@ -21,6 +26,7 @@ final class CmapTable {
 
     private static final int PLATFORM_UNICODE = 0;
     private static final int PLATFORM_WINDOWS = 3;
+    private static final int ENCODING_VARIATIONS = 5; // of the Unicode platform
 
     private static final int FORMAT_SEGMENTS = 4;
     private static final int FORMAT_GROUPS = 12;
@@ -33,10 +39,12 @@ final class CmapTable {
             .thenComparingInt(Subtable::encodingId);
 
     private final Mapping mapping;
+    private final Optional<VariationSequences> variations;
     private final int numGlyphs;
 
-    private CmapTable(Mapping mapping, int numGlyphs) {
+    private CmapTable(Mapping mapping, Optional<VariationSequences> variations, int numGlyphs) {
         this.mapping = mapping;
+        this.variations = variations;
         this.numGlyphs = numGlyphs;
     }
 
@@ -52,7 +60,7 @@ final class CmapTable {
         } else {
             mapping = SegmentMapping.read(table.slice(subtable.offset, header.readUInt16(), "cmap format 4 subtable"));
         }
-        return new CmapTable(mapping, maxp.numGlyphs());
+        return new CmapTable(mapping, readVariations(table), maxp.numGlyphs());
     }
 
     /**
@@ -66,6 +74,48 @@ final class CmapTable {
         }
         long glyphId = mapping.find(codePoint);
         return glyphId < numGlyphs ? (int) glyphId : 0;
+    }
+
+    /**
+     * Returns the glyph of a character that is followed by a variation selector, see {@link VariationGlyph}.
+     *
+     * <p>A sequence that is listed without a usable glyph is not supported. If a font lists it both with the usual
+     * glyph and with another one, the usual glyph is used.
+     */
+    VariationGlyph variation(int codePoint, int selector) {
+        int glyphId = glyphId(codePoint);
+        if (Variation.isSelector(selector) && variations.isPresent()) {
+            if (glyphId != 0 && variations.get().isDefault(codePoint, selector)) {
+                return new VariationGlyph(Variation.Support.DEFAULT, glyphId);
+            }
+            int alternate = variations.get().alternateGlyphId(codePoint, selector);
+            if (alternate != 0 && alternate < numGlyphs) {
+                return new VariationGlyph(Variation.Support.ALTERNATE, alternate);
+            }
+        }
+        return new VariationGlyph(Variation.Support.UNSUPPORTED, glyphId);
+    }
+
+    /** Reads the first subtable for variation sequences, or returns empty if there is none or it is malformed. */
+    private static Optional<VariationSequences> readVariations(FontReader table) {
+        try {
+            int count = table.slice(2, 2, "number of cmap encoding records").readUInt16();
+            FontReader records = table.slice(
+                    HEADER_SIZE, (long) count * ENCODING_RECORD_SIZE, "cmap encoding records");
+            for (int i = 0; i < count; i++) {
+                int platformId = records.readUInt16();
+                int encodingId = records.readUInt16();
+                long offset = records.readUInt32();
+                if (platformId == PLATFORM_UNICODE && encodingId == ENCODING_VARIATIONS) {
+                    return offset < HEADER_SIZE + records.length()
+                            ? Optional.empty()
+                            : Optional.of(VariationSequences.read(table.sliceFrom(offset, "cmap format 14 header")));
+                }
+            }
+        } catch (FontFormatException _) {
+            // Characters are still usable without it.
+        }
+        return Optional.empty();
     }
 
     private static Subtable selectSubtable(FontReader table) throws FontFormatException {
@@ -104,7 +154,7 @@ final class CmapTable {
 
     private static boolean isUnicode(int platformId, int encodingId) {
         return switch (platformId) {
-            // 5 is for variation sequences and 6 is for many-to-one mappings of last resort fonts.
+            // 5 is for variation sequences, see readVariations, and 6 is for many-to-one mappings of last resort fonts.
             case PLATFORM_UNICODE -> encodingId <= 4;
             // 0 is for symbol fonts, which use private codes instead of Unicode.
             case PLATFORM_WINDOWS -> encodingId == 1 || encodingId == 10;

@@ -102,6 +102,15 @@ final class FontFace {
     }
 
     /**
+     * Returns the glyph of a character that is followed by a variation selector. If the font does not support the
+     * sequence, this is the glyph of the character alone.
+     */
+    VariationGlyph variation(int codePoint, int selector) {
+        return cmap.map(table -> table.variation(codePoint, selector))
+                .orElseGet(() -> new VariationGlyph(Variation.Support.UNSUPPORTED, 0));
+    }
+
+    /**
      * Returns a glyph description as stored in the font, without resolving its components.
      *
      * @throws FontFormatException       if the glyph is malformed or its outline format is not supported
@@ -232,6 +241,18 @@ final class FontFace {
         Objects.checkIndex(glyphId, numGlyphs);
         List<ColorLayer> layers = colr.map(table -> table.layers(glyphId)).orElse(List.of());
         return new ColorGlyph(this, glyphId, layers, outline);
+    }
+
+    /**
+     * Returns a glyph for drawing it as text. It always consists of its own outline in the foreground color, even if
+     * the font has color layers for it. If this outline is empty, there is nothing to draw.
+     *
+     * @param outline outline of the glyph if it is already known, or null
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    ColorGlyph textGlyph(int glyphId, GlyphOutline outline) {
+        Objects.checkIndex(glyphId, numGlyphs);
+        return new ColorGlyph(this, glyphId, List.of(), outline);
     }
 
     /** Returns the color palettes, or empty if the font has no usable ones. */

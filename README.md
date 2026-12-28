@@ -1,12 +1,24 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), the glyph classes it relies on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), the glyph classes it relies on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
-The `cmap` parser selects one Unicode subtable. It prefers format 12 over format 4. Within a format it favors records whose encoding ID matches the format’s Unicode range, then Windows over the Unicode platform. Fonts with only a Windows Symbol mapping are unsupported. Unmapped code points, invalid Unicode scalar values and out-of-range glyph IDs yield glyph 0 (`.notdef`). Variation sequences (format 14) are not supported.
+The `cmap` parser selects one Unicode subtable. It prefers format 12 over format 4. Within a format it favors records whose encoding ID matches the format’s Unicode range, then Windows over the Unicode platform. Fonts with only a Windows Symbol mapping are unsupported. Unmapped code points, invalid Unicode scalar values and out-of-range glyph IDs yield glyph 0 (`.notdef`).
+
+A second, optional subtable in format 14 lists variation sequences, which consist of a character and a variation selector. It is only read from the record with platform 0 and encoding 5, and only together with one of the subtables above. `FontFace.variation(codePoint, selector)` distinguishes three cases.
+
+| Support | Glyph |
+| --- | --- |
+| `DEFAULT` | The font lists the sequence with the usual glyph of the character |
+| `ALTERNATE` | The font lists the sequence with a glyph of its own |
+| `UNSUPPORTED` | The font does not list the sequence, or has no usable glyph for it. The result is the glyph of the character alone. |
+
+- The order, ranges and offsets are checked when a face is opened. If anything is wrong, the font counts as having no variation sequences, while its characters stay available.
+- Ranges stay compressed. Several selectors can share a list of the same type at the same offset. Other overlaps invalidate the variation subtable.
+- A sequence with a glyph that does not exist, or with glyph 0, is not supported. If a font lists a sequence in both ways, the usual glyph is used.
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
 
@@ -129,8 +141,8 @@ For a whole-pixel background, round the left and top edges down and the right an
 | `logicalBounds()` | Area for layout, from the requested start of the line to the end of its advance width, and from the ascender to the descender. If extreme kerning makes the width negative, the area lies to the left of the start. It does not include the line gap. To place the next line, add `font.lineMetrics().lineHeight()` to the baseline, which does include it. |
 | `inkBounds()` | Union of the outline bounds at the positions where the glyphs are drawn. It can extend beyond the logical bounds on any side. Antialiased pixels can extend up to the next whole pixel, while thin shapes can miss all samples. Glyphs whose bounds have zero width or height do not count. |
 
-- Every code point becomes one glyph, including supplementary characters. Characters missing from the font show glyph 0 (`.notdef`), unless a [fallback font](#fallback-fonts) has them. Unpaired surrogates always show it.
-- `line.glyphs()` lists the font, code point, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in units of its font. The pen position is relative to the start of its run, which is the whole line if there is only one font. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
+- Every character becomes one glyph, including supplementary ones. Only a [variation selector](#variation-selectors) has no glyph of its own. Characters missing from the font show glyph 0 (`.notdef`), unless a [fallback font](#fallback-fonts) has them. Unpaired surrogates always show it.
+- `line.glyphs()` lists the font, code point, variation selector, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in units of its font. The pen position is relative to the start of its run, which is the whole line if there is only one font. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
 - Within a run, advance widths and kerning are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
@@ -220,7 +232,31 @@ final class DirectoryFallback implements FontFallback {
 - All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
 - `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
 - Line metrics and logical bounds come only from the primary font, so lines keep their height. Taller fallback glyphs extend `inkBounds()`, which covers the ink of all fonts.
-- Every code point is resolved separately. A combining mark, variation selector or part of an emoji sequence can therefore come from another font than its base character.
+- Every character is resolved separately. A combining mark or part of an emoji sequence can therefore come from another font than its base character. Only a variation selector is resolved together with its character, as described below.
+
+### Variation selectors
+
+A variation selector after a character requests a certain appearance. For example, ❤ can be followed by U+FE0E for text presentation or by U+FE0F for emoji presentation. This example uses Segoe Print Bold as the primary font, followed by Segoe UI Symbol and Segoe UI Emoji. Only the emoji font lists U+2764 U+FE0F.
+
+```java
+FontFallback fallback = FontFallback.of(symbols, emoji);
+TextLine line = TextLine.layOut(font, fallback, "\u2764 \u2764\uFE0E \u2764\uFE0F", Kerning.NONE);
+// ❤  from the first font that has it, such as Segoe UI Symbol
+// ❤︎  from the same font, and never in color
+// ❤️  from the emoji font, because it supports this sequence
+
+for (var glyph : line.glyphs()) {
+    int index = glyph.textIndex();                         // of the character, not the selector
+    Optional<Variation> variation = glyph.variation();     // selector and support by the font
+}
+```
+
+- The generic selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF are recognized. A character and its selector are a single glyph, whose ID, advance width, kerning, outline and bounds are those of the glyph that the font lists.
+- The first font that explicitly supports the sequence is used, starting with the primary one. This applies even if the primary font has the character without the selector. If no font supports the sequence, the first font with the character wins. If none has it, the primary font supplies `.notdef`.
+- The fallback is therefore also asked about characters that the primary font has, if they are followed by a selector that it does not support. This happens once for each different sequence. If no font supports it, fonts that are loaded on demand are all loaded.
+- U+FE0E also turns off the color layers of the glyph, whether or not the font supports the sequence. The glyph is drawn from its own outline in the foreground color. A glyph without such an outline draws nothing. The selector does not make the search prefer fonts without color, so put a text font before the emoji font.
+- U+FE0F has no effect other than selecting a supported sequence. Without a font that lists it, the character looks as it does without a selector. Characters without a selector are not affected by any of this.
+- Selectors that do not directly follow a character are ignored and take up no space. This includes those at the start of the text, after an unpaired surrogate, and any after the first one. The next character still has the right index.
 
 ### Color glyphs
 
@@ -245,6 +281,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 | Glyph or layer | Color |
 | --- | --- |
 | Glyph without color layers, such as a letter | Foreground of `GlyphColors` |
+| Glyph with the selector U+FE0E for text presentation | Foreground of `GlyphColors` |
 | Layer with palette entry `0xFFFF` (`ColorLayer.FOREGROUND`) | Foreground of `GlyphColors` |
 | Any other layer | Entry of the selected palette, regardless of the foreground |
 
@@ -258,9 +295,9 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 ### Limitations
 
-Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Sequences of several code points, such as flags, skin tones and families, are not combined into one emoji.
+Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-There is no shaping, bidirectional reordering or line wrapping. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
+There is no shaping, bidirectional reordering or line wrapping. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -278,7 +315,7 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 | Action | Input |
 | --- | --- |
 | Switch between a single glyph and a line of text | `Single glyph` and `Text line` at the top right, or Ctrl+G and Ctrl+T |
-| Select a glyph | Type a character, a code point such as `U+1F600` or a glyph ID, then press Enter |
+| Select a glyph | Type a character, a code point such as `U+1F600`, a sequence such as `U+2764 U+FE0F` or a glyph ID, then press Enter |
 | Previous or next glyph ID | Alt+Left, Alt+Right |
 | Previous or next character in the font | Alt+Shift+Left, Alt+Shift+Right |
 | Zoom around the pointer | Mouse wheel |
@@ -294,6 +331,7 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The steps for each axis are those of `SubpixelPositioning`, and `Any` leaves the axis unrestricted. The offsets are the requested glyph origin. The panel shows it together with the resolved origin.
 - The overlays use the resolved origin and unhinted font units, so they line up with the mask at any fraction and zoom. The pixel grid, sample locations and crowded point indices need a sufficient zoom, which the canvas mentions when they are hidden.
 - The status line above the canvas tells when a character is missing and `.notdef` is shown instead, or when a glyph or font cannot be read. Fonts without a supported Unicode mapping, such as Wingdings, can be browsed by glyph ID.
+- A character can be followed by one [variation selector](#variation-selectors). The side panel tells whether the font lists the sequence. The selector is kept when you open another font or face, and dropped when you step to another glyph or character.
 - Sizes go up to 1024 pixels per em. Combinations of size and samples that would take too long are not rendered, but their overlays remain visible.
 
 ### Colors in the viewer
@@ -315,8 +353,8 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
 - `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Single glyphs are not affected.
 - `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
-- The side panel shows the character, glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows its points and bounds.
-- `Fallback font` in the side panel selects one additional font for characters that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
+- The side panel shows the character, its variation selector and whether the font lists this sequence, the glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows the points and bounds of exactly this glyph. It keeps the selector, so a glyph in text presentation stays without color.
+- `Fallback font` in the side panel selects one additional font for characters and variation sequences that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).

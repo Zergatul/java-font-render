@@ -45,6 +45,35 @@ final class TestFont {
         return this;
     }
 
+    /**
+     * Adds a character with a single variation selector to the character mapping, which has to exist already.
+     *
+     * @param glyphIds glyph for each selector from U+FE00 on, where 0 stands for the usual one of the character, and -1
+     *                 for a sequence that is not supported
+     */
+    TestFont variations(int codePoint, int... glyphIds) {
+        ByteBuffer characters = tables.get("cmap").duplicate();
+        int start = characters.limit() + 8;
+        int listsOffset = 10 + 11 * glyphIds.length;
+        ByteBuffer cmap = ByteBuffer.allocate(start + listsOffset + 9 * glyphIds.length);
+        cmap.putShort((short) 0).putShort((short) 2);
+        cmap.putShort((short) 0).putShort((short) 5).putInt(start);
+        cmap.putShort((short) 3).putShort((short) 10).putInt(20);
+        cmap.put(characters.position(12));
+        cmap.putShort((short) 14).putInt(cmap.capacity() - start).putInt(glyphIds.length);
+        for (int i = 0; i < glyphIds.length; i++) {
+            int list = listsOffset + 9 * i;
+            cmap.put((byte) 0).putShort((short) (0xFE00 + i));
+            cmap.putInt(glyphIds[i] == 0 ? list : 0).putInt(glyphIds[i] > 0 ? list : 0);
+            cmap.putInt(start + list, 1).putInt(start + list + 4, codePoint << 8);
+            if (glyphIds[i] > 0) {
+                cmap.putShort(start + list + 7, (short) glyphIds[i]);
+            }
+        }
+        tables.put("cmap", cmap.position(0));
+        return this;
+    }
+
     /** Adds a legacy kern table. Every pair is the left glyph ID, the right one and the adjustment. */
     TestFont kern(int... pairs) {
         int length = 14 + pairs.length * 2;

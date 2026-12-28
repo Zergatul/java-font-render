@@ -104,6 +104,13 @@ final class FontReader {
         return Byte.toUnsignedInt(data[index]) << 8 | Byte.toUnsignedInt(data[index + 1]);
     }
 
+    int readUInt24() throws FontFormatException {
+        int index = advance(3);
+        return Byte.toUnsignedInt(data[index]) << 16
+                | Byte.toUnsignedInt(data[index + 1]) << 8
+                | Byte.toUnsignedInt(data[index + 2]);
+    }
+
     int readInt16() throws FontFormatException {
         return (short) readUInt16();
     }

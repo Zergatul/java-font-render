@@ -1,12 +1,56 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
+import java.util.OptionalInt;
+
 /**
  * Interprets what the user types to select a glyph, and formats code points. The messages of exceptions are shown to
  * the user.
  */
 final class GlyphInput {
 
+    /**
+     * Character that the user entered.
+     *
+     * @param selector variation selector after it, or empty if there is none
+     */
+    record Input(int codePoint, OptionalInt selector) {}
+
     private GlyphInput() {}
+
+    /**
+     * Accepts everything that {@link #parseCodePoint} does, optionally followed by a variation selector. The selector
+     * has to be in the same notation as the character, such as {@code U+2764 U+FE0F}.
+     *
+     * @throws IllegalArgumentException if the text is anything else
+     */
+    static Input parseCharacter(String text) {
+        for (String characters : new String[] { text, text.strip() }) { // A space can also be the character.
+            int[] codePoints = characters.length() > 4 ? new int[0] : characters.codePoints().toArray();
+            if (codePoints.length == 2 && isSequence(codePoints[0], codePoints[1])) {
+                return new Input(checkScalar(codePoints[0]), OptionalInt.of(codePoints[1]));
+            }
+        }
+        String[] parts = text.strip().split("\\s+", 3);
+        if (parts.length == 2 && isNotation(parts[0]) && isNotation(parts[1])) {
+            int codePoint = parseCodePoint(parts[0]);
+            int selector = parseCodePoint(parts[1]);
+            if (!isSequence(codePoint, selector)) {
+                throw new IllegalArgumentException(
+                        "Only a variation selector such as U+FE0F can follow the character.");
+            }
+            return new Input(codePoint, OptionalInt.of(selector));
+        }
+        return new Input(parseCodePoint(text), OptionalInt.empty());
+    }
+
+    private static boolean isSequence(int codePoint, int selector) {
+        return Variation.isSelector(selector) && !Variation.isSelector(codePoint);
+    }
+
+    private static boolean isNotation(String text) {
+        return text.regionMatches(true, 0, "U+", 0, 2);
+    }
 
     /**
      * Accepts a single character, including a space, or a code point such as {@code U+1F600}.
@@ -24,7 +68,7 @@ final class GlyphInput {
         if (isSingleCodePoint(stripped)) {
             return checkScalar(stripped.codePointAt(0));
         }
-        if (stripped.regionMatches(true, 0, "U+", 0, 2)) {
+        if (isNotation(stripped)) {
             String digits = stripped.substring(2);
             if (!digits.matches("[0-9A-Fa-f]{1,8}")) {
                 throw new IllegalArgumentException("Enter hexadecimal digits after U+, for example U+1F600.");
@@ -38,7 +82,7 @@ final class GlyphInput {
         int count = stripped.codePointCount(0, stripped.length());
         throw new IllegalArgumentException(count == 0
                 ? "Enter one character or a code point such as U+1F600."
-                : "This is a sequence of " + count + " code points. Enter only one.");
+                : "This is a sequence of " + count + " code points. Enter one, or one with a variation selector.");
     }
 
     /** Accepts a decimal glyph ID that exists in the font. */
@@ -55,6 +99,33 @@ final class GlyphInput {
 
     static String format(int codePoint) {
         return String.format("U+%04X", codePoint);
+    }
+
+    /** Formats a character together with its variation selector. */
+    static String format(int codePoint, Optional<Variation> variation) {
+        return format(codePoint) + variation.map(value -> " " + format(value.selector())).orElse("");
+    }
+
+    /** Returns the character with its variation selector, or only the code points if it cannot be shown. */
+    static String describe(int codePoint, Optional<Variation> variation) {
+        return isPrintable(codePoint)
+                ? toString(codePoint, variation) + " " + format(codePoint, variation)
+                : format(codePoint, variation);
+    }
+
+    static String toString(int codePoint, Optional<Variation> variation) {
+        return Character.toString(codePoint)
+                + variation.map(value -> Character.toString(value.selector())).orElse("");
+    }
+
+    /** Explains what the font of the glyph makes of a variation selector. */
+    static String explain(Variation variation) {
+        String support = switch (variation.support()) {
+            case DEFAULT -> "The font lists this sequence with the usual glyph.";
+            case ALTERNATE -> "The font lists this sequence with its own glyph.";
+            case UNSUPPORTED -> "The font does not list this sequence, so this is the glyph without the selector.";
+        };
+        return variation.isText() ? support + " Text presentation does not use color layers." : support;
     }
 
     /** Returns the character and its code point, or only the latter if the character cannot be shown. */
