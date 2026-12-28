@@ -103,7 +103,7 @@ final class GlyphPainter extends CanvasPainter {
         }
     }
 
-    private void paintAdvance(GlyphMetrics metrics) {
+    private void paintAdvance(InstanceMetrics metrics) {
         double x = screenX(metrics.advanceWidth());
         paintLine(new Line2D.Double(x, 0, x, height), Overlay.ADVANCE.color, dashed(1.25f, 6));
         if (x > 0 && x < width) {

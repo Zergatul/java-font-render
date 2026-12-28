@@ -91,7 +91,7 @@ class ViewerFontTest {
         assertEquals("simple", square.kind());
         assertEquals(Optional.of(new OutlineBounds(100, -200, 600, 300)), square.bounds());
         assertEquals(Optional.of(new GlyphBounds(100, -200, 600, 300)), square.declaredBounds());
-        assertEquals(Optional.of(new GlyphMetrics(600, 0)), square.metrics());
+        assertEquals(new GlyphMetrics(600, 0), square.metrics().orElseThrow().values());
 
         GlyphData empty = font.glyph(1);
         assertEquals("empty", empty.kind());

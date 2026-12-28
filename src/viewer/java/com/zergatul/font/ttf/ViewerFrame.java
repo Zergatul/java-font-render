@@ -801,12 +801,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 : glyph.outline().contourCount() == 0 ? "no contours"
                 : count(glyph.outline().contourCount(), "contour") + "  ·  "
                         + count(glyph.outline().pointCount(), "point");
-        String advance = glyph.metrics()
-                .map(metrics -> String.format(Locale.US, "%s %,d units (%.2f px)", glyph.advanceLabel(),
-                        metrics.advanceWidth(), metrics.advanceWidth() * render.scale()))
-                .orElse("no supported metrics");
         return "Glyph " + glyph.glyphId() + (render.isColored() ? "" : "  ·  " + glyph.kind())
-                + "  ·  " + shape + "  ·  " + advance;
+                + "  ·  " + shape + "  ·  " + glyph.describeMetrics(render.scale());
     }
 
     private static String count(int count, String noun) {

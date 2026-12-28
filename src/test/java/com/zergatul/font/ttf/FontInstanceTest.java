@@ -8,15 +8,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 import static com.zergatul.font.ttf.CffFaceTest.path;
 import static com.zergatul.font.ttf.ItemVariationStoreTest.coordinates;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Outlines of a {@link FontFace} for other settings than the default ones. */
+/** Outlines and metrics of a {@link FontFace} for other settings than the default ones. */
 class FontInstanceTest {
 
     private static final Axis WEIGHT = new Axis("wght", 100, 400, 900, 0, 256);
@@ -25,9 +27,10 @@ class FontInstanceTest {
     private static final VariationSettings BOLD = VariationSettings.DEFAULT.with("wght", 900);
 
     /** One region for each end of the weight, and one for the least width. */
-    private static final byte[] STORE = Cff2Builder.store(2, new double[][] {
+    private static final double[][] REGIONS = {
             { 0, 1, 1, 0, 0, 0 }, { -1, -1, 0, 0, 0, 0 }, { 0, 0, 0, -1, -1, 0 },
-    }, new int[] { 0, 1, 2 });
+    };
+    private static final byte[] STORE = Cff2Builder.store(2, REGIONS, new int[] { 0, 1, 2 });
 
     /** A box with a width of 100. It is 200 at the greatest weight, 60 at the least one, and 50 less if narrow. */
     private static final String BOX = "0 0 rmoveto 100 100 -40 -50 1 blend hlineto 200 vlineto "
@@ -124,13 +127,180 @@ class FontInstanceTest {
         }
     }
 
-    /** Advance widths and everything else that does not come from an instance stay as they are. */
+    // Metrics
+
+    /**
+     * Adjusts glyph 0, whose advance width is 500 by default. The maximum weight adds 100 to it and 30 to its left side
+     * bearing, the least weight subtracts 41 and 5, and the least width 51. The right side bearing changes by 7 at the
+     * greatest weight.
+     */
+    private static byte[] hvar() {
+        byte[] lists = VariationBuilder.store(2, REGIONS,
+                VariationBuilder.list(0, new int[] { 0, 1, 2 }, new int[] { 100, -41, -51 }),
+                VariationBuilder.list(0, new int[] { 0, 1 }, new int[] { 30, -5 }, new int[] { 7, 0 }));
+        return VariationBuilder.hvar(lists, VariationBuilder.map(0, 1, 4, new int[] { 0, 0 }),
+                VariationBuilder.map(0, 1, 4, new int[] { 1, 0 }), VariationBuilder.map(0, 1, 4, new int[] { 1, 1 }));
+    }
+
     @Test
-    void metricsAreThoseOfTheDefaultInstance() throws FontFormatException {
-        FontFace face = FontFaceTest.face(tables());
-        assertEquals(face.metrics(0), face.metrics(face.instance(BOLD).outline(0)));
-        assertEquals(DEFAULT_PATH,
-                path(TextLine.layOut(new ScaledFont(face, 10), "?").glyphs().getFirst().outline()));
+    void metricsAreInterpolated() throws FontFormatException {
+        FontFace face = FontFaceTest.face(tables("HVAR", hvar()));
+        assertEquals(Optional.empty(), face.advanceVariationProblem());
+        assertMetrics(600, 30, 7, face, BOLD);
+        assertMetrics(550, 15, 3.5, face, VariationSettings.DEFAULT.with("wght", 650));
+        assertMetrics(459, -5, 0, face, VariationSettings.DEFAULT.with("wght", 100));
+        assertMetrics(549, 30, 7, face, BOLD.with("wdth", 50));
+        // A tie goes to the greater number, also below 0: 500 - 20.5, 0 - 2.5 and 500 - 25.5
+        assertMetrics(480, -2, 0, face, VariationSettings.DEFAULT.with("wght", 250));
+        assertMetrics(475, 0, 0, face, VariationSettings.DEFAULT.with("wdth", 75));
+        // The default instance is not affected, and neither is the face.
+        assertMetrics(500, 0, 0, face, VariationSettings.DEFAULT);
+        assertEquals(Optional.of(new GlyphMetrics(500, 0)), face.metrics(0));
+        assertEquals(Optional.of(new GlyphMetrics(500, 0)), face.metrics(face.instance(BOLD).outline(0)));
+        for (int glyphId : new int[] { -1, 1 }) {
+            assertThrows(IndexOutOfBoundsException.class, () -> face.instance(BOLD).metrics(glyphId));
+        }
+    }
+
+    /** The metrics of a face have to stay the same, even if there are deltas that always apply. */
+    @Test
+    void defaultMetricsAreThoseInTheFont() throws FontFormatException {
+        byte[] store = VariationBuilder.store(2, new double[][] { new double[6] },
+                VariationBuilder.list(0, new int[] { 0 }, new int[] { 9 }));
+        FontFace face = FontFaceTest.face(tables("HVAR", VariationBuilder.hvar(store)));
+        assertEquals(500, metrics(face, VariationSettings.DEFAULT).advanceWidth());
+        assertEquals(509, metrics(face, BOLD).advanceWidth());
+    }
+
+    @Test
+    void metricsStayInTheirRange() throws FontFormatException {
+        int[][] deltas = {
+                { -501, -32769 }, { 65035, 32767 }, { 65036, 32768 }, { Integer.MAX_VALUE, Integer.MIN_VALUE } };
+        int[][] expected = { { 0, -32768 }, { 65535, 32767 }, { 65535, 32767 }, { 65535, -32768 } };
+        for (int i = 0; i < deltas.length; i++) {
+            byte[] store = VariationBuilder.store(2, REGIONS, VariationBuilder.list(VariationBuilder.LONG_WORDS | 1,
+                    new int[] { 0 }, new int[] { deltas[i][0] }, new int[] { deltas[i][1] }));
+            FontFace face = FontFaceTest.face(tables("HVAR", VariationBuilder.hvar(
+                    store, null, VariationBuilder.map(0, 1, 1, new int[] { 0, 1 }))));
+            assertEquals(new GlyphMetrics(expected[i][0], expected[i][1]), metrics(face, BOLD).values());
+        }
+    }
+
+    @Test
+    void bearingsAreOptional() throws FontFormatException {
+        byte[] store = VariationBuilder.store(2, REGIONS, VariationBuilder.list(0, new int[] { 0 }, new int[] { 100 }));
+        FontFace face = FontFaceTest.face(tables("HVAR", VariationBuilder.hvar(store)));
+        assertEquals(Optional.empty(), face.advanceVariationProblem());
+        assertEquals(new InstanceMetrics(new GlyphMetrics(600, 0), Optional.empty(),
+                Optional.of("the font has no variations of left side bearings"), OptionalDouble.empty()),
+                metrics(face, BOLD));
+        assertEquals(InstanceMetrics.ofDefault(new GlyphMetrics(500, 0)), metrics(face, VariationSettings.DEFAULT));
+    }
+
+    /** Neither the outlines nor the default instance need them. */
+    @Test
+    void unusableAdjustmentsLeaveTheDefaultMetrics() throws FontFormatException {
+        byte[] wrongAxes = VariationBuilder.hvar(VariationBuilder.store(1, new double[][] { { 0, 1, 1 } }));
+        byte[] brokenMap = VariationBuilder.hvar(VariationBuilder.store(2, REGIONS), new byte[] { 0, 0, 0, 0 });
+        Map<String, byte[]> problems = new LinkedHashMap<>();
+        problems.put("the font has no 'HVAR' table", null);
+        problems.put("table 'HVAR'", new byte[0]);
+        problems.put("unsupported version 2.0", ByteBuffer.wrap(hvar()).putShort(0, (short) 2).array());
+        problems.put("there are regions for 1 axes, but the font has 2", wrongAxes);
+        problems.put("map of advance widths", brokenMap);
+        for (var problem : problems.entrySet()) {
+            Map<String, byte[]> tables = tables();
+            if (problem.getValue() != null) {
+                tables.put("HVAR", problem.getValue());
+            }
+            FontFace face = FontFaceTest.face(tables);
+            assertTrue(face.advanceVariationProblem().orElseThrow().contains(problem.getKey()));
+            assertEquals(box(200), select(face, BOLD));
+            InstanceMetrics metrics = metrics(face, BOLD);
+            assertEquals(new GlyphMetrics(500, 0), metrics.values());
+            assertEquals(face.advanceVariationProblem(), metrics.advanceProblem());
+            assertTrue(metrics.leftSideBearingProblem().isPresent());
+            assertEquals(OptionalDouble.empty(), metrics.rightSideBearingDelta());
+            assertMetrics(500, 0, 0, face, VariationSettings.DEFAULT);
+        }
+    }
+
+    @Test
+    void malformedAdjustmentsOnlyAffectTheirGlyphs() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        tables.putAll(CffFaceTest.tables(
+                1000, "CFF2", 3, Cff2FaceTest.builder(BOX, MALFORMED, BOX).store(STORE).build()));
+        tables.put("HVAR", VariationBuilder.hvar(VariationBuilder.store(2, REGIONS,
+                        VariationBuilder.list(0, new int[] { 9 }, new int[] { 1 }),
+                        VariationBuilder.list(0, new int[] { 0 }, new int[] { 10 })),
+                VariationBuilder.map(0, 1, 4, new int[] { 0, 0 }, new int[] { 1, 0 }, new int[] { 1, 0 }),
+                VariationBuilder.map(0, 1, 4, new int[] { 1, 0 }, new int[] { 0, 0 }, new int[] { 1, 0 })));
+        FontFace face = FontFaceTest.face(tables);
+        assertEquals(Optional.empty(), face.advanceVariationProblem());
+        FontInstance bold = face.instance(BOLD);
+        InstanceMetrics first = bold.metrics(0).orElseThrow();
+        assertEquals(new GlyphMetrics(500, 10), first.values()); // The bearing is not affected.
+        assertTrue(first.advanceProblem().orElseThrow().contains("region 9 does not exist"));
+        assertEquals(Optional.empty(), first.leftSideBearingProblem());
+        InstanceMetrics second = bold.metrics(1).orElseThrow(); // CFF outlines are not read.
+        assertEquals(new GlyphMetrics(610, -10), second.values());
+        assertTrue(second.leftSideBearingProblem().orElseThrow().contains("region 9 does not exist"));
+        assertEquals(new GlyphMetrics(710, 30), bold.metrics(2).orElseThrow().values());
+        assertEquals(bold.metrics(2), bold.metrics(bold.outline(2)));
+    }
+
+    @Test
+    void adjustmentsNeedMetricsAndAxes() throws FontFormatException {
+        Map<String, byte[]> tables = tables("HVAR", hvar());
+        tables.remove("hmtx");
+        FontFace face = FontFaceTest.face(tables);
+        assertEquals(Optional.of("the font has no usable horizontal metrics"), face.advanceVariationProblem());
+        assertEquals(Optional.empty(), face.instance(BOLD).metrics(0));
+        assertEquals(Optional.empty(), face.instance(BOLD).metrics(face.instance(BOLD).outline(0)));
+
+        tables = tables("HVAR", hvar());
+        tables.remove("fvar");
+        face = FontFaceTest.face(tables);
+        assertEquals(Optional.empty(), face.advanceVariationProblem());
+        assertMetrics(500, 0, 0, face, BOLD);
+    }
+
+    /** The adjustment is that of the component, too. Its outline does not vary, but the metrics can. */
+    @Test
+    void componentsProvideAdjustedMetrics() throws FontFormatException {
+        Map<String, byte[]> tables = FontFaceTest.trueType();
+        tables.put("fvar", FvarTableTest.table(false, List.of(WEIGHT)));
+        tables.put("HVAR", VariationBuilder.hvar(VariationBuilder.store(1, new double[][] { { 0, 1, 1 } },
+                VariationBuilder.list(0, new int[] { 0 }, new int[] { 1 }, new int[] { 2 }, new int[] { 3 },
+                        new int[] { 4 }))));
+        FontInstance bold = FontFaceTest.face(tables).instance(BOLD);
+        assertEquals(602, bold.metrics(1).orElseThrow().advanceWidth());
+        assertEquals(703, bold.metrics(2).orElseThrow().advanceWidth());
+        assertEquals(602, bold.metrics(3).orElseThrow().advanceWidth());
+        assertEquals(bold.metrics(3), bold.metrics(bold.outline(3)));
+        assertThrows(FontFormatException.class, () -> bold.metrics(4));
+    }
+
+    @Test
+    void linesUseTheDefaultInstance() throws FontFormatException {
+        FontFace face = FontFaceTest.face(tables("HVAR", hvar()));
+        face.instance(BOLD);
+        TextLine.LineGlyph glyph = TextLine.layOut(new ScaledFont(face, 10), "?").glyphs().getFirst();
+        assertEquals(DEFAULT_PATH, path(glyph.outline()));
+        assertEquals(500, glyph.advanceWidth());
+    }
+
+    private static InstanceMetrics metrics(FontFace face, VariationSettings settings) throws FontFormatException {
+        return face.instance(settings).metrics(0).orElseThrow();
+    }
+
+    private static void assertMetrics(int advanceWidth, int bearing, double rightSideBearingDelta, FontFace face,
+                                      VariationSettings settings) throws FontFormatException {
+        InstanceMetrics expected = new InstanceMetrics(new GlyphMetrics(advanceWidth, bearing), Optional.empty(),
+                Optional.empty(), OptionalDouble.of(rightSideBearingDelta));
+        FontInstance instance = face.instance(settings);
+        assertEquals(expected, instance.metrics(0).orElseThrow());
+        assertEquals(expected, instance.metrics(instance.outline(0)).orElseThrow());
     }
 
     // Errors
@@ -285,6 +455,12 @@ class FontInstanceTest {
         Map<String, byte[]> tables = CffFaceTest.tables(
                 1000, "CFF2", 1, Cff2FaceTest.builder(BOX).store(STORE).build());
         tables.put("fvar", FvarTableTest.table(false, List.of(WEIGHT, WIDTH)));
+        return tables;
+    }
+
+    private static Map<String, byte[]> tables(String tag, byte[] table) {
+        Map<String, byte[]> tables = tables();
+        tables.put(tag, table);
         return tables;
     }
 

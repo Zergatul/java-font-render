@@ -6,12 +6,17 @@ import org.junit.jupiter.api.Test;
 import javax.swing.JSlider;
 import javax.swing.JTextArea;
 import java.awt.Component;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Queue;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,6 +54,89 @@ class VariableGlyphTest {
         assertEquals(font.render(1, SETTINGS).bounds(),
                 font.render(font.selectGlyph(1), DEFAULT, SETTINGS).bounds());
     }
+
+    // Metrics
+
+    @Test
+    void axesCanChangeSpacingAlone() throws FontFormatException {
+        for (TestFont builder : List.of(new TestFont(), new TestFont().cff("CFF2"))) {
+            ViewerFont font = builder.axes(TestFont.AXES).hvar(true).open();
+            assertTrue(font.axes().isAdjustable());
+            assertTrue(font.axes().effect().contains("outline stays fixed"));
+            GlyphSelection glyph = font.selectGlyph(0);
+            GlyphRender regular = font.render(glyph, DEFAULT, SETTINGS);
+            GlyphRender bold = font.render(glyph, BOLD, SETTINGS);
+            assertEquals(regular.bounds(), bold.bounds());
+            assertEquals(600, regular.glyph().metrics().orElseThrow().advanceWidth());
+            assertEquals(750, bold.glyph().metrics().orElseThrow().advanceWidth());
+        }
+    }
+
+    @Test
+    void metricsBelongToTheSelectedInstance() throws FontFormatException {
+        ViewerFont font = TestFont.variable().hvar(true).open();
+        GlyphSelection glyph = font.selectCodePoint('a');
+        assertEquals("advance 600 units (60.00 px)  ·  left side bearing 0 units",
+                describe(font.render(glyph, SETTINGS)));
+        GlyphRender bold = font.render(glyph, BOLD, SETTINGS);
+        assertEquals("advance 750 units (75.00 px)  ·  left side bearing 20 units", describe(bold));
+        assertEquals("advance", bold.glyph().advanceLabel());
+        assertEquals("advance 625 units (62.50 px)  ·  left side bearing 10 units", // 600 + 75 - 50.5
+                describe(font.render(glyph, List.of(650.0, 75.0), SETTINGS)));
+        assertEquals(76, bold.viewArea().xMax()); // The advance is wider than the outline, and there is a margin of 1.
+        assertEquals(600, font.glyph(1).metrics().orElseThrow().advanceWidth());
+        // Lines are not affected.
+        assertEquals(60, font.renderText("a", SETTINGS).line().line().advanceWidth(), 1e-9);
+    }
+
+    @Test
+    void defaultMetricsAreExplained() throws FontFormatException {
+        TestFont withoutBearings = TestFont.variable().hvar(false);
+        GlyphRender render = render(withoutBearings.open(), 'a', BOLD, SETTINGS);
+        assertEquals("advance 750 units (75.00 px)  ·  default left side bearing 0 units", describe(render));
+
+        render = render(TestFont.variable().open(), 'a', BOLD, SETTINGS);
+        assertEquals("default advance 600 units (60.00 px)  ·  default left side bearing 0 units"
+                + "  ·  the font has no 'HVAR' table", describe(render));
+
+        TestFont broken = TestFont.variable().hvar(true);
+        broken.tables.put("HVAR", ByteBuffer.allocate(20).putInt(0, 0x00020000));
+        render = render(broken.open(), 'a', BOLD, SETTINGS);
+        assertEquals("default advance", render.glyph().advanceLabel());
+        assertTrue(describe(render).endsWith("unsupported version 2.0"), describe(render));
+        assertEquals(200, render.bounds().orElseThrow().xMax()); // The outline is still that of the instance.
+        assertEquals("advance 600 units (60.00 px)  ·  left side bearing 0 units",
+                describe(render(broken.open(), 'a', DEFAULT, SETTINGS)));
+
+        assertEquals("no supported metrics", describe(render(withoutMetrics().open(), 'a', BOLD, SETTINGS)));
+    }
+
+    @Test
+    void advanceIsPaintedWhereTheInstanceEnds() throws FontFormatException {
+        for (boolean isAdjusted : new boolean[] { true, false }) {
+            TestFont font = isAdjusted ? TestFont.variable().hvar(false) : TestFont.variable();
+            GlyphRender render = render(font.open(), 'a', BOLD, SETTINGS);
+            BufferedImage image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = image.createGraphics();
+            graphics.setColor(Theme.PAPER);
+            graphics.fillRect(0, 0, 400, 200);
+            GlyphPainter.paint(
+                    graphics, 400, 200, new Viewport(2, 20, 150), render, EnumSet.of(Overlay.ADVANCE), null);
+            graphics.dispose();
+            for (int advance : new int[] { 60, 75 }) { // in pixels, which are twice as large on the screen
+                int x = 20 + 2 * advance;
+                boolean isPainted = IntStream.range(60, 200).anyMatch(y -> IntStream.of(x - 1, x)
+                        .anyMatch(column -> image.getRGB(column, y) != Theme.PAPER.getRGB()));
+                assertEquals(isAdjusted == (advance == 75), isPainted, "advance " + advance);
+            }
+        }
+    }
+
+    private static String describe(GlyphRender render) {
+        return render.glyph().describeMetrics(render.scale());
+    }
+
+    // Outlines
 
     @Test
     void controlPointsMoveWithTheOutline() throws FontFormatException {

@@ -172,7 +172,7 @@ record GlyphRender(
      */
     @Override
     public OutlineBounds viewArea() {
-        double advance = scale * glyph.metrics().map(GlyphMetrics::advanceWidth).orElse(0);
+        double advance = scale * glyph.metrics().map(InstanceMetrics::advanceWidth).orElse(0);
         double xMin = 0;
         double xMax = advance;
         double yMin = 0;

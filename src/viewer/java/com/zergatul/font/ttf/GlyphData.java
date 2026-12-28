@@ -1,6 +1,7 @@
 package com.zergatul.font.ttf;
 
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -8,12 +9,12 @@ import java.util.Optional;
  *
  * @param instance       instance of the font that the outline belongs to, or empty if it does not come from a font
  * @param declaredBounds bounds from the glyph header, or empty if the glyph has no data. Only TrueType glyphs have one.
- * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones. They are those of the
- *                       default instance, even if the outline is from another one.
+ * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones. They are for the
+ *                       same instance, unless the font cannot adjust them.
  */
 record GlyphData(
         Optional<FontInstance> instance, int glyphId, String kind, FaceOutline outline, Optional<OutlineBounds> bounds,
-        Optional<GlyphBounds> declaredBounds, Optional<GlyphMetrics> metrics, GlyphPoints points,
+        Optional<GlyphBounds> declaredBounds, Optional<InstanceMetrics> metrics, GlyphPoints points,
         ImpliedPoints impliedPoints) {
 
     /** On-curve points that a TrueType font leaves out between consecutive off-curve points. */
@@ -81,11 +82,30 @@ record GlyphData(
             FontInstance instance, int glyphId, String kind, FaceOutline outline,
             Optional<GlyphBounds> declaredBounds) {
         return new GlyphData(Optional.of(instance), glyphId, kind, outline, outline.bounds(), declaredBounds,
-                instance.face().metrics(outline), GlyphPoints.of(outline), ImpliedPoints.of(outline));
+                instance.metrics(outline), GlyphPoints.of(outline), ImpliedPoints.of(outline));
     }
 
-    /** Names the advance width, which does not belong to the outline if this is not the default instance. */
+    /** Names the advance width, which can belong to the default instance although the outline does not. */
     String advanceLabel() {
-        return instance.isEmpty() || instance.get().coordinates().isDefault() ? "advance" : "default advance";
+        return metrics.flatMap(InstanceMetrics::advanceProblem).isEmpty() ? "advance" : "default advance";
+    }
+
+    /**
+     * Describes the metrics. The label of each value tells if it belongs to the default instance although the outline
+     * does not. The reason follows for the advance width. For the left side bearing, it is usually the same or that the
+     * font has no such data, which is common.
+     *
+     * @param scale pixels per font unit
+     */
+    String describeMetrics(double scale) {
+        if (metrics.isEmpty()) {
+            return "no supported metrics";
+        }
+        InstanceMetrics metrics = this.metrics.get();
+        return String.format(Locale.US, "%s %,d units (%.2f px)  ·  %s %,d units",
+                advanceLabel(), metrics.advanceWidth(), metrics.advanceWidth() * scale,
+                metrics.leftSideBearingProblem().isEmpty() ? "left side bearing" : "default left side bearing",
+                metrics.leftSideBearing())
+                + metrics.advanceProblem().map(problem -> "  ·  " + problem).orElse("");
     }
 }

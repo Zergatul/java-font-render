@@ -1,25 +1,49 @@
 package com.zergatul.font.ttf;
 
+import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 /**
- * Outlines of a face at one position in its design space, see {@link FontFace#instance(VariationSettings)}. It is
- * immutable and does not affect the face or its other instances. Everything that does not depend on the glyph is
- * calculated once, so keep the instance for drawing several of them.
+ * Outlines and horizontal metrics of a face at one position in its design space, see
+ * {@link FontFace#instance(VariationSettings)}. It is immutable and does not affect the face or its other instances.
+ * Everything that does not depend on the glyph is calculated once, so keep the instance for drawing several of them.
  *
- * <p>Only outlines vary so far. Metrics, kerning and lines of text come from the face and are those of the default
- * instance, so advance widths do not have to fit these outlines.
+ * <p>Line metrics, kerning and lines of text do not vary so far. They come from the face and are those of the default
+ * instance.
  */
 final class FontInstance {
 
     private final FontFace face;
     private final NormalizedCoordinates coordinates;
     private final Optional<CharStringTable> charStrings; // unless the outlines are those of the face itself
+    private final Optional<HvarTable> hvar;
+    private final Optional<RegionScalars> metricScalars; // for the table
 
-    FontInstance(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings) {
+    private FontInstance(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
+                         Optional<HvarTable> hvar, Optional<RegionScalars> metricScalars) {
         this.face = face;
         this.coordinates = coordinates;
         this.charStrings = charStrings;
+        this.hvar = hvar;
+        this.metricScalars = metricScalars;
+    }
+
+    /** Creates the default instance, where everything comes from the face. */
+    static FontInstance ofDefault(FontFace face, NormalizedCoordinates coordinates) {
+        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    /**
+     * Creates another instance.
+     *
+     * @param charStrings outlines at this position, or empty if they do not vary
+     * @param hvar        adjustments of the metrics, or empty if the font has no usable ones
+     */
+    static FontInstance of(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
+                           Optional<HvarTable> hvar) throws FontFormatException {
+        return new FontInstance(face, coordinates, charStrings, hvar,
+                hvar.isPresent() ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty());
     }
 
     FontFace face() {
@@ -41,5 +65,73 @@ final class FontInstance {
     FaceOutline outline(int glyphId) throws FontFormatException {
         return charStrings.isPresent()
                 ? CffGlyphOutline.read(charStrings.get(), glyphId, face.unitsPerEm()) : face.outline(glyphId);
+    }
+
+    /**
+     * Returns the horizontal metrics of a glyph, or empty if the font has no usable ones. As for
+     * {@link FontFace#metrics(int)}, a component of a composite glyph can provide them, while CFF outlines are not
+     * read.
+     *
+     * <p>Values are rounded to whole units, where a tie goes to the greater number, and are limited to the range that
+     * {@code hmtx} can have. If the font cannot adjust one of them, or if its data for this glyph is malformed, the
+     * result has the value of the default instance and the reason. See {@link InstanceMetrics}.
+     *
+     * @throws FontFormatException       if the font has metrics, but the TrueType glyph is malformed
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    Optional<InstanceMetrics> metrics(int glyphId) throws FontFormatException {
+        Objects.checkIndex(glyphId, face.numGlyphs());
+        return face.hasMetrics() ? ownMetrics(face.metricsGlyphId(glyphId)) : Optional.empty();
+    }
+
+    /** Returns the same as {@link #metrics(int)} for an outline of this instance that is already known. */
+    Optional<InstanceMetrics> metrics(FaceOutline outline) {
+        return ownMetrics(outline.metricsGlyphId());
+    }
+
+    private Optional<InstanceMetrics> ownMetrics(int glyphId) {
+        return face.ownMetrics(glyphId).map(defaults ->
+                coordinates.isDefault() ? InstanceMetrics.ofDefault(defaults) : adjust(defaults, glyphId));
+    }
+
+    private InstanceMetrics adjust(GlyphMetrics defaults, int glyphId) {
+        if (hvar.isEmpty()) {
+            Optional<String> problem = face.advanceVariationProblem();
+            return new InstanceMetrics(defaults, problem, problem, OptionalDouble.empty());
+        }
+        HvarTable table = hvar.get();
+        RegionScalars scalars = metricScalars.orElseThrow();
+        int advanceWidth = defaults.advanceWidth();
+        Optional<String> advanceProblem = Optional.empty();
+        try {
+            advanceWidth = add(advanceWidth, table.advanceWidthDelta(glyphId, scalars), 0, 0xFFFF);
+        } catch (FontFormatException e) {
+            advanceProblem = Optional.of(e.getMessage());
+        }
+        int leftSideBearing = defaults.leftSideBearing();
+        Optional<String> bearingProblem = Optional.empty();
+        try {
+            OptionalDouble delta = table.leftSideBearingDelta(glyphId, scalars);
+            if (delta.isPresent()) {
+                leftSideBearing = add(leftSideBearing, delta.getAsDouble(), Short.MIN_VALUE, Short.MAX_VALUE);
+            } else {
+                bearingProblem = Optional.of("the font has no variations of left side bearings");
+            }
+        } catch (FontFormatException e) {
+            bearingProblem = Optional.of(e.getMessage());
+        }
+        OptionalDouble rightSideBearingDelta;
+        try {
+            rightSideBearingDelta = table.rightSideBearingDelta(glyphId, scalars);
+        } catch (FontFormatException _) {
+            rightSideBearingDelta = OptionalDouble.empty();
+        }
+        return new InstanceMetrics(new GlyphMetrics(advanceWidth, leftSideBearing), advanceProblem, bearingProblem,
+                rightSideBearingDelta);
+    }
+
+    /** Only rounds the difference, because the sum could already be rounded to a tie. */
+    private static int add(int value, double delta, int min, int max) {
+        return Math.clamp(value + Math.round(delta), min, max);
     }
 }

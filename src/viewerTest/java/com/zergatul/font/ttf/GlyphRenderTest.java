@@ -30,7 +30,8 @@ class GlyphRenderTest {
     private static GlyphData glyph(boolean[] onCurve, double[] xs, double[] ys) {
         GlyphOutline outline = new GlyphOutline(new int[] { xs.length - 1 }, onCurve, xs, ys, false, 0);
         return new GlyphData(Optional.empty(), 5, "simple", outline, outline.bounds(), Optional.empty(),
-                Optional.of(new GlyphMetrics(3, 0)), GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
+                Optional.of(InstanceMetrics.ofDefault(new GlyphMetrics(3, 0))), GlyphPoints.of(outline),
+                GlyphData.ImpliedPoints.of(outline));
     }
 
     @Test

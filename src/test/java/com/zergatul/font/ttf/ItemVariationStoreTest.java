@@ -8,9 +8,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 
 import static com.zergatul.font.ttf.CffIndexTest.bytes;
+import static com.zergatul.font.ttf.VariationBuilder.LONG_WORDS;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ItemVariationStoreTest {
@@ -114,7 +116,7 @@ class ItemVariationStoreTest {
     }
 
     @Test
-    void deltasOfOtherTablesAreIgnored() throws FontFormatException {
+    void listsForCff2IgnoreTheNumberOfDeltaSets() throws FontFormatException {
         byte[] data = Cff2Builder.store(1, REGIONS, new int[] { 0, 1 });
         data[data.length - 10 + 1] = 7; // number of items
         data[data.length - 10 + 3] = 2; // number of deltas with 16 bits
@@ -198,6 +200,112 @@ class ItemVariationStoreTest {
         }
         assertTrue(accepted > 1000 && accepted < 20_000, accepted + " were accepted");
     }
+
+    // Delta sets
+
+    @Test
+    void readsAllSizesOfDeltas() throws FontFormatException {
+        int[] three = { 0, 1, 2 };
+        ItemVariationStore store = read(VariationBuilder.store(1, REGIONS,
+                VariationBuilder.list(0, three, new int[] { 127, -128, -1 }, new int[] { 0, 1, 2 }),
+                VariationBuilder.list(2, three, new int[] { 32767, -32768, -128 }, new int[] { -1, 1, 5 }),
+                VariationBuilder.list(3, three, new int[] { 300, -300, 129 }),
+                VariationBuilder.list(LONG_WORDS, three, new int[] { 32767, -32768, -1 }),
+                VariationBuilder.list(LONG_WORDS | 1, three, new int[] { Integer.MIN_VALUE, -32768, 200 },
+                        new int[] { Integer.MAX_VALUE, 1, -1 }),
+                VariationBuilder.list(0, new int[0], new int[0], new int[0])));
+        assertDeltas(store, 0, 0, 127, -128, -1);
+        assertDeltas(store, 0, 1, 0, 1, 2);
+        assertDeltas(store, 1, 0, 32767, -32768, -128);
+        assertDeltas(store, 1, 1, -1, 1, 5);
+        assertDeltas(store, 2, 0, 300, -300, 129);
+        assertDeltas(store, 3, 0, 32767, -32768, -1);
+        assertDeltas(store, 4, 0, Integer.MIN_VALUE, -32768, 200);
+        assertDeltas(store, 4, 1, Integer.MAX_VALUE, 1, -1);
+        assertDeltas(store, 5, 1);
+        assertArrayEquals(three, store.regions(4)); // They do not depend on the deltas.
+    }
+
+    @Test
+    void deltasAreScaledAndAddedUp() throws FontFormatException {
+        double[][] regions = { { 0, 1, 1 }, { 0, 0.5, 1 }, { -1, -1, 0 } };
+        ItemVariationStore store = read(VariationBuilder.store(1, regions,
+                VariationBuilder.list(1, new int[] { 2, 0, 1, 0 }, new int[] { 1000, 10, -7, 1 }),
+                VariationBuilder.list(LONG_WORDS | 2, new int[] { 0, 1 },
+                        new int[] { Integer.MAX_VALUE, Integer.MAX_VALUE })));
+        assertEquals(0, store.defaultScalars().delta(0, 0));
+        assertEquals(11, store.scalars(coordinates(1)).delta(0, 0));
+        assertEquals(-1.5, store.scalars(coordinates(0.5)).delta(0, 0));
+        assertEquals(-0.75, store.scalars(coordinates(0.25)).delta(0, 0));
+        assertEquals(250, store.scalars(coordinates(-0.25)).delta(0, 0));
+        assertEquals(1.5 * Integer.MAX_VALUE, store.scalars(coordinates(0.5)).delta(1, 0)); // beyond 32 bits
+    }
+
+    /** The specification gives these indexes the meaning that an item does not vary. */
+    @Test
+    void missingDeltaSetsHaveNoEffect() throws FontFormatException {
+        ItemVariationStore store = read(VariationBuilder.store(1, REGIONS, null,
+                VariationBuilder.list(0, new int[] { 2 }, new int[] { 9 })));
+        RegionScalars scalars = store.scalars(coordinates(1));
+        assertEquals(9, scalars.delta(1, 0));
+        for (int[] index : new int[][] { { 0, 0 }, { 1, 1 }, { 2, 0 }, { 0xFFFF, 0xFFFF }, { Integer.MAX_VALUE, 0 } }) {
+            assertEquals(Optional.empty(), store.deltas(index[0], index[1]));
+            assertEquals(0, scalars.delta(index[0], index[1]));
+        }
+        assertError("variation data 0 has invalid offset 0", () -> scalars.get(0)); // still an error for CFF2
+    }
+
+    @Test
+    void malformedDeltaSetsDoNotAffectOthers() throws FontFormatException {
+        byte[] last = VariationBuilder.list(1, new int[] { 2 }, new int[] { 300 });
+        last[1] = 5; // number of delta sets, only one of which is in the data
+        byte[] data = VariationBuilder.store(1, REGIONS, VariationBuilder.list(2, new int[] { 0 }, new int[] { 1, 2 }),
+                VariationBuilder.list(0, new int[] { 3 }, new int[] { 1 }), null, last);
+        data[8 + 2 * 4 + 3] = 9;
+        ItemVariationStore store = read(data);
+        RegionScalars scalars = store.defaultScalars();
+        assertError("there are 2 word deltas for 1 regions", () -> scalars.delta(0, 0));
+        assertError("region 3 does not exist, there are 3", () -> scalars.delta(1, 0));
+        assertError("variation data 2 has invalid offset 9", () -> scalars.delta(2, 0));
+        assertEquals(300, scalars.delta(3, 0));
+        for (int item = 1; item < 5; item++) {
+            int index = item;
+            assertError("delta set " + item + " of variation data 3 is out of bounds", () -> scalars.delta(3, index));
+        }
+        assertEquals(0, scalars.delta(3, 5));
+    }
+
+    @Test
+    void damagedDeltaSetsCauseNoOtherExceptions() {
+        byte[] data = VariationBuilder.store(1, REGIONS,
+                VariationBuilder.list(1, new int[] { 0, 2 }, new int[] { 300, 4 }, new int[] { 5, 6 }),
+                VariationBuilder.list(LONG_WORDS | 1, new int[] { 1, 0 }, new int[] { 1 << 20, 4 }));
+        Random random = new Random(41);
+        int accepted = 0;
+        for (int i = 0; i < 20_000; i++) {
+            byte[] damaged = Arrays.copyOf(data, random.nextInt(4) > 0 ? data.length : random.nextInt(data.length));
+            for (int j = random.nextInt(3); j >= 0 && damaged.length > 0; j--) {
+                damaged[random.nextInt(damaged.length)] = (byte) random.nextInt(256);
+            }
+            try {
+                ItemVariationStore store = read(damaged);
+                RegionScalars scalars = store.axisCount() == 1
+                        ? store.scalars(coordinates(0.3)) : store.defaultScalars();
+                assertTrue(Double.isFinite(scalars.delta(0, 1) + scalars.delta(1, 0)));
+                accepted++;
+            } catch (FontFormatException _) {
+                // expected for many of them
+            }
+        }
+        assertTrue(accepted > 1000 && accepted < 20_000, accepted + " were accepted");
+    }
+
+    private static void assertDeltas(ItemVariationStore store, int index, int item, int... expected)
+            throws FontFormatException {
+        assertArrayEquals(expected, store.deltas(index, item).orElseThrow());
+    }
+
+    // Helpers
 
     private static ItemVariationStore read(byte[] data) throws FontFormatException {
         return ItemVariationStore.read(new FontReader(data));

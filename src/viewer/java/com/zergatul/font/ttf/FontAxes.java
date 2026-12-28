@@ -57,8 +57,8 @@ final class FontAxes {
                 face.instance(VariationSettings.DEFAULT.with("wght", 0));
                 return Optional.empty();
             }
-            if (!face.hasVaryingOutlines()) {
-                return Optional.of("the outlines of this font do not vary");
+            if (!face.hasVaryingOutlines() && !face.hasVaryingMetrics()) {
+                return Optional.of("the outlines and horizontal metrics of this font do not vary");
             }
             face.variations().orElseThrow().checkMapping();
             // The remaining problems do not depend on the position, as long as it is not the default one.
@@ -111,6 +111,22 @@ final class FontAxes {
                 + (axes.size() > MAX_LISTED_TAGS ? " and " + (axes.size() - MAX_LISTED_TAGS) + " more" : "") + ".";
     }
 
+    /** Tells what the axes change, given that the font is {@linkplain #isAdjustable adjustable}. */
+    String effect() {
+        Optional<String> problem = face.advanceVariationProblem();
+        String effect;
+        if (!face.hasMetrics()) {
+            effect = "Only the outline changes. This font has no usable horizontal metrics.";
+        } else if (problem.isPresent()) {
+            effect = "Using the default advance (" + problem.get() + ").";
+        } else if (!face.hasVaryingOutlines()) {
+            effect = "Spacing can change while the outline stays fixed.";
+        } else {
+            effect = face.hasVaryingMetrics() ? "The outline and its advance can change." : "Only the outline changes.";
+        }
+        return effect + " Text lines use the default instance.";
+    }
+
     List<VariationAxis> axes() {
         return axes;
     }
@@ -157,7 +173,7 @@ final class FontAxes {
     }
 
     /**
-     * Returns the outlines at a position.
+     * Returns the outlines and metrics at a position.
      *
      * @throws FontFormatException if it is not the default one, and the font is not {@linkplain #isAdjustable
      *                             adjustable}

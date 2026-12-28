@@ -2,7 +2,10 @@ package com.zergatul.font.ttf;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+
+import static com.zergatul.font.ttf.VariationBuilder.writeInt;
 
 /**
  * Writes {@code CFF2} tables. Like those of {@link CffBuilder}, dictionaries can have additional operators, and the last
@@ -185,54 +188,18 @@ final class Cff2Builder {
     }
 
     /**
-     * Writes an item variation store.
+     * Writes an item variation store without any delta sets, as in {@code CFF2}.
      *
      * @param regions start, peak and end for each axis, for every region
      * @param data    lists of the regions that deltas refer to, or null for one that does not exist
      */
     static byte[] store(int axisCount, double[][] regions, int[]... data) {
-        ByteArrayOutputStream list = new ByteArrayOutputStream();
-        writeInt(list, axisCount, 2);
-        writeInt(list, regions.length, 2);
-        for (double[] region : regions) {
-            if (region.length != 3 * axisCount) {
-                throw new IllegalArgumentException("wrong number of coordinates");
-            }
-            for (double coordinate : region) {
-                writeInt(list, (int) Math.round(coordinate * 16384), 2);
-            }
-        }
-        ByteArrayOutputStream store = new ByteArrayOutputStream();
-        int offset = 8 + 4 * data.length;
-        writeInt(store, 1, 2);
-        writeInt(store, offset, 4);
-        writeInt(store, data.length, 2);
-        offset += list.size();
-        for (int[] indexes : data) {
-            writeInt(store, indexes == null ? 0 : offset, 4);
-            offset += indexes == null ? 0 : 6 + 2 * indexes.length;
-        }
-        store.writeBytes(list.toByteArray());
-        for (int[] indexes : data) {
-            if (indexes != null) {
-                writeInt(store, 0, 4);
-                writeInt(store, indexes.length, 2);
-                for (int index : indexes) {
-                    writeInt(store, index, 2);
-                }
-            }
-        }
-        return store.toByteArray();
+        return VariationBuilder.store(axisCount, regions, Arrays.stream(data)
+                .map(indexes -> indexes == null ? null : VariationBuilder.list(0, indexes)).toArray(byte[][]::new));
     }
 
     private static void writeOffset(ByteArrayOutputStream dict, int value) {
         dict.write(29);
         writeInt(dict, value, 4);
-    }
-
-    private static void writeInt(ByteArrayOutputStream data, int value, int size) {
-        for (int i = size - 1; i >= 0; i--) {
-            data.write(value >> 8 * i);
-        }
     }
 }

@@ -1,21 +1,25 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
 import java.util.function.IntUnaryOperator;
 
 /**
- * Item variation store, as far as {@code CFF2} uses it. It defines regions of the design space, and lists of the
- * regions to which the deltas of a value apply. The deltas themselves are in the dictionaries and charstrings of the
- * font, so the ones that the store can contain for other tables are not read.
+ * Item variation store, which several tables share. It defines regions of the design space, and lists of the regions to
+ * which the deltas of a value apply. In {@code CFF2}, the deltas themselves are in the dictionaries and charstrings of
+ * the font. For other tables, the lists also have delta sets with one delta for each of their regions.
  *
  * <p>At each position in the design space, a region has a scalar, which is the factor for its deltas. Almost all of
  * them are 0 in the default instance, but some are not, such as that of a region whose peak is 0 for all axes.
  *
- * <p>The regions are checked up front. The lists are checked on every access, so a malformed one does not affect
- * others.
+ * <p>The regions are checked up front. The lists and delta sets are read and checked on every access, so a malformed one
+ * does not affect others.
  */
 final class ItemVariationStore {
 
     private static final int HEADER_LENGTH = 8;
+
+    private static final int LONG_WORDS = 0x8000;
+    private static final int WORD_DELTA_COUNT_MASK = 0x7FFF;
 
     private final FontReader store;
     private final FontReader regions;
@@ -80,12 +84,7 @@ final class ItemVariationStore {
         if (index < 0 || index >= dataCount) {
             throw store.error("variation data " + index + " does not exist, there are " + dataCount);
         }
-        int position = HEADER_LENGTH + index * 4;
-        long offset = store.slice(position, 4, "variation data offset").readUInt32();
-        if (offset < HEADER_LENGTH + dataCount * 4L) { // It can be 0, which means that there is nothing to refer to.
-            throw store.error(position, "variation data " + index + " has invalid offset " + offset);
-        }
-        FontReader data = store.sliceFrom(offset, "variation data " + index);
+        FontReader data = open(index, offset(index)); // It can be 0, which means that there is nothing to refer to.
         data.skip(4); // The numbers of deltas have to be 0 in CFF2. If they are not, the deltas have no effect.
         int count = data.readUInt16();
         FontReader indexes = data.readSlice(count * 2L, "region indexes of variation data " + index);
@@ -97,6 +96,60 @@ final class ItemVariationStore {
             }
         }
         return regions;
+    }
+
+    /**
+     * Returns a delta set, with a delta for each of the {@link #regions} of its list in their order. Unlike for
+     * {@code CFF2}, neither of the indexes has to exist. The result is empty then, because the item does not vary.
+     *
+     * <p>Only the requested delta set is read. The regions of the list are not checked.
+     *
+     * @param index number of the list, not negative
+     * @param item  number of the delta set in this list, not negative
+     * @throws FontFormatException if the list or the delta set is malformed
+     */
+    Optional<int[]> deltas(int index, int item) throws FontFormatException {
+        long offset = index < dataCount ? offset(index) : 0;
+        if (offset == 0) {
+            return Optional.empty();
+        }
+        FontReader data = open(index, offset);
+        int itemCount = data.readUInt16();
+        int wordFormat = data.readUInt16();
+        int count = data.readUInt16();
+        if (item >= itemCount) {
+            return Optional.empty();
+        }
+        int wordCount = wordFormat & WORD_DELTA_COUNT_MASK;
+        if (wordCount > count) {
+            throw data.error(2, "there are " + wordCount + " word deltas for " + count + " regions");
+        }
+        data.skip(count * 2L);
+        boolean isLong = (wordFormat & LONG_WORDS) != 0;
+        long length = (count + wordCount) * (isLong ? 2L : 1L);
+        FontReader row = data.slice(
+                data.position() + item * length, length, "delta set " + item + " of variation data " + index);
+        int[] deltas = new int[count];
+        for (int i = 0; i < count; i++) {
+            if (i < wordCount) {
+                deltas[i] = isLong ? row.readInt32() : row.readInt16();
+            } else {
+                deltas[i] = isLong ? row.readInt16() : row.readInt8();
+            }
+        }
+        return Optional.of(deltas);
+    }
+
+    private long offset(int index) throws FontFormatException {
+        return store.slice(HEADER_LENGTH + index * 4L, 4, "variation data offset").readUInt32();
+    }
+
+    private FontReader open(int index, long offset) throws FontFormatException {
+        if (offset < HEADER_LENGTH + dataCount * 4L) {
+            throw store.error(
+                    HEADER_LENGTH + index * 4, "variation data " + index + " has invalid offset " + offset);
+        }
+        return store.sliceFrom(offset, "variation data " + index);
     }
 
     /** Returns the scalars of the default instance, which do not depend on the number of axes. */

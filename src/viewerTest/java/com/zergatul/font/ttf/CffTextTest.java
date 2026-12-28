@@ -156,7 +156,7 @@ class CffTextTest {
         assertInstanceOf(CffGlyphOutline.class, glyph.outline());
         assertEquals(Optional.of(new OutlineBounds(100, -200, 600, 300)), glyph.bounds());
         assertEquals(Optional.empty(), glyph.declaredBounds());
-        assertEquals(Optional.of(new GlyphMetrics(600, 0)), glyph.metrics());
+        assertEquals(new GlyphMetrics(600, 0), glyph.metrics().orElseThrow().values());
         assertEquals(new GlyphSelection(2, OptionalInt.of('p')), font.initialSelection());
         assertThrows(FontFormatException.class, () -> font.face().glyph(2));
     }

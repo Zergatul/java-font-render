@@ -158,7 +158,7 @@ final class VariationPanel extends JPanel {
         }
         showRows(controls, 0);
         add(controls, 8);
-        addNote("Only the outline changes. Metrics and text lines use the default instance.", 2);
+        addNote(axes.effect(), 2);
     }
 
     private void showRows(JPanel controls, int first) {

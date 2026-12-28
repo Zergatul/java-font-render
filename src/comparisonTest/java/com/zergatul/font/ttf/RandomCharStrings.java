@@ -145,7 +145,7 @@ final class RandomCharStrings {
     }
 
     /** Most regions are on one side of an axis. Others ignore it, for one of the possible reasons. */
-    private double[] randomRegion(int axisCount) {
+    double[] randomRegion(int axisCount) {
         boolean ignored = random.nextInt(4) == 0; // for all axes, so the deltas also apply to the default instance
         double[] region = new double[3 * axisCount];
         for (int i = 0; i < region.length; i += 3) {

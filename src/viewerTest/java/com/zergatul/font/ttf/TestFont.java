@@ -361,6 +361,22 @@ final class TestFont {
                 .cff2(table.store(Cff2Builder.store(2, regions, new int[] { 0, 1, 2 }))).axes(AXES, instances);
     }
 
+    /**
+     * Adds adjustments of the metrics to {@link #variable()}. The greatest weight adds 150 to the advance width, and
+     * the narrowest design subtracts 101. The left side bearings do not vary unless the font has data for them, which
+     * adds 20 at the greatest weight.
+     */
+    TestFont hvar(boolean hasBearings) {
+        double[][] regions = { { 0, 1, 1, 0, 0, 0 }, { 0, 0, 0, -1, -1, 0 } };
+        byte[] store = VariationBuilder.store(2, regions,
+                VariationBuilder.list(2, new int[] { 0, 1 }, new int[] { 150, -101 }, new int[] { 20, 0 }));
+        byte[] advances = VariationBuilder.map(0, 1, 1, new int[] { 0, 0 });
+        tables.put(HvarTable.TAG, ByteBuffer.wrap(hasBearings
+                ? VariationBuilder.hvar(store, advances, VariationBuilder.map(0, 1, 1, new int[] { 0, 1 }))
+                : VariationBuilder.hvar(store, advances)));
+        return this;
+    }
+
     /** Adds axes, named instances and a table with their names. Values of instances are not checked. */
     TestFont axes(List<Axis> axes, Instance... instances) {
         List<String> names = new ArrayList<>();

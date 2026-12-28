@@ -26,8 +26,9 @@ enum Overlay {
     POINT_INDICES("Point indices", new Color(0x1C2430), false,
             "Point numbers in the combined outline, or in the order of drawing for CFF and CFF2", ViewMode.GLYPH),
     BASELINE("Baseline and origin", new Color(0xC22F63), true, "Resolved origin of the glyph", ViewMode.GLYPH),
-    ADVANCE("Advance", new Color(0x2B7A35), true, "Origin of the next glyph before any positioning",
-            ViewMode.GLYPH),
+    ADVANCE("Advance", new Color(0x2B7A35), true,
+            "Origin of the next glyph before any positioning. It is called default advance if the font cannot adjust it"
+                    + " to the selected axes.", ViewMode.GLYPH),
     COMPUTED_BOUNDS("Computed bounds", new Color(0x7A3FD1), false,
             "Smallest box around the curves, or around all layers in color",
             ViewMode.GLYPH),
