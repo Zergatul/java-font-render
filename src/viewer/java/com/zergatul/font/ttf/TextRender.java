@@ -123,7 +123,7 @@ record TextRender(
         Optional<ColorImage> image = hasColors ? Optional.of(new ColorImage(0, 0, 0, 0)) : Optional.empty();
         Optional<String> problem = ink.flatMap(area -> checkWorkload(area, shapes));
         if (ink.isPresent() && problem.isEmpty()) {
-            Rasterizer rasterizer = new SupersamplingRasterizer(settings.samplesPerAxis());
+            Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
             try {
                 if (hasColors) {
                     image = Optional.of(draw(line, ink.get(), rasterizer, settings.coloring().colors(face)));

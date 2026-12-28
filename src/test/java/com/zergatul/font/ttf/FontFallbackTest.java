@@ -255,7 +255,7 @@ class FontFallbackTest {
         assertTrue(placed.glyphs().stream().allMatch(glyph -> glyph.originY() == 20)); // common baseline
 
         List<PlacedMask> masks = new ArrayList<>();
-        placed.draw(new SupersamplingRasterizer(4), (_, mask) -> masks.add(mask));
+        placed.draw(new ReferenceSupersamplingRasterizer(4), (_, mask) -> masks.add(mask));
         assertMask(masks.get(0), 11, 12, 4, 8);
         assertMask(masks.get(1), 16, 18, 2, 2); // from 16.25 to 17.25
         assertArrayEquals(new byte[] { (byte) 191, 64, (byte) 191, 64 }, masks.get(1).mask().coverage());

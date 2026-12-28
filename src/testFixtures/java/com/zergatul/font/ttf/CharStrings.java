@@ -73,13 +73,13 @@ final class CharStrings {
         }
     }
 
-    /** What a sink receives, with the letters M, L, C and Z for the calls and all of their coordinates. */
+    /** What a sink receives, with the letters M, L, Q, C and Z for the calls and all of their coordinates. */
     record Path(String commands, List<Double> coordinates) {
 
-        static Path of(CharStringOutline outline) {
+        static Path of(Outline outline) {
             StringBuilder commands = new StringBuilder();
             List<Double> coordinates = new ArrayList<>();
-            outline.traceTo(new CubicPathSink() {
+            outline.traceTo(new PathSink() {
                 @Override
                 public void moveTo(double x, double y) {
                     add('M', x, y);
@@ -88,6 +88,11 @@ final class CharStrings {
                 @Override
                 public void lineTo(double x, double y) {
                     add('L', x, y);
+                }
+
+                @Override
+                public void quadTo(double controlX, double controlY, double x, double y) {
+                    add('Q', controlX, controlY, x, y);
                 }
 
                 @Override
@@ -120,6 +125,7 @@ final class CharStrings {
                 text.append(text.isEmpty() ? "" : " ").append(command);
                 int end = i + switch (command) {
                     case 'M', 'L' -> 2;
+                    case 'Q' -> 4;
                     case 'C' -> 6;
                     default -> 0;
                 };

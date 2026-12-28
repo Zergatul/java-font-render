@@ -1,8 +1,9 @@
 """Describes the CFF tables of fonts with fontTools, one JSON object per line.
 
 The first argument is the directory with the fontTools package. The second one is "tables" for the raw data, or
-"outlines" for the width and the contours of every glyph. The standard input has a path per line. Files that end
-with .cff contain only the table. All others are fonts or collections, whose faces without the table yield null.
+"outlines" for the width, the contours and their bounds of every glyph. The standard input has a path per line. Files
+that end with .cff contain only the table. All others are fonts or collections, whose faces without the table yield
+null.
 """
 
 import hashlib
@@ -17,6 +18,7 @@ sys.path.insert(0, sys.argv[1])
 from fontTools import cffLib
 from fontTools.misc.transform import Transform
 from fontTools.pens.basePen import AbstractPen
+from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
 DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0]
@@ -77,11 +79,15 @@ def describe(data):
 
 
 class Pen(AbstractPen):
-    """Records a letter for each call and its coordinates. S stands for the parts of an accented character."""
+    """Records a letter for each call and its coordinates, and calculates the bounds of the contours.
+
+    S stands for the parts of an accented character, which are not included in the bounds.
+    """
 
     def __init__(self):
         self.commands = []
         self.coordinates = []
+        self.bounds = BoundsPen(None)
 
     def add(self, command, *points):
         self.commands.append(command)
@@ -90,15 +96,19 @@ class Pen(AbstractPen):
 
     def moveTo(self, point):
         self.add("M", point)
+        self.bounds.moveTo(point)
 
     def lineTo(self, point):
         self.add("L", point)
+        self.bounds.lineTo(point)
 
     def curveTo(self, *points):
         self.add("C", *points)
+        self.bounds.curveTo(*points)
 
     def closePath(self):
         self.add("Z")
+        self.bounds.closePath()
 
     def addComponent(self, name, transformation):
         self.add("S")
@@ -121,7 +131,12 @@ def outlines(data):
         charstring = charstrings[i]
         charstring.draw(pen)
         result.append(
-            {"width": charstring.width, "commands": "".join(pen.commands), "coordinates": pen.coordinates}
+            {
+                "width": charstring.width,
+                "commands": "".join(pen.commands),
+                "coordinates": pen.coordinates,
+                "bounds": pen.bounds.bounds,
+            }
         )
     return result
 

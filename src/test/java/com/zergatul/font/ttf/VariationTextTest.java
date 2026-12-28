@@ -202,7 +202,7 @@ class VariationTextTest {
         PlacedTextLine line = TextLine.layOut(font, "❤❤" + TEXT_SELECTOR + "❤" + EMOJI_SELECTOR)
                 .place(0, 0, UNRESTRICTED);
         List<LayerMask> masks = new ArrayList<>();
-        line.draw(new SupersamplingRasterizer(4), new GlyphColors(TEXT), (_, mask) -> masks.add(mask));
+        line.draw(new ReferenceSupersamplingRasterizer(4), new GlyphColors(TEXT), (_, mask) -> masks.add(mask));
         assertEquals(List.of(RED, TEXT, RED), masks.stream().map(LayerMask::color).toList());
         assertEquals(List.of(HOOK, BOX, HOOK), masks.stream().map(mask -> mask.layer().glyphId()).toList());
         assertEquals(List.of(true, false, true),

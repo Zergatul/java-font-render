@@ -35,14 +35,34 @@ final class BoundsSink implements PathSink {
         // A curve stays between its ends and its control point. Both ends are already inside the bounds, so the curve
         // can only leave them on the side where the control point does, and then it turns back before reaching it.
         if (controlX < xMin) {
-            xMin = Math.min(xMin, extremum(Math.min(fromX, x), Math.max(fromX, x), controlX));
+            xMin = Math.min(xMin, CurveExtrema.quadratic(Math.min(fromX, x), Math.max(fromX, x), controlX));
         } else if (controlX > xMax) {
-            xMax = Math.max(xMax, extremum(Math.max(fromX, x), Math.min(fromX, x), controlX));
+            xMax = Math.max(xMax, CurveExtrema.quadratic(Math.max(fromX, x), Math.min(fromX, x), controlX));
         }
         if (controlY < yMin) {
-            yMin = Math.min(yMin, extremum(Math.min(fromY, y), Math.max(fromY, y), controlY));
+            yMin = Math.min(yMin, CurveExtrema.quadratic(Math.min(fromY, y), Math.max(fromY, y), controlY));
         } else if (controlY > yMax) {
-            yMax = Math.max(yMax, extremum(Math.max(fromY, y), Math.min(fromY, y), controlY));
+            yMax = Math.max(yMax, CurveExtrema.quadratic(Math.max(fromY, y), Math.min(fromY, y), controlY));
+        }
+    }
+
+    @Override
+    public void cubicTo(double control1X, double control1Y, double control2X, double control2Y, double x, double y) {
+        double fromX = currentX;
+        double fromY = currentY;
+        addEnd(x, y);
+        // In the same way, the curve can only leave the bounds if one of its control points does.
+        if (Math.min(control1X, control2X) < xMin || Math.max(control1X, control2X) > xMax) {
+            for (CurveExtrema.Turn turn : CurveExtrema.cubic(fromX, control1X, control2X, x)) {
+                xMin = Math.min(xMin, turn.value());
+                xMax = Math.max(xMax, turn.value());
+            }
+        }
+        if (Math.min(control1Y, control2Y) < yMin || Math.max(control1Y, control2Y) > yMax) {
+            for (CurveExtrema.Turn turn : CurveExtrema.cubic(fromY, control1Y, control2Y, y)) {
+                yMin = Math.min(yMin, turn.value());
+                yMax = Math.max(yMax, turn.value());
+            }
         }
     }
 
@@ -58,19 +78,5 @@ final class BoundsSink implements PathSink {
         yMax = Math.max(yMax, y);
         currentX = x;
         currentY = y;
-    }
-
-    /**
-     * Returns the coordinate at which a curve turns back, given that its control point is beyond both of its ends.
-     *
-     * <p>With {@code a} and {@code b} the signed offsets from the control point to the near and far ends, the curve
-     * is {@code control + a(1-t)^2 + bt^2}, where t starts at the near end. It turns at {@code t = a / (a + b)}.
-     * Measuring from the near end keeps the result accurate and never on the wrong side of that end, even if the
-     * curve barely passes it. Since {@code a} and {@code b} have the same sign and are not zero, neither is their sum.
-     */
-    static double extremum(double near, double far, double control) {
-        double a = near - control;
-        double b = far - control;
-        return near - a * (a / (a + b)); // a * a could underflow
     }
 }

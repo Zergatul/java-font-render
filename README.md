@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads `CFF` version 1 and interprets its Type 2 charstrings as cubic outlines, which are not used for rendering yet.
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads `CFF` version 1 and interprets its Type 2 charstrings as cubic outlines with tight bounds, which are not used for rendering yet.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -76,9 +76,9 @@ The `glyf` parser reads one glyph at a time and returns its original numbered po
 
 A glyph can also be resolved into a flat, unhinted outline that combines all nested components, with fractional coordinates where components are transformed. The outline names the glyph that provides its metrics. Component offsets are unscaled unless the font requests otherwise, and are never rounded to pixels at this stage. A scaled offset is multiplied by the full component matrix. Components can be attached to each other by contour points, but not by phantom points. Cycles are rejected, as are outlines with more than 64 nested composite glyphs, 65,535 components in total or 65,536 points.
 
-An outline can be traced as closed paths of straight lines and quadratic curves, one per contour, still in unhinted font units. This is where implied points are added. Closing a path draws the last straight edge, while a last curve is always explicit. Contours keep their order and direction, and degenerate ones are not filtered out.
+A `GlyphOutline` can be traced as closed paths of straight lines and quadratic curves, one per contour, still in unhinted font units. This is where implied points are added. Closing a path draws the last straight edge, while a last curve is always explicit. Contours keep their order and direction, and degenerate ones are not filtered out.
 
-`GlyphOutline.bounds()` computes the smallest axis-aligned box around the paths in fractional font units. It accounts for the extrema of quadratic curves and includes single points and other zero-area contours. An outline without contours returns `Optional.empty()`. The calculation runs on each call, independently of the integer bounds stored in the glyph header. Pixel rounding, hinting and antialiasing are outside its scope.
+`GlyphOutline.bounds()` computes the smallest axis-aligned box around the paths in fractional font units, independently of the integer bounds stored in the glyph header. See [Outlines and paths](#outlines-and-paths).
 
 The `CFF` parser reads the parts of a version 1 table that describe outlines. It is a separate step, so opening a face neither runs it nor depends on its result.
 
@@ -100,7 +100,7 @@ CharStringOutline outline = cff.outline(glyphId);          // interprets the cha
 
 `CffTable.outline(glyphId)` runs the Type 2 charstring of a glyph and returns its width and contours. Every request starts from scratch, so glyphs do not affect each other, and a malformed one throws a `FontFormatException` only for itself.
 
-- `CharStringOutline.traceTo` passes closed paths of straight lines and cubic curves to a `CubicPathSink`. Curves are neither converted to quadratic ones nor flattened. `GlyphOutline` and the rasterizer do not accept them yet.
+- `CharStringOutline.traceTo` passes closed paths of straight lines and cubic curves to a `CubicPathSink`. Curves are neither converted to quadratic ones nor flattened. The rasterizer does not accept them yet. See [Outlines and paths](#outlines-and-paths).
 - Coordinates are in the units of the charstring, with y pointing up. The `fontMatrix()` of `cff.fontDict(glyphId)` is not applied.
 - A contour starts with a moveto operator and ends with the next one or the glyph, so it is always closed. As for `GlyphOutline`, the closing line is not reported unless the charstring draws it. The next contour is relative to the last point that was drawn, not to the start of the closed contour. Contours without segments and segments without length are kept.
 - `width()` is `nominalWidthX` plus the number at the start of the charstring, or `defaultWidthX` if there is none. It is available for comparisons. The advance width of an OpenType font comes from `hmtx`.
@@ -111,7 +111,31 @@ CharStringOutline outline = cff.outline(glyphId);          // interprets the cha
 - The limits are those of the specification, 48 operands, 10 nested subroutines and 96 stem hints, as well as 65,536 points and 1,048,576 operands and operators per glyph. Those of a subroutine count for every call.
 - Accented characters that `endchar` assembles from two other glyphs (also known as `seac`) are rejected, because this deprecated form needs the charset of the font. So are the operators for multiple master fonts, CFF2 and Type 1, and all reserved ones.
 
-`SupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
+## Outlines and paths
+
+`Outline` is what `GlyphOutline` and `CharStringOutline` have in common. It counts contours and points, traces the contours as closed paths and computes their bounds. Both keep their own data, which are numbered points with composite metrics in font units for TrueType, and the original lines, curves and width in units of the charstring for CFF.
+
+```java
+Outline outline = cff.outline(glyphId);                    // or face.outline(glyphId)
+Optional<OutlineBounds> bounds = outline.bounds();         // in the units of the outline
+outline.traceTo(sink);                                     // PathSink with lineTo, quadTo and cubicTo
+```
+
+A sink declares the curves that it can handle, and the compiler rejects outlines with any others. No type of curve is ignored or converted.
+
+| Sink | Curves | Accepted by |
+| --- | --- | --- |
+| `QuadraticPathSink` | `quadTo` | `GlyphOutline` |
+| `CubicPathSink` | `cubicTo` | `CharStringOutline` |
+| `PathSink` | both | every `Outline` |
+
+- `bounds()` includes curves as far as they reach and not their control points. Single points and other contours without area count too. An outline without contours returns `Optional.empty()`. The bounds are computed on every call. Pixel rounding, hinting and antialiasing are outside their scope.
+- `CurveExtrema.cubic` finds up to two points per axis at which a cubic curve turns back, with their positions on the curve. Between them, the coordinate only increases or only decreases, up to rounding. It measures from the ends of the curve without subtracting numbers of similar size, so curves that barely pass an end, those of a lower degree and those with repeated points need no tolerance. The opposite direction yields exactly the same bounds.
+- `Rasterizer` takes a `GlyphOutline`, so cubic outlines cannot be rendered yet. The matrix of a `CFF` font is not applied to outlines or their bounds.
+
+## Reference rasterizer
+
+`ReferenceSupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
 
 - The scale is in pixels per font unit. In masks and on the canvas, y points down.
 - It is given only the position of the glyph origin within a pixel, as fractions from 0 up to but not including 1.
@@ -164,7 +188,7 @@ In font coordinates y points up. The ascender is positive or zero, and the desce
 Sampling quality and positioning precision are independent. This example uses 8×8 samples per pixel and allows quarter-pixel horizontal positions on whole-pixel baselines.
 
 ```java
-Rasterizer rasterizer = new SupersamplingRasterizer(8);
+Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(8);
 SubpixelPositioning positioning = new SubpixelPositioning(4, 1);
 var position = positioning.resolve(x, baselineY);
 PlacedMask placed = rasterizer.rasterizeAt(outline, font.scale(), position);
@@ -560,7 +584,7 @@ There is no general shaping, bidirectional reordering or line wrapping. Reverse 
 
 ## Glyph viewer
 
-The viewer is a desktop tool for inspecting how a single glyph or a line of text is rasterized. Every glyph's pixels come from `SupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
+The viewer is a desktop tool for inspecting how a single glyph or a line of text is rasterized. Every glyph's pixels come from `ReferenceSupersamplingRasterizer`. The viewer and its AWT dependencies are separate from the library artifact.
 
 ```powershell
 .\gradlew.bat viewer
@@ -712,10 +736,10 @@ The parser of `CFF` tables and the interpreter of their charstrings are compared
 .\gradlew.bat comparisonTest --tests "*Cff*" "-PfontTools=../fontTools"
 ```
 
-`CffComparisonTest` compares every charstring and subroutine, the assignment of font dictionaries, widths and matrices, without any tolerance except for rounding in combined matrices. `CffOutlineComparisonTest` compares the width and all lines, curves and coordinates of every glyph.
+`CffComparisonTest` compares every charstring and subroutine, the assignment of font dictionaries, widths and matrices, without any tolerance except for rounding in combined matrices. `CffOutlineComparisonTest` compares the width and all lines, curves and coordinates of every glyph, and the bounds of its cubic outline with those of `BoundsPen`.
 
 - Both use generated tables, including CID-keyed ones, the installed fonts with a `CFF` table, or those in the directory of `comparisonFonts`, and the test fonts in the checkout.
-- The outlines of real fonts have to be identical. A tolerance of 10<sup>-9</sup> units applies to generated ones, which contain rounded quotients.
+- The outlines of real fonts have to be identical. A tolerance of 10<sup>-9</sup> units applies to generated ones, which contain rounded quotients. The same tolerance applies to all bounds, since both sides round the turning points of curves differently.
 - The generated charstrings use all operators for paths, hints and subroutines and all encodings of numbers. Random parts of them are moved to up to 10 levels of nested local and global subroutines, with every possible bias. Of the operators for calculations, fontTools only supports `div`, so only the regular tests cover the others.
 - Accented characters made of two other glyphs have to be rejected. The number of these is part of the output.
 

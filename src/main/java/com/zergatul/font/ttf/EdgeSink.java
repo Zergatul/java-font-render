@@ -13,7 +13,7 @@ import java.util.List;
  * <p>Edges are calculated in a fixed direction, not in that of the path. The same segment passed both ways therefore
  * has identical crossings with opposite windings.
  */
-final class EdgeSink implements PathSink {
+final class EdgeSink implements QuadraticPathSink {
 
     private final double scale;
     private final double originX;
@@ -120,8 +120,8 @@ final class EdgeSink implements PathSink {
         double b = toY - controlY;
         double t = a / (a + b);
         double turnY = controlY < fromY
-                ? BoundsSink.extremum(fromY, toY, controlY)
-                : BoundsSink.extremum(toY, fromY, controlY);
+                ? CurveExtrema.quadratic(fromY, toY, controlY)
+                : CurveExtrema.quadratic(toY, fromY, controlY);
         double firstControlX = Edge.interpolate(fromX, controlX, t);
         double secondControlX = Edge.interpolate(controlX, toX, t);
         double turnX = Edge.interpolate(firstControlX, secondControlX, t);

@@ -82,7 +82,7 @@ class SubstitutedTextTest {
         PlacedTextLine placed = line.place(0, 0, UNRESTRICTED);
         assertEquals(Optional.of(new PixelBounds(1, -8, 15, 3)), placed.inkBounds());
         List<Integer> widths = new ArrayList<>();
-        placed.draw(new SupersamplingRasterizer(1), (_, mask) -> widths.add(mask.mask().width()));
+        placed.draw(new ReferenceSupersamplingRasterizer(1), (_, mask) -> widths.add(mask.mask().width()));
         assertEquals(List.of(4, 9, 4), widths);
     }
 
@@ -326,7 +326,7 @@ class SubstitutedTextTest {
             assertEquals(i != 0, line.glyphs().getFirst().isText());
             List<LayerMask> masks = new ArrayList<>();
             PlacedTextLine placed = line.place(0, 0, UNRESTRICTED);
-            placed.draw(new SupersamplingRasterizer(1), new GlyphColors(text), (_, mask) -> masks.add(mask));
+            placed.draw(new ReferenceSupersamplingRasterizer(1), new GlyphColors(text), (_, mask) -> masks.add(mask));
             assertEquals(List.of(i == 0 ? red : text), masks.stream().map(LayerMask::color).toList());
             assertEquals(List.of(i == 0 ? BOX : WIDE), masks.stream().map(mask -> mask.layer().glyphId()).toList());
             assertEquals(Optional.of(i == 0 ? new PixelBounds(1, -8, 5, 0) : new PixelBounds(0, -8, 9, 0)),
@@ -361,7 +361,7 @@ class SubstitutedTextTest {
         assertEquals(BOX, line.glyphs().get(2).characters().getFirst().glyphId());
         List<Integer> widths = new ArrayList<>();
         line.place(0, 0, UNRESTRICTED).draw(
-                new SupersamplingRasterizer(1), (_, mask) -> widths.add(mask.mask().width()));
+                new ReferenceSupersamplingRasterizer(1), (_, mask) -> widths.add(mask.mask().width()));
         assertEquals(List.of(4, 4, 9, 4), widths);
 
         // One part of it becomes a part of a ligature.

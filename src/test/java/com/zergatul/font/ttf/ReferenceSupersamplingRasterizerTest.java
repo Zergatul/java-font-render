@@ -13,10 +13,10 @@ import java.util.Random;
 
 import static com.zergatul.font.ttf.CompositeGlyphTest.*;
 import static com.zergatul.font.ttf.GlyphOutlineTest.*;
-import static com.zergatul.font.ttf.SupersamplingRasterizer.*;
+import static com.zergatul.font.ttf.ReferenceSupersamplingRasterizer.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-class SupersamplingRasterizerTest {
+class ReferenceSupersamplingRasterizerTest {
 
     // Placement
 
@@ -64,7 +64,7 @@ class SupersamplingRasterizerTest {
 
     @Test
     void maskIsRelativeToThePixelOfTheOrigin() {
-        Rasterizer rasterizer = new SupersamplingRasterizer(8);
+        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(8);
         assertMask(rasterizer.rasterize(outline(rectangle(-1, -2, 1, 1)), 1, 0, 0), -1, -1,
                 "255 255", "255 255", "255 255");
         assertMask(rasterizer.rasterize(outline(rectangle(0, 0, 1, 1)), 1, 0.25, 0.5), 0, -1, "96 32", "96 32");
@@ -375,14 +375,14 @@ class SupersamplingRasterizerTest {
     @ParameterizedTest
     @ValueSource(doubles = { -1, -Double.MIN_VALUE, 1, 1.5, Double.NaN, Double.POSITIVE_INFINITY })
     void rejectsInvalidFraction(double fraction) {
-        Rasterizer rasterizer = new SupersamplingRasterizer(8);
+        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(8);
         assertThrows(IllegalArgumentException.class, () -> rasterizer.rasterize(outline(), 1, fraction, 0));
         assertThrows(IllegalArgumentException.class, () -> rasterizer.rasterize(outline(), 1, 0, fraction));
     }
 
     @Test
     void acceptsAllFractionsBelowOne() {
-        CoverageMask mask = new SupersamplingRasterizer(1)
+        CoverageMask mask = new ReferenceSupersamplingRasterizer(1)
                 .rasterize(outline(rectangle(0, 0, 1, 1)), 1, Math.nextDown(1.0), -0.0);
         assertMask(mask, 0, -1, "0 255");
     }
@@ -397,7 +397,7 @@ class SupersamplingRasterizerTest {
     @ParameterizedTest
     @ValueSource(ints = { Integer.MIN_VALUE, -1, 0, MAX_SAMPLES_PER_AXIS + 1, Integer.MAX_VALUE })
     void rejectsInvalidSampleCount(int samples) {
-        assertThrows(IllegalArgumentException.class, () -> new SupersamplingRasterizer(samples));
+        assertThrows(IllegalArgumentException.class, () -> new ReferenceSupersamplingRasterizer(samples));
     }
 
     @Test
@@ -428,7 +428,7 @@ class SupersamplingRasterizerTest {
     /** Renders at an unrestricted position on the canvas. */
     private static PlacedMask rasterize(GlyphOutline outline, double scale, double x, double baselineY, int samples) {
         GlyphPosition position = GlyphPosition.unrestricted(x, baselineY);
-        Rasterizer rasterizer = new SupersamplingRasterizer(samples);
+        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(samples);
         return rasterizer.rasterizeAt(outline, scale, position);
     }
 
@@ -481,7 +481,7 @@ class SupersamplingRasterizerTest {
     /** Converts paths to lines short enough that no point of a path is more than 0.05 away from the start of one. */
     private static List<double[]> flatten(GlyphOutline outline) {
         List<double[]> lines = new ArrayList<>();
-        outline.traceTo(new PathSink() {
+        outline.traceTo(new QuadraticPathSink() {
             private double startX;
             private double startY;
             private double currentX;

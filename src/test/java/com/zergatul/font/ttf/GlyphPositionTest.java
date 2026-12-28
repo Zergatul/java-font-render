@@ -70,7 +70,7 @@ class GlyphPositionTest {
         GlyphOutline square = outline(contour(on(0, 0), on(1, 0), on(1, 1), on(0, 1)));
         SubpixelPositioning positioning = new SubpixelPositioning(4, 1);
         GlyphPosition.Quantized position = positioning.resolve(3.2, 7.4);
-        CoverageMask mask = new SupersamplingRasterizer(8)
+        CoverageMask mask = new ReferenceSupersamplingRasterizer(8)
                 .rasterize(square, 1, position.fractionX(), position.fractionY());
         assertArrayEquals(new byte[] { (byte) 191, 64 }, mask.coverage());
         assertEquals(new PlacedMask(3, 6, mask), position.place(mask));

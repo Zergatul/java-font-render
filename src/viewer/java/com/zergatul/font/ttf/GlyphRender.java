@@ -57,7 +57,7 @@ record GlyphRender(
         if (shape.bounds().isPresent() && problem.isEmpty()) {
             try {
                 image = ColorImage.covering(position.place(shape.bounds().get(), scale));
-                color.draw(new SupersamplingRasterizer(settings.samplesPerAxis()), scale, position,
+                color.draw(new ReferenceSupersamplingRasterizer(settings.samplesPerAxis()), scale, position,
                         settings.coloring().colors(color.face()), image::draw);
             } catch (IllegalArgumentException e) {
                 image = new ColorImage(0, 0, 0, 0);
@@ -76,7 +76,7 @@ record GlyphRender(
         Optional<String> problem = checkWorkload(shape, scale);
         if (problem.isEmpty()) {
             try {
-                Rasterizer rasterizer = new SupersamplingRasterizer(settings.samplesPerAxis());
+                Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
                 placed = rasterizer.rasterizeAt(glyph.outline(), scale, position);
             } catch (IllegalArgumentException e) {
                 problem = Optional.of(e.getMessage() + ".");
@@ -190,7 +190,7 @@ record GlyphRender(
         return new OutlineBounds(xMin - 1, yMin - 1, xMax + 1, yMax + 1);
     }
 
-    private static final class PathBuilder implements PathSink {
+    private static final class PathBuilder implements QuadraticPathSink {
 
         private final Path2D.Double path = new Path2D.Double(Path2D.WIND_NON_ZERO);
 
@@ -216,7 +216,7 @@ record GlyphRender(
     }
 
     /** Sums up vertical distances along the control points, which is at least the distance along the curves. */
-    private static final class TravelSink implements PathSink {
+    private static final class TravelSink implements QuadraticPathSink {
 
         private double distance;
         private double startY;

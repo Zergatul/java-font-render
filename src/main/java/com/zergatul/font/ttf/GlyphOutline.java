@@ -1,7 +1,5 @@
 package com.zergatul.font.ttf;
 
-import java.util.Optional;
-
 /**
  * Contours of a glyph with all of its components combined.
  *
@@ -9,7 +7,7 @@ import java.util.Optional;
  * Points keep their order from the font, and on-curve points implied between consecutive off-curve points
  * are not included. A glyph that draws nothing has no contours.
  */
-final class GlyphOutline {
+final class GlyphOutline implements Outline {
 
     private final int[] contourEnds;
     private final boolean[] onCurve;
@@ -38,7 +36,8 @@ final class GlyphOutline {
         this.componentCount = componentCount;
     }
 
-    int contourCount() {
+    @Override
+    public int contourCount() {
         return contourEnds.length;
     }
 
@@ -47,7 +46,8 @@ final class GlyphOutline {
         return contourEnds[contour];
     }
 
-    int pointCount() {
+    @Override
+    public int pointCount() {
         return onCurve.length;
     }
 
@@ -87,16 +87,6 @@ final class GlyphOutline {
     }
 
     /**
-     * Calculates the smallest box around the paths passed by {@link #traceTo}, without any rounding to pixels.
-     * Contours that enclose no area count too, even single points. The result is empty only if there are no contours.
-     */
-    Optional<OutlineBounds> bounds() {
-        BoundsSink sink = new BoundsSink();
-        traceTo(sink);
-        return sink.bounds();
-    }
-
-    /**
      * Passes every contour to the sink as one closed path, in the original order and direction.
      *
      * <p>A path starts at the first point of its contour if that point is on the curve, otherwise at the last point
@@ -107,7 +97,7 @@ final class GlyphOutline {
      * are passed on as well. A lone on-curve point is a path without segments. A lone off-curve point is a curve
      * that starts and ends at its own control point.
      */
-    void traceTo(PathSink sink) {
+    void traceTo(QuadraticPathSink sink) {
         int first = 0;
         for (int last : contourEnds) {
             traceContour(first, last, sink);
@@ -115,7 +105,12 @@ final class GlyphOutline {
         }
     }
 
-    private void traceContour(int first, int last, PathSink sink) {
+    @Override
+    public void traceTo(PathSink sink) {
+        traceTo((QuadraticPathSink) sink);
+    }
+
+    private void traceContour(int first, int last, QuadraticPathSink sink) {
         double startX;
         double startY;
         int from = first; // Points from..to remain after the starting point.

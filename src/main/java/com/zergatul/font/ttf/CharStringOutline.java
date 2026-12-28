@@ -9,7 +9,7 @@ import java.util.Arrays;
  * {@linkplain CffTable#fontDict font dictionary} is not applied. Each moveto starts a contour, even if no segment
  * follows it.
  */
-final class CharStringOutline {
+final class CharStringOutline implements Outline {
 
     private static final byte MOVE = 0;
     private static final byte LINE = 1;
@@ -27,12 +27,14 @@ final class CharStringOutline {
         this.width = width;
     }
 
-    int contourCount() {
+    @Override
+    public int contourCount() {
         return contourCount;
     }
 
     /** Returns the number of points on contours and control points, as far as the charstring contains them. */
-    int pointCount() {
+    @Override
+    public int pointCount() {
         return coordinates.length / 2;
     }
 
@@ -70,6 +72,11 @@ final class CharStringOutline {
         if (open) {
             sink.closePath();
         }
+    }
+
+    @Override
+    public void traceTo(PathSink sink) {
+        traceTo((CubicPathSink) sink);
     }
 
     /** Collects contours. Each one ends where the next one begins. */

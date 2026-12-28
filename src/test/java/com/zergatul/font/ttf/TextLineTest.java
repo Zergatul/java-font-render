@@ -630,7 +630,7 @@ class TextLineTest {
         PlacedTextLine placed = layOut(font(16 * 850), BOX + EMOJI).place(0, 0, UNRESTRICTED);
         List<PlacedGlyph> drawn = new ArrayList<>();
         assertThrows(IllegalArgumentException.class,
-                () -> placed.draw(new SupersamplingRasterizer(1), (glyph, _) -> drawn.add(glyph)));
+                () -> placed.draw(new ReferenceSupersamplingRasterizer(1), (glyph, _) -> drawn.add(glyph)));
         assertEquals(placed.glyphs().subList(0, 1), drawn);
     }
 
@@ -638,7 +638,7 @@ class TextLineTest {
 
     private static List<Drawn> draw(PlacedTextLine line) {
         List<Drawn> result = new ArrayList<>();
-        line.draw(new SupersamplingRasterizer(4), (glyph, placed) -> result.add(new Drawn(glyph, placed)));
+        line.draw(new ReferenceSupersamplingRasterizer(4), (glyph, placed) -> result.add(new Drawn(glyph, placed)));
         return result;
     }
 

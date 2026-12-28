@@ -43,7 +43,7 @@ class CffOutlineTest {
         assertEquals(2, outline.contourCount());
         assertEquals(8, outline.pointCount());
         assertEquals(100, outline.y(1));
-        CoverageMask mask = new SupersamplingRasterizer(4).rasterize(outline, 0.1, 0, 0);
+        CoverageMask mask = new ReferenceSupersamplingRasterizer(4).rasterize(outline, 0.1, 0, 0);
         assertEquals(255, Byte.toUnsignedInt(mask.coverage()[0]));
         assertEquals(0, mask.coverage()[5 * mask.width() + 5]);
     }

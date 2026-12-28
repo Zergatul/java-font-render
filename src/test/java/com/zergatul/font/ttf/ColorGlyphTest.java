@@ -41,7 +41,7 @@ class ColorGlyphTest {
     private static final byte[] CPAL = CpalTableTest.table(
             0, 3, new int[] { 0, 3 }, RED, HALF_WHITE, BLUE, GREEN, 0x00FFFFFF, BLUE);
 
-    private static final Rasterizer RASTERIZER = new SupersamplingRasterizer(4);
+    private static final Rasterizer RASTERIZER = new ReferenceSupersamplingRasterizer(4);
 
     // Glyphs
 

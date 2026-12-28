@@ -126,7 +126,7 @@ class GlyphRenderTest {
 
         // Tracing visits every on-curve point, original or implied. The first one comes twice, to close the curve.
         List<Double> visited = new ArrayList<>();
-        glyph.outline().traceTo(new PathSink() {
+        glyph.outline().traceTo(new QuadraticPathSink() {
             @Override
             public void moveTo(double x, double y) {}
 

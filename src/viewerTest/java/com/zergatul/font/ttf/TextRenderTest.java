@@ -53,7 +53,7 @@ class TextRenderTest {
         assertEquals(render.line().inkBounds(), render.ink());
 
         int[] checked = { 0 };
-        render.line().draw(new SupersamplingRasterizer(5), (_, placed) -> {
+        render.line().draw(new ReferenceSupersamplingRasterizer(5), (_, placed) -> {
             CoverageMask mask = placed.mask();
             for (int y = 0; y < mask.height(); y++) {
                 for (int x = 0; x < mask.width(); x++) {

@@ -39,7 +39,7 @@ class RasterizerComparisonTest {
 
             GlyphOutline outline = new GlyphOutline(ends, onCurve, xs, ys, false, 0);
             GlyphPosition position = GlyphPosition.unrestricted(0.25, -0.375);
-            PlacedMask placed = new SupersamplingRasterizer(samples).rasterizeAt(outline, 1, position);
+            PlacedMask placed = new ReferenceSupersamplingRasterizer(samples).rasterizeAt(outline, 1, position);
             CoverageMask mask = placed.mask();
             for (int y = -8; y < 8; y++) {
                 for (int x = -8; x < 8; x++) {

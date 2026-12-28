@@ -194,8 +194,9 @@ final class ControlPanel extends JPanel implements Scrollable {
                 "Size", "Pixels per em. The slider goes up to 256.",
                 1, RenderSettings.MAX_PIXELS_PER_EM, 256, this::settingsChanged);
         samples = SliderSpinner.ofIntegers(
-                "Samples", "Sample rows and columns in each pixel", 1, SupersamplingRasterizer.MAX_SAMPLES_PER_AXIS,
-                SupersamplingRasterizer.MAX_SAMPLES_PER_AXIS, this::settingsChanged);
+                "Samples", "Sample rows and columns in each pixel", 1,
+                ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS,
+                ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS, this::settingsChanged);
         offsetX = SliderSpinner.ofFractions(
                 "Offset X", "Requested horizontal origin in pixels, positive to the right",
                 1, 0.05, this::settingsChanged);

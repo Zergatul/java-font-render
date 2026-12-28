@@ -19,14 +19,14 @@ import java.util.Optional;
  *
  * @param samplesPerAxis number of sample rows and columns in each pixel, evenly spaced and centered
  */
-record SupersamplingRasterizer(int samplesPerAxis) implements Rasterizer {
+record ReferenceSupersamplingRasterizer(int samplesPerAxis) implements Rasterizer {
 
     static final int MAX_SAMPLES_PER_AXIS = 64;
 
     /** Largest width and height of a mask, which limits it to 64 MiB. */
     static final int MAX_SIZE = 8192;
 
-    SupersamplingRasterizer {
+    ReferenceSupersamplingRasterizer {
         if (samplesPerAxis < 1 || samplesPerAxis > MAX_SAMPLES_PER_AXIS) {
             throw new IllegalArgumentException("Samples per axis must be between 1 and " + MAX_SAMPLES_PER_AXIS
                     + ": " + samplesPerAxis);

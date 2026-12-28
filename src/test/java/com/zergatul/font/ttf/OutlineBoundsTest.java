@@ -171,16 +171,149 @@ class OutlineBoundsTest {
         assertBounds(glyf.outline(1), 0, 0, 200, 150);
     }
 
-    private static void assertBounds(GlyphOutline outline, double xMin, double yMin, double xMax, double yMax) {
+    // Cubic curves
+
+    @Test
+    void cubicOutlineWithoutContoursHasNoBounds() {
+        assertEquals(Optional.empty(), new CharStringOutline.Builder().build(500).bounds());
+    }
+
+    @Test
+    void cubicOutlineIncludesPointsAndLines() {
+        CharStringOutline.Builder builder = new CharStringOutline.Builder();
+        builder.moveTo(-7, 8);
+        assertBounds(builder.build(0), -7, 8, -7, 8);
+        builder.moveTo(10, 20);
+        builder.lineTo(10, 30.5);
+        assertBounds(builder.build(0), -7, 8, 10, 30.5);
+        builder.moveTo(5, 5);
+        builder.cubicTo(5, 5, 5, 5, 5, 5);
+        assertBounds(builder.build(0), -7, 5, 10, 30.5);
+    }
+
+    @Test
+    void cubicControlPointsInsideTheEndsAddNothing() {
+        assertExactBounds(cubic(0, 0, 10, 0, 10, 0, 10, 10), 0, 0, 10, 10);
+        assertExactBounds(cubic(0, 0, 9, 1, 1, 9, 10, 10), 0, 0, 10, 10);
+        assertExactBounds(cubic(0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.4, 0.4), 0.1, 0.1, 0.4, 0.4);
+    }
+
+    @Test
+    void cubicControlPointsCanBeOutsideWithoutATurn() {
+        // A turning point needs a control point beyond an end, but not the other way around.
+        assertExactBounds(cubic(0, 0, 0, 5, 5, 9, 9, 9), 0, 0, 9, 9);
+        assertBounds(cubic(0, 0, 12, 0, 12, 8, 16, 8), 0, 0, 16, 8);
+        assertBounds(cubic(0, 0, 0, 100, 0, 100, 0, 0), 0, 0, 0, 75);
+    }
+
+    @Test
+    void includesCubicTurningPointsOfEitherAxis() {
+        assertBounds(cubic(0, 0, 0, 100, 100, 100, 100, 0), 0, 0, 100, 75);
+        assertBounds(cubic(0, 0, 0, -100, 100, -100, 100, 0), 0, -75, 100, 0);
+        assertBounds(cubic(0, 0, 100, 0, 100, 100, 0, 100), 0, 0, 75, 100);
+        assertBounds(cubic(0, 0, -100, 0, -100, 100, 0, 100), -75, 0, 0, 100);
+        // A loop reaches 28.87 units to either side, with the control points at 100.
+        double side = 50 / Math.sqrt(3);
+        assertBounds(cubic(0, 0, 100, 100, -100, 100, 0, 0), -side, 0, side, 75);
+    }
+
+    @Test
+    void includesBothTurningPointsOfOneAxis() {
+        double y = Math.sqrt(3) / 2; // for controls 3 and -3
+        assertBounds(cubic(0, 0, 1, 3, 2, -3, 3, 0), 0, -y, 3, y);
+        assertBounds(cubic(0, 0, 1, -3, 2, 3, 3, 0), 0, -y, 3, y);
+    }
+
+    @Test
+    void cubicCurvesStartAtTheCurrentPoint() {
+        CharStringOutline.Builder builder = new CharStringOutline.Builder();
+        builder.moveTo(500, 500);
+        builder.lineTo(0, 0);
+        builder.cubicTo(0, -100, 100, -100, 100, 0);
+        builder.cubicTo(100, -200, 200, -200, 200, 0);
+        builder.moveTo(-10, 0);
+        builder.cubicTo(-10, 1000, -20, 1000, -20, 0);
+        assertBounds(builder.build(0), -20, -150, 500, 750);
+    }
+
+    @Test
+    void cubicBoundsAreInTheUnitsOfTheCharstring() throws FontFormatException {
+        CffBuilder builder = new CffBuilder(CharStrings.encode(
+                "10 20 rmoveto 0 100 100 0 0 -100 rrcurveto endchar")).font(new CffBuilder.Font());
+        CffTable table = CffTable.read(new FontReader(builder.build()), new MaxpTable(1));
+        assertBounds(table.outline(0), 10, 20, 110, 95);
+    }
+
+    @Test
+    void matchesSampledCubicCurves() {
+        Random random = new Random(7);
+        for (int i = 0; i < 500; i++) {
+            double[] c = random.doubles(8, -1000, 1000).toArray();
+            OutlineBounds bounds = cubic(c).bounds().orElseThrow();
+            double xMin = c[0], yMin = c[1], xMax = c[0], yMax = c[1];
+            for (int step = 1; step <= 1000; step++) {
+                double t = step / 1000.0;
+                double s = 1 - t;
+                double x = s * s * s * c[0] + 3 * s * s * t * c[2] + 3 * s * t * t * c[4] + t * t * t * c[6];
+                double y = s * s * s * c[1] + 3 * s * s * t * c[3] + 3 * s * t * t * c[5] + t * t * t * c[7];
+                xMin = Math.min(xMin, x);
+                yMin = Math.min(yMin, y);
+                xMax = Math.max(xMax, x);
+                yMax = Math.max(yMax, y);
+            }
+            // The second derivative is at most 24,000. Samples are up to 0.0005 away from a turning point.
+            assertBetween(xMin - 0.0031, bounds.xMin(), xMin + 1e-9);
+            assertBetween(yMin - 0.0031, bounds.yMin(), yMin + 1e-9);
+            assertBetween(xMax - 1e-9, bounds.xMax(), xMax + 0.0031);
+            assertBetween(yMax - 1e-9, bounds.yMax(), yMax + 0.0031);
+            assertEquals(bounds, cubic(c[6], c[7], c[4], c[5], c[2], c[3], c[0], c[1]).bounds().orElseThrow());
+        }
+    }
+
+    // All types of outlines
+
+    @Test
+    void sameShapeHasTheSameBoundsAsQuadraticAndCubicCurve() {
+        Random random = new Random(8);
+        for (int i = 0; i < 1000; i++) {
+            double[] q = random.ints(6, -300, 301).mapToDouble(n -> 3 * n).toArray();
+            Outline quadratic = outline(contour(on(q[0], q[1]), off(q[2], q[3]), on(q[4], q[5])));
+            Outline cubic = cubic(q[0], q[1], (q[0] + 2 * q[2]) / 3, (q[1] + 2 * q[3]) / 3,
+                    (q[4] + 2 * q[2]) / 3, (q[5] + 2 * q[3]) / 3, q[4], q[5]);
+            OutlineBounds expected = quadratic.bounds().orElseThrow();
+            assertBounds(cubic, expected.xMin(), expected.yMin(), expected.xMax(), expected.yMax());
+        }
+    }
+
+    @Test
+    void pathsCanCombineAllTypesOfSegments() {
+        BoundsSink sink = new BoundsSink();
+        sink.moveTo(0, 0);
+        sink.quadTo(5, -10, 10, 0);
+        sink.cubicTo(110, 0, 110, 100, 10, 100);
+        sink.lineTo(-3, 100);
+        sink.closePath();
+        assertEquals(new OutlineBounds(-3, -5, 85, 100), sink.bounds().orElseThrow());
+    }
+
+    /** Returns an outline with a single curve, given the coordinates of its four points. */
+    private static CharStringOutline cubic(double... c) {
+        CharStringOutline.Builder builder = new CharStringOutline.Builder();
+        builder.moveTo(c[0], c[1]);
+        builder.cubicTo(c[2], c[3], c[4], c[5], c[6], c[7]);
+        return builder.build(0);
+    }
+
+    private static void assertBounds(Outline outline, double xMin, double yMin, double xMax, double yMax) {
         assertBounds(outline, xMin, yMin, xMax, yMax, 1e-12);
     }
 
-    private static void assertExactBounds(GlyphOutline outline, double xMin, double yMin, double xMax, double yMax) {
+    private static void assertExactBounds(Outline outline, double xMin, double yMin, double xMax, double yMax) {
         assertBounds(outline, xMin, yMin, xMax, yMax, 0);
     }
 
     private static void assertBounds(
-            GlyphOutline outline, double xMin, double yMin, double xMax, double yMax, double tolerance) {
+            Outline outline, double xMin, double yMin, double xMax, double yMax, double tolerance) {
         OutlineBounds bounds = outline.bounds().orElseThrow();
         assertArrayEquals(new double[] { xMin, yMin, xMax, yMax },
                 new double[] { bounds.xMin(), bounds.yMin(), bounds.xMax(), bounds.yMax() }, tolerance);

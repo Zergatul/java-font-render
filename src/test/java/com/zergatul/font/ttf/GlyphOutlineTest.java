@@ -132,6 +132,12 @@ class GlyphOutlineTest {
         }
     }
 
+    @Test
+    void sinksForAllCurvesGetTheSamePath() {
+        Outline outline = outline(contour(off(10, 0), on(10, 20), on(5, 25), off(0, 20)), contour(on(1, 2)));
+        assertEquals("M 5 10 Q 10 0 10 20 L 5 25 Q 0 20 5 10 Z M 1 2 Z", CharStrings.Path.of(outline).toString());
+    }
+
     record Point(double x, double y, boolean onCurve) {}
 
     static Point on(double x, double y) {
@@ -165,7 +171,7 @@ class GlyphOutlineTest {
 
     private static void assertPath(GlyphOutline outline, String... expected) {
         List<String> calls = new ArrayList<>();
-        outline.traceTo(new PathSink() {
+        outline.traceTo(new QuadraticPathSink() {
             @Override
             public void moveTo(double x, double y) {
                 calls.add("move " + x + "," + y);
@@ -192,7 +198,7 @@ class GlyphOutlineTest {
     /** Returns the segments of a contour with both ends, including the line supplied by closing the path. */
     private static List<String> segments(List<Point> contour) {
         List<String> segments = new ArrayList<>();
-        outline(contour).traceTo(new PathSink() {
+        outline(contour).traceTo(new QuadraticPathSink() {
             private double startX;
             private double startY;
             private double currentX;
