@@ -7,7 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Character of a text together with the font and glyph that show it, before any glyph is read.
+ * Character of a text together with the font and glyph that show it, before any glyph is read and before any
+ * substitutions.
  *
  * @param codePoint code point from the text, or the value of an unpaired surrogate
  * @param variation selector after the character, or empty if there is none
@@ -21,6 +22,15 @@ record ResolvedGlyph(int codePoint, Optional<Variation> variation, int textIndex
     private record Sequence(int codePoint, int selector) {}
 
     private record Choice(Optional<Variation> variation, FontFace face, int glyphId) {}
+
+    /**
+     * Returns the index after the last UTF-16 code unit of the character in the text, including its selector. Further
+     * selectors, which are ignored, do not count.
+     */
+    int textEnd() {
+        return textIndex + Character.charCount(codePoint)
+                + variation.map(value -> Character.charCount(value.selector())).orElse(0);
+    }
 
     /**
      * Selects the fonts and glyphs for a line of text. Every character has one glyph. A variation selector belongs to

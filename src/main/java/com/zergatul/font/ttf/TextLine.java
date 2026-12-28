@@ -13,14 +13,15 @@ import java.util.function.Consumer;
  * A single line of text laid out from left to right, not yet placed on a canvas.
  *
  * <p>Every character becomes one glyph, in the order of the text. A variation selector after it can only change which
- * glyph this is, see {@link ResolvedGlyph}. Each glyph starts where the advance width of the previous one ends, moved
- * by kerning if it is enabled. There is no shaping or bidirectional reordering, so scripts that need them are not
+ * glyph this is, see {@link ResolvedGlyph}. If {@link Substitutions} are enabled, the font can then replace glyphs and
+ * combine several of them into a ligature. Each glyph starts where the advance width of the previous one ends, moved by
+ * kerning if it is enabled. There is no complete shaping or bidirectional reordering, so scripts that need them are not
  * displayed properly. Combining marks and invisible format characters are treated like any others. They also separate
- * the glyphs around them for kerning, except where a lookup in {@code GPOS} skips them.
+ * the glyphs around them for substitutions and kerning, except where a lookup of the font skips them.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
- * is kerned on its own, so there is no kerning between different fonts.
+ * is substituted and kerned on its own, so there are neither ligatures nor kerning between different fonts.
  *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
  * rounding errors nor positioning on the pixel grid accumulate along it.
@@ -30,22 +31,32 @@ final class TextLine {
     /**
      * Consecutive glyphs of the same font. A line in a single font has one run, or none if it is empty.
      *
-     * @param font    the primary font of the line or one from its fallback, at the same size in pixels per em
-     * @param kerning source of the kerning that was used. It depends only on the font, see {@link TextLine#kerning()}.
-     * @param start   index of the first glyph in the line
-     * @param end     index after the last glyph
-     * @param x       distance in pixels from the start of the line to the start of the run, not rounded
+     * @param font          the primary font of the line or one from its fallback, at the same size in pixels per em
+     * @param substitutions the ones that were applied, whether they changed anything or not. If the font has nothing
+     *                      usable, or if applying them would take too long, this is {@link Substitutions#NONE}.
+     * @param kerning       source of the kerning that was used. It depends only on the font, see
+     *                      {@link TextLine#kerning()}.
+     * @param start         index of the first glyph in the line, after substitutions
+     * @param end           index after the last glyph
+     * @param x             distance in pixels from the start of the line to the start of the run, not rounded
+     * @param substitutionLimitReached whether matching exceeded the step limit for this run
      */
-    record Run(ScaledFont font, Kerning kerning, int start, int end, double x) {}
+    record Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
+               boolean substitutionLimitReached) {
+
+        /** Creates a run without substitutions. */
+        Run(ScaledFont font, Kerning kerning, int start, int end, double x) {
+            this(font, Substitutions.NONE, kerning, start, end, x, false);
+        }
+    }
 
     /**
      * One glyph of the line in units of its own font.
      *
      * @param run          run that the glyph belongs to
-     * @param codePoint    code point from the text, or the value of an unpaired surrogate
-     * @param variation    variation selector after the code point, or empty if there is none
-     * @param textIndex    index of the first UTF-16 code unit of the code point in the text
-     * @param glyphId      0 (.notdef) of the primary font if no font has the character
+     * @param characters   characters that the glyph stands for, see {@link SubstitutedGlyph}. There is exactly one
+     *                     unless the glyph is a ligature.
+     * @param glyphId      glyph after substitutions, or 0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
      * @param x            distance from the start of the run to the pen position of the glyph, negative if kerning
      *                     moves it there
@@ -58,8 +69,33 @@ final class TextLine {
      * @param yPlacement   distance from the baseline to the glyph origin, positive up, otherwise like xPlacement
      */
     record LineGlyph(
-            Run run, int codePoint, Optional<Variation> variation, int textIndex, int glyphId, GlyphOutline outline,
+            Run run, List<ResolvedGlyph> characters, int glyphId, GlyphOutline outline,
             long x, int advanceWidth, int kerning, int xPlacement, int yPlacement) {
+
+        /** Returns the first code point from the text, or the value of an unpaired surrogate. */
+        int codePoint() {
+            return characters.getFirst().codePoint();
+        }
+
+        /** Returns the variation selector after the first code point, or empty if there is none. */
+        Optional<Variation> variation() {
+            return characters.getFirst().variation();
+        }
+
+        /** Returns the index of the first UTF-16 code unit of the first code point in the text. */
+        int textIndex() {
+            return characters.getFirst().textIndex();
+        }
+
+        /** Tells whether the glyph stands for several characters. */
+        boolean isLigature() {
+            return characters.size() > 1;
+        }
+
+        /** Tells whether the glyph is a ligature or differs from the one that the font has for the character. */
+        boolean isSubstituted() {
+            return isLigature() || glyphId != characters.getFirst().glyphId();
+        }
 
         /** Returns the font that the glyph comes from. All measurements of the glyph are in its units. */
         ScaledFont font() {
@@ -76,9 +112,17 @@ final class TextLine {
             return x + xPlacement;
         }
 
-        /** Tells whether the text requests a glyph without its own colors, with selector U+FE0E after the character. */
+        /**
+         * Tells whether the text requests a glyph without its own colors, with selector U+FE0E after the character. For
+         * a ligature, one of its characters is enough.
+         */
         boolean isText() {
-            return variation.isPresent() && variation.get().isText();
+            for (ResolvedGlyph character : characters) {
+                if (character.variation().isPresent() && character.variation().get().isText()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /**
@@ -91,7 +135,7 @@ final class TextLine {
         }
     }
 
-    /** Tag of the Latin script, whose kerning applies unless another script is requested. */
+    /** Tag of the Latin script, whose kerning and substitutions apply unless another script is requested. */
     static final String DEFAULT_SCRIPT = "latn";
 
     private final ScaledFont font;
@@ -120,6 +164,15 @@ final class TextLine {
      */
     static TextLine layOut(ScaledFont font, String text, Kerning kerning) throws FontFormatException {
         return layOut(font, text, kerning, DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
+    }
+
+    /**
+     * Lays out a text with the substitutions and kerning for the Latin script and its default language, see
+     * {@link #layOut(ScaledFont, FontFallback, String, Kerning, Substitutions, String, String, Consumer)}.
+     */
+    static TextLine layOut(ScaledFont font, String text, Kerning kerning, Substitutions substitutions)
+            throws FontFormatException {
+        return layOut(font, FontFallback.NONE, text, kerning, substitutions);
     }
 
     /**
@@ -163,7 +216,19 @@ final class TextLine {
      */
     static TextLine layOut(ScaledFont font, FontFallback fallback, String text, Kerning kerning)
             throws FontFormatException {
-        return layOut(font, fallback, text, kerning, DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {});
+        return layOut(font, fallback, text, kerning, Substitutions.NONE);
+    }
+
+    /**
+     * Lays out a text with fonts for missing characters and with the substitutions and kerning for the Latin script and
+     * its default language, see
+     * {@link #layOut(ScaledFont, FontFallback, String, Kerning, Substitutions, String, String, Consumer)}.
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions)
+            throws FontFormatException {
+        return layOut(font, fallback, text, kerning, substitutions,
+                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {});
     }
 
     /**
@@ -182,45 +247,65 @@ final class TextLine {
     static TextLine layOut(
             ScaledFont font, FontFallback fallback, String text, Kerning kerning, String script, String language,
             Consumer<PairAdjustment> trace) throws FontFormatException {
+        return layOut(font, fallback, text, kerning, Substitutions.NONE, script, language, trace);
+    }
+
+    /**
+     * Lays out a text like {@link #layOut(ScaledFont, FontFallback, String, Kerning, String, String, Consumer)}, and
+     * optionally applies substitutions of the font.
+     *
+     * <p>They follow the selection of fonts and glyphs, including that of variation sequences, and precede kerning.
+     * Every run is substituted on its own. The script and language apply to {@code GSUB} as well. Malformed or
+     * excessive data in this table does not cause an error, but leaves the runs of its font unchanged.
+     *
+     * @param trace receives the pairs with the indices of the glyphs after substitutions
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
+            String script, String language, Consumer<PairAdjustment> trace) throws FontFormatException {
         Objects.requireNonNull(kerning, "kerning");
+        Objects.requireNonNull(substitutions, "substitutions");
         Objects.requireNonNull(fallback, "fallback");
         LayoutTable.parseTag(script); // also if they are not needed
         LayoutTable.parseTag(language);
-        List<ResolvedGlyph> characters = ResolvedGlyph.resolve(font.face(), fallback, text);
+        List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(
+                font.face(), fallback, text, substitutions, script, language);
+        return layOutResolved(font, resolvedRuns, kerning, script, language, trace);
+    }
 
+    /** Lays out the exact runs that a caller has already checked, without selecting or substituting glyphs again. */
+    static TextLine layOutResolved(
+            ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, String script, String language,
+            Consumer<PairAdjustment> trace) throws FontFormatException {
         // The kerning is read only once for each face, no matter how many runs it has.
         Map<FontFace, FontKerning> kerningByFace = new HashMap<>();
         FontKerning primary = FontKerning.select(font, kerning, script, language);
         kerningByFace.put(font.face(), primary);
         List<Run> runs = new ArrayList<>();
-        List<LineGlyph> glyphs = new ArrayList<>(characters.size());
+        List<LineGlyph> glyphs = new ArrayList<>();
         double runX = 0;
-        int end;
-        for (int start = 0; start < characters.size(); start = end) {
-            FontFace face = characters.get(start).face();
-            end = start + 1;
-            while (end < characters.size() && characters.get(end).face() == face) {
-                end++;
-            }
+        for (ResolvedRun resolved : resolvedRuns) {
+            FontFace face = resolved.face();
+            int start = glyphs.size();
             FontKerning source = kerningByFace.computeIfAbsent(face, _ -> FontKerning.select(
                     new ScaledFont(face, font.pixelsPerEm()), kerning, script, language));
-            Run run = new Run(source.font(), source.kerning(), start, end, runX);
+            Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
+                    start, start + resolved.glyphs().size(), runX, resolved.substitutionLimitReached());
             runs.add(run);
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
-            int[] glyphIds = characters.subList(start, end).stream().mapToInt(ResolvedGlyph::glyphId).toArray();
+            int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
             ValueRecord[] adjustments = source.adjustments(glyphIds,
                     start == 0 ? trace : pair -> trace.accept(pair.shift(run.start())));
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
-                ResolvedGlyph character = characters.get(start + i);
                 GlyphOutline outline = face.outline(glyphIds[i]);
                 int advanceWidth = face.metrics(outline)
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();
                 ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
                 LineGlyph glyph = new LineGlyph(
-                        run, character.codePoint(), character.variation(), character.textIndex(), glyphIds[i], outline,
+                        run, resolved.glyphs().get(i).characters(), glyphIds[i], outline,
                         x, advanceWidth, value.xAdvance(), value.xPlacement(), value.yPlacement());
                 glyphs.add(glyph);
                 x += glyph.advance();

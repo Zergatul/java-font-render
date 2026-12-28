@@ -19,6 +19,7 @@ import java.util.OptionalInt;
 final class LayoutTable {
 
     static final String GPOS_TAG = "GPOS";
+    static final String GSUB_TAG = "GSUB";
 
     /** Tag of the script with features that are not specific to any script. */
     static final String DEFAULT_SCRIPT = "DFLT";

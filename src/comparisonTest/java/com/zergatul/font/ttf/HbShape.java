@@ -13,8 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning is turned off as far as
- * possible, because the library does not have it.
+ * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning and the standard
+ * substitutions is turned off as far as possible, because the library does not have it.
  *
  * @param executable see {@code comparisonTest} in the build script
  */
@@ -23,7 +23,7 @@ record HbShape(Path executable) {
     /**
      * One glyph in font units. The y-axis points up.
      *
-     * @param cluster index of the code point in the text
+     * @param cluster index of the code point in the text, or of the first glyph's one for a ligature
      * @param xOffset distance from the pen position to the origin
      */
     record Glyph(int id, int cluster, int xAdvance, int yAdvance, int xOffset, int yOffset) {}
@@ -32,11 +32,11 @@ record HbShape(Path executable) {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
     /**
-     * Substitutions and mark positioning that are on by default. Without {@code rvrn}, variable fonts can replace
-     * glyphs even at their default settings, such as the dollar sign in Bahnschrift.
+     * Other substitutions and mark positioning that are on by default. Without {@code rvrn}, variable fonts can
+     * replace glyphs even at their default settings, such as the dollar sign in Bahnschrift.
      */
     private static final List<String> OTHER_FEATURES = List.of(
-            "rvrn", "ccmp", "locl", "rlig", "rclt", "calt", "clig", "liga", "dist", "mark", "mkmk");
+            "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mark", "mkmk");
 
     /** Finds the tool, or skips the current test if there is none for this platform. */
     static HbShape find() {
@@ -64,13 +64,14 @@ record HbShape(Path executable) {
      * @param directory existing directory for temporary files
      */
     List<List<Glyph>> shape(
-            Path font, int faceIndex, String language, boolean kerning, List<String> texts, Path directory) {
+            Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
+            List<String> texts, Path directory) {
         for (String text : texts) {
             if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
                 throw new IllegalArgumentException("Every text has to be a single line");
             }
         }
-        List<String> command = command(font, faceIndex, language, kerning);
+        List<String> command = command(font, faceIndex, language, kerning, substitutions);
         String input = String.join("\n", texts) + "\n";
         String output = ExternalProcess.run(command, input, directory, TIMEOUT);
         try {
@@ -81,13 +82,20 @@ record HbShape(Path executable) {
         }
     }
 
-    /** Returns the command that reads texts from the standard input. A single text can be appended instead. */
-    List<String> command(Path font, int faceIndex, String language, boolean kerning) {
-        StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0);
+    /**
+     * Returns the command that reads texts from the standard input. A single text can be appended instead.
+     *
+     * @param substitutions cannot turn off the required feature of a font
+     */
+    List<String> command(Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions) {
+        int standard = substitutions == Substitutions.STANDARD ? 1 : 0;
+        StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0)
+                .append(",rlig=").append(standard).append(",liga=").append(standard);
         OTHER_FEATURES.forEach(feature -> features.append(',').append(feature).append("=0"));
         return List.of(
                 executable.toString(), "--shapers=ot", "--font-funcs=ot", "--face-index=" + faceIndex,
                 "--direction=ltr", "--script=Latn", "--language=" + language, "--features=" + features,
+                "--cluster-level=2", // does not merge the clusters of glyphs that a ligature skips
                 "--no-glyph-names", "--output-format=json", font.toString());
     }
 

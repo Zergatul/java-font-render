@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), the glyph classes it relies on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), single substitutions and ligatures from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -22,7 +22,7 @@ A second, optional subtable in format 14 lists variation sequences, which consis
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
 
-The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. A font face currently opens only `GPOS`. Lookup subtables are available as bounded readers, and only those for pair kerning are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
+The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. Lookup subtables are available as bounded readers, and only those for pair kerning, single substitutions and ligatures are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
 
 - A script that the font does not list uses the features of `DFLT`. A language that the script does not list uses the default language system of this script. If the script has none, it has no features for this language, and there is no further fallback.
 - `gpos.lookupIndexes("latn", "dflt", "kern")` selects the Latin script’s default kerning lookups. The result is a `BitSet` whose ascending indexes give the order of application, with duplicates removed. The required feature of a language system is available separately.
@@ -37,6 +37,15 @@ The OpenType Layout parser reads the scripts, language systems, features and loo
 - Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables and variations are skipped without being read, so variable fonts use their default kerning.
 - Lookup flags that skip base glyphs, ligatures or marks are respected, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without usable ones, nothing is skipped, and they are not derived from Unicode.
 - All data is checked when it is read, except for skipped lookups. If any used part is malformed, the font counts as having no `GPOS` kerning for this script and language, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts.
+
+`GsubSubstitution` interprets the standard substitutions for one script and language: the lookups of the features `rlig` (required ligatures) and `liga` (standard ligatures), and those of the feature that the language system marks as required.
+
+- Single substitutions (lookup type 1, formats 1 and 2) and ligatures (type 4) are supported, directly or in extension subtables (type 7). Lookups of other types, such as contextual ones, are skipped without being read, while the remaining ones still apply. A font that uses contextual lookups to prevent a ligature in some places can therefore show it there. All other features, such as `ccmp`, `locl`, `calt`, `clig`, `dlig` and `smcp`, are ignored.
+- Lookups apply in the order of their indexes, and each of them once, even if several features share it. Every lookup goes over the result of the previous ones from left to right. It does not look at its own output again.
+- The first matching subtable counts. Within a subtable, the first matching ligature in the order of the font counts, even if a longer one follows.
+- Lookup flags skip glyphs as described above for `GPOS`. A skipped mark stays behind the ligature. It remembers its component, so marks from different components of a ligature are not combined with each other later.
+- All used data is checked when it is read. If any used part is malformed or refers to a glyph that does not exist, the font counts as having no substitutions for this script and language. The same happens with more than 4,096 subtables, or more than 4 MiB of data including repeated use of shared parts.
+- Matching is limited to an average of 4,096 steps for each glyph of a run, where trying a subtable, a ligature or one of its components is a step. Beyond that, the whole run stays as it was.
 
 The `COLR` parser reads the layers of version 0, which are outlines of other glyphs filled with one color. Many fonts with version 1, such as Segoe UI Emoji, have them as well for compatibility. The paint graphs of version 1 with gradients and transforms are not read, so glyphs that have nothing else stay monochrome. The `CPAL` parser reads the palettes of versions 0 and 1, but ignores their types and labels.
 
@@ -82,6 +91,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
 - `hasLegacyKerning()` tells whether the `kern` table has usable pairs, and `legacyKerning(left, right)` returns an adjustment in font units. Pairs refer to the glyphs themselves, even if a component provides the metrics.
 - `gposKerning(script, language)` reads the supported pair kerning in `GPOS`, or returns empty if there is none. `gpos()` returns the directory of all glyph positioning features.
+- `gsubSubstitution(script, language)` reads the supported standard substitutions in `GSUB`, or returns empty if there are none.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
 - CFF and CFF2 faces provide everything except outlines, color layers and legacy kerning, which OpenType allows only with TrueType outlines.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
@@ -141,8 +151,8 @@ For a whole-pixel background, round the left and top edges down and the right an
 | `logicalBounds()` | Area for layout, from the requested start of the line to the end of its advance width, and from the ascender to the descender. If extreme kerning makes the width negative, the area lies to the left of the start. It does not include the line gap. To place the next line, add `font.lineMetrics().lineHeight()` to the baseline, which does include it. |
 | `inkBounds()` | Union of the outline bounds at the positions where the glyphs are drawn. It can extend beyond the logical bounds on any side. Antialiased pixels can extend up to the next whole pixel, while thin shapes can miss all samples. Glyphs whose bounds have zero width or height do not count. |
 
-- Every character becomes one glyph, including supplementary ones. Only a [variation selector](#variation-selectors) has no glyph of its own. Characters missing from the font show glyph 0 (`.notdef`), unless a [fallback font](#fallback-fonts) has them. Unpaired surrogates always show it.
-- `line.glyphs()` lists the font, code point, variation selector, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in units of its font. The pen position is relative to the start of its run, which is the whole line if there is only one font. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
+- Every character becomes one glyph, including supplementary ones, unless you turn on [substitutions](#substitutions). Only a [variation selector](#variation-selectors) has no glyph of its own. Characters missing from the font show glyph 0 (`.notdef`), unless a [fallback font](#fallback-fonts) has them. Unpaired surrogates always show it.
+- `line.glyphs()` lists the font, characters with their variation selectors and UTF-16 indices, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in units of its font. The pen position is relative to the start of its run, which is the whole line if there is only one font. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
 - Within a run, advance widths and kerning are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
@@ -184,6 +194,36 @@ for (var glyph : kerned.glyphs()) {
 - The lookups are read again for each line, since there is no cache yet.
 - To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` as the last argument of the longest `layOut`. It receives every pair that a subtable matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables.
 
+### Substitutions
+
+Substitutions are off by default, so every character keeps its own glyph. `Substitutions.STANDARD` applies the standard ligatures and other required substitutions in `GSUB`, such as a single glyph for "ffi".
+
+```java
+TextLine line = TextLine.layOut(font, "office", Kerning.AUTO, Substitutions.STANDARD);
+
+for (var glyph : line.glyphs()) {
+    boolean isLigature = glyph.isLigature();   // several characters
+    int start = glyph.textIndex();             // UTF-16 index of the first one
+    for (var character : glyph.characters()) { // in the order of the text
+        int index = character.textIndex();
+        int end = character.textEnd();         // after a surrogate pair and any variation selector
+        int original = character.glyphId();    // before the substitution
+    }
+}
+```
+
+With Calibri, this line has four glyphs. The second glyph represents the three characters at indices 1 to 3. Other fonts can choose a shorter ligature first, even when they have a glyph for "ffi".
+
+- Every character belongs to exactly one glyph. A lookup can skip a mark between characters of a ligature. The mark keeps its own glyph and index after the ligature.
+- Fonts and variation sequences are resolved first, for each character on its own. Substitutions then apply within each run, so glyphs of different fonts never form a ligature. A fallback font uses its own substitutions. Each run reports the substitutions applied and whether it exceeded the matching limit (`substitutionLimitReached()`).
+- Kerning applies to the result. Neither it nor the advance width treats a ligature differently from other glyphs, and the indices of a `PairAdjustment` refer to the glyphs after substitutions.
+- Outlines, metrics and color layers are those of the result. The original glyphs are not even read, so a malformed one does not matter if it is replaced.
+- U+FE0E after any character of a ligature turns off the color layers of the whole ligature.
+- A result can be glyph 0, and `.notdef` can be replaced. To find missing characters, check `character.glyphId() == 0` for each character instead of the glyph ID of the result.
+- The script and language are the same as for `GPOS`, with Latin as the default. The longest `layOut` accepts others.
+- A font without usable substitutions is not an error, and the line is laid out as with `NONE`. Substitutions are read again for each line, since there is no cache yet.
+- To prevent a single ligature, lay out its parts separately. A zero-width non-joiner (U+200C) also separates them, but it is looked up like any other character and can appear as `.notdef`.
+
 ### Fallback fonts
 
 Fallback is off unless you pass a `FontFallback`. It supplies other faces for characters that the primary font does not have. The application chooses where to look for fonts, when to load them and how long to cache them. A laid-out line holds references to its primary face and the faces used by its runs. The library keeps no separate font registry or cache between layouts.
@@ -193,7 +233,7 @@ FontFallback fallback = FontFallback.of(symbols, emoji);  // loaded faces, in th
 TextLine line = TextLine.layOut(font, fallback, "I ♥ or ♡", Kerning.AUTO);
 
 for (var glyph : line.glyphs()) {
-    boolean isMissing = glyph.glyphId() == 0;             // in none of the fonts
+    boolean isMissing = glyph.glyphId() == 0;             // in none of the fonts, without substitutions
     boolean isFallback = glyph.font().face() != font.face();
 }
 ```
@@ -297,7 +337,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-There is no shaping, bidirectional reordering or line wrapping. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Contextual, multiple and alternate substitutions are not supported, and optional features cannot be selected. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -352,8 +392,9 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
 - `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Single glyphs are not affected.
+- `Ligatures` in the side panel turns on the [standard substitutions](#substitutions) for Latin text. They are off at first and after `Reset`, and keep their state when you change the text, font or mode. The note below tells how many ligatures and single glyphs were substituted, or that the font has nothing usable. For a ligature, the side panel lists its characters with their original glyphs, and `Glyph` shows the resulting one. The same character stays selected when you switch them on or off.
 - `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
-- The side panel shows the character, its variation selector and whether the font lists this sequence, the glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows the points and bounds of exactly this glyph. It keeps the selector, so a glyph in text presentation stays without color.
+- The side panel shows the character, its variation selector and whether the font lists this sequence, the glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows the points and bounds of exactly this glyph. It keeps the selector, so a glyph in text presentation stays without color. For a substituted glyph, it opens the result by its ID.
 - `Fallback font` in the side panel selects one additional font for characters and variation sequences that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
@@ -372,7 +413,7 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 
 Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Neither can be a fallback font. Shaping is missing, as described in [Limitations](#limitations).
 
-The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout, and lines whose different color glyphs have more than that many points, components and layers. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
+The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout, counting the glyphs after substitutions, and lines whose different color glyphs have more than that many points, components and layers. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 
 ## Running tests
 
@@ -388,15 +429,15 @@ The default `check` and `build` tasks run the regular and viewer tests. To run a
 
 ### Comparison with HarfBuzz
 
-`comparisonTest` compares glyph IDs, advances, placement and kerning with the `hb-shape` tool of [HarfBuzz](https://github.com/harfbuzz/harfbuzz), without any tolerance. Nothing else uses or downloads it.
+`comparisonTest` compares glyph IDs, text positions, advances, placement, kerning and standard substitutions with the `hb-shape` tool of [HarfBuzz](https://github.com/harfbuzz/harfbuzz), without any tolerance. Nothing else uses or downloads it.
 
 - On 64-bit Windows, Gradle downloads the official build of version 15.2.0 (about 15 MB unpacked) into its cache, and checks its SHA-256 before extracting `hb-shape.exe` and its libraries to `build/harfbuzz`. To update it, change the version and checksum together in `build.gradle.kts`.
 - With `--offline`, only a cached archive is used. Without one, and on platforms that have no pinned build, Gradle prints a warning and skips these tests, while the rest of the suite still runs. A failed download or a wrong checksum is an error.
 - To use another `hb-shape`, for example on Linux, add `-PhbShape=/usr/bin/hb-shape`. Nothing is downloaded then. Other versions can behave differently.
-- The tests use generated fonts with random but reproducible `GPOS` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
+- The tests use generated fonts with random but reproducible `GPOS` and `GSUB` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
 - A failure lists the differing glyphs with the subtables that adjusted them, and the command to repeat it. Generated fonts are kept in the temporary directory that is part of the command.
 
-HarfBuzz is a complete shaper, so all of its default features except for `kern` are turned off, and the texts have no combining characters or others that need shaping. The remaining known differences are not ignored, but calculated from the font:
+HarfBuzz is a complete shaper, so all of its default features except for `kern`, and `liga` and `rlig` for lines with substitutions, are turned off. The texts have no combining characters or others that need shaping. Substitutions of installed fonts are not compared if these features use unsupported lookups, as in Cambria. The remaining known differences are not ignored, but calculated from the font:
 
 - The library takes the metrics of a composite glyph from the component marked with USE_MY_METRICS, while HarfBuzz uses the entry in `hmtx`.
 - HarfBuzz sets the advance of glyphs that `GDEF` classifies as marks to zero.

@@ -17,6 +17,9 @@ final class KerningText {
     /** Number of steps that are explained. Any more would hardly be read. */
     static final int MAX_STEPS = 12;
 
+    /** Number of characters in the name of a ligature. */
+    private static final int MAX_CHARACTERS = 6;
+
     private KerningText() {}
 
     /** Describes the sum of all steps in one line. */
@@ -129,9 +132,15 @@ final class KerningText {
         return String.format(Locale.US, "%+,d", value);
     }
 
-    /** Returns the character, or its code point if it is not visible on its own. */
+    /** Returns the character, or its code point if it is not visible on its own. A ligature has several of them. */
     private static String name(TextRender render, int index) {
-        int codePoint = render.glyphs().get(index).glyph().codePoint();
-        return GlyphInput.isPrintable(codePoint) ? Character.toString(codePoint) : GlyphInput.format(codePoint);
+        List<ResolvedGlyph> characters = render.glyphs().get(index).glyph().characters();
+        StringBuilder name = new StringBuilder();
+        for (ResolvedGlyph character : characters.subList(0, Math.min(characters.size(), MAX_CHARACTERS))) {
+            int codePoint = character.codePoint();
+            name.append(GlyphInput.isPrintable(codePoint)
+                    ? Character.toString(codePoint) : GlyphInput.format(codePoint));
+        }
+        return characters.size() > MAX_CHARACTERS ? name + "…" : name.toString();
     }
 }

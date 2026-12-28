@@ -160,8 +160,15 @@ final class ViewerFont {
                 Optional.of(new Variation(selector.getAsInt(), glyph.support())));
     }
 
-    /** Selects a glyph of a line that comes from this font. It is the same glyph, including its variation. */
+    /**
+     * Selects a glyph of a line that comes from this font. It is the same glyph, including its variation. The result of
+     * a substitution is selected by its ID, because the characters of the line map to other glyphs.
+     */
     GlyphSelection select(TextLine.LineGlyph glyph) {
+        if (glyph.isSubstituted()) {
+            return new GlyphSelection(glyph.glyphId(), selectGlyph(glyph.glyphId()).codePoint(), Optional.empty(),
+                    glyph.isText());
+        }
         // An unpaired surrogate is not a character that could be selected.
         return Character.getType(glyph.codePoint()) == Character.SURROGATE
                 ? selectGlyph(glyph.glyphId())

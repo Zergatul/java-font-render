@@ -81,6 +81,29 @@ class ControlPanelTest {
     }
 
     @Test
+    void substitutionsAreAnOptionOfTextLines() {
+        AbstractButton toggle = described("Standard ligatures and substitutions");
+        assertFalse(isShown(toggle));
+        assertEquals(Substitutions.NONE, panel.settings().substitutions());
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(toggle));
+        events.clear();
+        toggle.doClick();
+        assertEquals(List.of("settings"), events);
+        assertEquals(Substitutions.STANDARD, panel.settings().substitutions());
+        assertEquals(Kerning.NONE, panel.settings().kerning());
+
+        panel.setMode(ViewMode.GLYPH);
+        assertFalse(isShown(toggle));
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(Substitutions.STANDARD, panel.settings().substitutions());
+        assertEquals(Substitutions.STANDARD,
+                panel.settings().withColoring(Coloring.MONOCHROME).substitutions());
+        panel.reset();
+        assertEquals(Substitutions.NONE, panel.settings().substitutions());
+    }
+
+    @Test
     void kerningPairsAppearOnlyWithKerning() throws FontFormatException {
         panel.setMode(ViewMode.TEXT);
         assertFalse(isShown("Zoom to pair"));

@@ -46,11 +46,11 @@ final class GposKerning {
      */
     static Optional<GposKerning> read(LayoutTable gpos, Optional<GdefTable> gdef, String script, String language)
             throws FontFormatException {
-        Budget budget = new Budget();
+        LayoutBudget budget = new LayoutBudget("kern feature", MAX_SUBTABLES, MAX_BYTES);
         List<Lookup> lookups = new ArrayList<>();
         for (int index : gpos.lookupIndexes(script, language, FEATURE).stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);
-            budget.useBytes(6 + 2L * lookup.subtableCount() + (lookup.markFilteringSet().isPresent() ? 2 : 0));
+            budget.useHeader(lookup);
             List<IndexedSubtable> subtables = readSubtables(lookup, budget);
             if (!subtables.isEmpty()) {
                 lookups.add(new Lookup(
@@ -61,32 +61,14 @@ final class GposKerning {
     }
 
     /** Returns the subtables that can match any pair, or an empty list if the type is not supported. */
-    private static List<IndexedSubtable> readSubtables(LayoutTable.Lookup lookup, Budget budget)
+    private static List<IndexedSubtable> readSubtables(LayoutTable.Lookup lookup, LayoutBudget budget)
             throws FontFormatException {
-        if (lookup.type() != PAIR_ADJUSTMENT && lookup.type() != EXTENSION) {
-            return List.of();
-        }
+        Optional<LookupSubtables> opened = LookupSubtables.open(
+                lookup, EXTENSION, type -> type == PAIR_ADJUSTMENT, budget);
+        List<FontReader> readers = opened.map(LookupSubtables::readers).orElse(List.of());
         List<IndexedSubtable> subtables = new ArrayList<>();
-        for (int i = 0; i < lookup.subtableCount(); i++) {
-            budget.useSubtable();
-            FontReader reader = lookup.subtable(i);
-            if (lookup.type() == EXTENSION) {
-                int format = reader.readUInt16();
-                if (format != 1) {
-                    throw reader.error(0, "unsupported extension format " + format);
-                }
-                int type = reader.readUInt16(); // supposed to be the same for all subtables of a lookup
-                if (type != PAIR_ADJUSTMENT) {
-                    if (i == 0) {
-                        return List.of();
-                    }
-                    throw reader.error(2, "type " + type + " differs from the other subtables of the lookup");
-                }
-                long offset = reader.readUInt32();
-                budget.useBytes(reader.position());
-                reader = LayoutTable.open(reader, offset, reader.position(), "extension subtable " + i);
-            }
-            Subtable subtable = Subtable.read(reader, budget);
+        for (int i = 0; i < readers.size(); i++) {
+            Subtable subtable = Subtable.read(readers.get(i), budget);
             if (!subtable.isEmpty()) {
                 subtables.add(new IndexedSubtable(i, subtable));
             }
@@ -112,37 +94,6 @@ final class GposKerning {
             lookup.apply(glyphIds, totals, trace);
         }
         return totals;
-    }
-
-    private static final class Budget {
-
-        private long bytes = MAX_BYTES;
-        private int subtables = MAX_SUBTABLES;
-
-        void useBytes(long count) throws FontFormatException {
-            bytes -= count;
-            if (bytes < 0) {
-                throw new FontFormatException("kern feature has more than " + MAX_BYTES + " bytes of lookups");
-            }
-        }
-
-        void useSubtable() throws FontFormatException {
-            if (--subtables < 0) {
-                throw new FontFormatException("kern feature has more than " + MAX_SUBTABLES + " subtables");
-            }
-        }
-
-        CoverageTable readCoverage(FontReader reader) throws FontFormatException {
-            CoverageTable coverage = CoverageTable.read(reader);
-            useBytes(reader.position());
-            return coverage;
-        }
-
-        ClassDefTable readClasses(FontReader reader) throws FontFormatException {
-            ClassDefTable classes = ClassDefTable.read(reader);
-            useBytes(reader.position());
-            return classes;
-        }
     }
 
     /** Subtable with its index in the lookup, where empty ones are left out. */
@@ -190,49 +141,6 @@ final class GposKerning {
     }
 
     /**
-     * Decides which glyphs a lookup skips, as if they were not in the text.
-     *
-     * @param flags   see {@link LayoutTable.Lookup#flags()}
-     * @param gdef    empty if no glyphs are skipped
-     * @param markSet the only marks that are not skipped, if there is such a set
-     */
-    private record GlyphFilter(
-            int flags, int markAttachmentClass, Optional<GdefTable> gdef, Optional<CoverageTable> markSet) {
-
-        static GlyphFilter create(LayoutTable.Lookup lookup, Optional<GdefTable> gdef, Budget budget)
-                throws FontFormatException {
-            boolean ignoreMarks = (lookup.flags() & LayoutTable.Lookup.IGNORE_MARKS) != 0;
-            Optional<CoverageTable> markSet = !ignoreMarks && gdef.isPresent() && lookup.markFilteringSet().isPresent()
-                    ? Optional.of(budget.readCoverage(
-                            gdef.get().markGlyphSet(lookup.markFilteringSet().getAsInt())))
-                    : Optional.empty();
-            return new GlyphFilter(lookup.flags(), lookup.markAttachmentClass(), gdef, markSet);
-        }
-
-        boolean skips(int glyphId) {
-            if (gdef.isEmpty()) {
-                return false;
-            }
-            return switch (gdef.get().classOf(glyphId)) {
-                case GdefTable.BASE -> (flags & LayoutTable.Lookup.IGNORE_BASE_GLYPHS) != 0;
-                case GdefTable.LIGATURE -> (flags & LayoutTable.Lookup.IGNORE_LIGATURES) != 0;
-                case GdefTable.MARK -> skipsMark(glyphId);
-                default -> false;
-            };
-        }
-
-        private boolean skipsMark(int glyphId) {
-            if ((flags & LayoutTable.Lookup.IGNORE_MARKS) != 0) {
-                return true;
-            }
-            if (markSet.isPresent()) { // takes precedence over the attachment class
-                return markSet.get().index(glyphId) == CoverageTable.NOT_COVERED;
-            }
-            return markAttachmentClass != 0 && gdef.get().markAttachmentClassOf(glyphId) != markAttachmentClass;
-        }
-    }
-
-    /**
      * Adjustments of both glyphs of a pair.
      *
      * @param right   only present if the subtable has values for the right glyph
@@ -258,7 +166,7 @@ final class GposKerning {
 
     private sealed interface Subtable {
 
-        static Subtable read(FontReader table, Budget budget) throws FontFormatException {
+        static Subtable read(FontReader table, LayoutBudget budget) throws FontFormatException {
             int format = table.readUInt16();
             return switch (format) {
                 case 1 -> GlyphPairs.read(table, budget);
@@ -282,7 +190,7 @@ final class GposKerning {
     private record GlyphPairs(CoverageTable coverage, int leftFormat, int rightFormat, PairSet[] sets)
             implements Subtable {
 
-        static GlyphPairs read(FontReader table, Budget budget) throws FontFormatException {
+        static GlyphPairs read(FontReader table, LayoutBudget budget) throws FontFormatException {
             int coverageOffset = table.readUInt16();
             int leftFormat = table.readUInt16();
             int rightFormat = table.readUInt16();
@@ -335,7 +243,7 @@ final class GposKerning {
      */
     private record PairSet(char[] rightGlyphs, FontReader records, int recordSize) {
 
-        static PairSet read(FontReader table, int valueSize, Budget budget) throws FontFormatException {
+        static PairSet read(FontReader table, int valueSize, LayoutBudget budget) throws FontFormatException {
             int count = table.readUInt16();
             int recordSize = 2 + valueSize;
             FontReader records = table.readSlice((long) count * recordSize, "pairs");
@@ -365,7 +273,7 @@ final class GposKerning {
             CoverageTable coverage, int leftFormat, int rightFormat, ClassDefTable leftClasses,
             ClassDefTable rightClasses, int leftCount, int rightCount, FontReader matrix) implements Subtable {
 
-        static ClassPairs read(FontReader table, Budget budget) throws FontFormatException {
+        static ClassPairs read(FontReader table, LayoutBudget budget) throws FontFormatException {
             int coverageOffset = table.readUInt16();
             int leftFormat = table.readUInt16();
             int rightFormat = table.readUInt16();

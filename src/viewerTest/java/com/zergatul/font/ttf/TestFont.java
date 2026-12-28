@@ -3,6 +3,7 @@ package com.zergatul.font.ttf;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -118,6 +119,21 @@ final class TestFont {
                 9, 0, 1, 8, 1, 2, 0, 8, // extension
                 2, 20, 4, 0, 26, 32, 1, 2, 0, secondAdvance, // format 2
                 1, 1, left, 1, 0, 0, 1, right, 1, 1));
+        return this;
+    }
+
+    /** Adds a standard ligature for Latin text to a GSUB table, which has no others. */
+    TestFont ligature(int ligature, int... components) {
+        int[] table = {
+                1, 0, 10, 30, 44, // version, offsets of the scripts, features and lookups
+                1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0, // latn with the first feature by default
+                1, 0x6C69, 0x6761, 8, 0, 1, 0, // liga with the first lookup
+                1, 4, 4, 0, 1, 8, // one subtable for ligatures
+                1, 8, 1, 14, // format 1 with one set
+                1, 1, components[0], 1, 4, ligature, components.length };
+        int[] values = Arrays.copyOf(table, table.length + components.length - 1);
+        System.arraycopy(components, 1, values, table.length, components.length - 1);
+        tables.put("GSUB", shorts(values));
         return this;
     }
 

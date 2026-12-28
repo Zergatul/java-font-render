@@ -38,8 +38,11 @@ final class FallbackText {
         String list = codePoints.stream().limit(MAX_LISTED).map(GlyphInput::describe)
                 .collect(Collectors.joining(", "));
         String more = codePoints.size() > MAX_LISTED ? " and " + (codePoints.size() - MAX_LISTED) + " more" : "";
+        // Substitutions can replace even this glyph.
+        boolean isNotdef = render.glyphs().stream().filter(TextRender::isMissing)
+                .allMatch(glyph -> glyph.glyph().glyphId() == 0);
         return Optional.of((hasFallback ? "Neither in this font nor in the fallback" : "Not in this font")
-                + ", shown as .notdef (glyph 0): " + list + more
+                + (isNotdef ? ", shown as .notdef (glyph 0)" : "") + ": " + list + more
                 + used(render).map(text -> "  ·  " + text).orElse(""));
     }
 

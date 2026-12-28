@@ -121,6 +121,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
+    private final JCheckBox substitutions = checkBox("Standard (GSUB)");
+    private final JTextArea substitutionNote = note();
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
     private final KerningPairPanel kerningPair;
@@ -227,7 +229,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning(),
+                kerning(), substitutions.isSelected() ? Substitutions.STANDARD : Substitutions.NONE,
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
     }
 
@@ -335,6 +337,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         resetting = true;
         pixelsPerEm.setValue(DEFAULT_PIXELS_PER_EM);
         samples.setValue(DEFAULT_SAMPLES);
+        substitutions.setSelected(false);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
@@ -371,8 +374,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         if (selection.codePoint().isEmpty()) {
             shownCharacter = "";
-            showNote(hasCharacters ? "No character maps directly to this glyph."
-                    : "No supported Unicode mapping. Select glyphs by ID.", Theme.MUTED);
+            showNote((hasCharacters ? "No character maps directly to this glyph."
+                    : "No supported Unicode mapping. Select glyphs by ID.") + presentationNote(selection), Theme.MUTED);
         } else {
             int codePoint = selection.codePoint().getAsInt();
             Optional<Variation> variation = selection.variation();
@@ -383,11 +386,17 @@ final class ControlPanel extends JPanel implements Scrollable {
             } else {
                 String name = Character.getName(codePoint);
                 showNote((name == null ? code : code + "  " + name)
-                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse(""), Theme.MUTED);
+                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse(presentationNote(selection)),
+                        Theme.MUTED);
             }
         }
         character.setText(shownCharacter);
         (character.isFocusOwner() ? character : glyphId).selectAll();
+    }
+
+    /** Explains why a glyph from a line has no colors if there is no variation selector to explain it. */
+    private static String presentationNote(GlyphSelection selection) {
+        return selection.isText() ? "\nText presentation does not use color layers." : "";
     }
 
     /** Shows a glyph of the line. The line can be null, and the index empty if no glyph is selected. */
@@ -396,6 +405,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         previousInLine.setEnabled(count > 0 && index.orElse(count) > 0);
         nextInLine.setEnabled(index.orElse(-1) < count - 1);
         openLineGlyph.setEnabled(index.isPresent());
+        substitutionNote.setText(render == null ? "" : SubstitutionText.summary(render));
         kerningNote.setText(render == null ? "" : describeKerning(render));
         if (index.isEmpty()) {
             lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
@@ -414,9 +424,15 @@ final class ControlPanel extends JPanel implements Scrollable {
         boolean missing = TextRender.isMissing(placed);
         String missingNote = render.fallback().isPresent() ? " is in neither font." : " is not in this font.";
         Optional<Variation> variation = placed.glyph().variation();
-        lineNote.setText(GlyphInput.describe(codePoint, variation) + (missing ? missingNote
+        String character = GlyphInput.describe(codePoint, variation) + (missing ? missingNote
                 : (name == null ? "" : "  " + name)
-                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse("")));
+                        + variation.map(value -> "\n" + GlyphInput.explain(value)).orElse(""));
+        if (placed.glyph().isLigature()) {
+            character = SubstitutionText.ligature(placed.glyph());
+        } else if (placed.glyph().isSubstituted()) {
+            character += "\nSubstituted for glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
+        }
+        lineNote.setText(character);
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
@@ -639,6 +655,13 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Samples", samples, 6);
 
         int first = getComponentCount();
+        Theme.describe(substitutions, "Standard ligatures and substitutions",
+                "Apply the required feature, rlig and liga from the GSUB table for Latin, such as fi ligatures");
+        substitutions.addActionListener(_ -> settingsChanged());
+        addRow("Ligatures", substitutions, 6);
+        substitutionNote.setForeground(Theme.MUTED);
+        addWide(substitutionNote, 2);
+
         ButtonGroup group = new ButtonGroup();
         JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
         row.setOpaque(false);

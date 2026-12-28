@@ -88,7 +88,8 @@ class FontFaceTest {
     void optionalTablesCanBeMissingOrMalformed() throws FontFormatException {
         for (boolean missing : new boolean[] { true, false }) {
             Map<String, byte[]> tables = trueType();
-            for (String tag : new String[] { "cmap", "GDEF", "GPOS", "hhea", "hmtx", "kern", "name", "OS/2" }) {
+            for (String tag : new String[] {
+                    "cmap", "GDEF", "GPOS", "GSUB", "hhea", "hmtx", "kern", "name", "OS/2" }) {
                 tables.put(tag, new byte[1]);
                 if (missing) {
                     tables.remove(tag);
@@ -107,6 +108,8 @@ class FontFaceTest {
             assertEquals(Optional.empty(), face.gpos());
             assertEquals(Optional.empty(), face.gposKerning("latn", "dflt"));
             assertThrows(IllegalArgumentException.class, () -> face.gposKerning("latn", "de"));
+            assertEquals(Optional.empty(), face.gsubSubstitution("latn", "dflt"));
+            assertThrows(IllegalArgumentException.class, () -> face.gsubSubstitution("latn", "de"));
             assertEquals(1, face.outline(3).pointCount());
         }
     }

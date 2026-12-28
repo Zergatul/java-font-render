@@ -63,10 +63,12 @@ record TextRender(
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
         FontFallback candidates = fallback.map(font -> FontFallback.of(font.face())).orElse(FontFallback.NONE);
-        checkOutlines(face, candidates, text);
+        List<ResolvedRun> runs = ResolvedRun.resolve(face, candidates, text, settings.substitutions(),
+                TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
+        checkOutlines(face, runs);
         List<PairAdjustment> kerning = new ArrayList<>();
-        TextLine layout = TextLine.layOut(
-                new ScaledFont(face, settings.pixelsPerEm()), candidates, text, settings.kerning(),
+        TextLine layout = TextLine.layOutResolved(
+                new ScaledFont(face, settings.pixelsPerEm()), runs, settings.kerning(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
@@ -134,31 +136,35 @@ record TextRender(
             return GlyphShape.ofLayers(color, scale, samplesPerAxis);
         } catch (FontFormatException e) {
             throw new FontFormatException("the color layers of "
-                    + GlyphInput.describe(glyph.codePoint(), glyph.variation()) + " cannot be drawn: "
+                    + GlyphInput.describe(glyph) + " cannot be drawn: "
                     + e.getMessage() + ". Choose Monochrome to show the text without them");
         }
     }
 
-    /** Reads every different glyph once, before the layout keeps an outline for each occurrence. */
-    private static void checkOutlines(FontFace primary, FontFallback fallback, String text)
-            throws FontFormatException {
+    /**
+     * Reads every different glyph once, before the layout keeps an outline for each occurrence. Only the glyphs after
+     * substitutions count, which can be more or less complex than those of the characters.
+     */
+    private static void checkOutlines(FontFace primary, List<ResolvedRun> runs) throws FontFormatException {
         Map<GlyphKey, Integer> pointCounts = new HashMap<>();
         long points = 0;
-        for (ResolvedGlyph glyph : ResolvedGlyph.resolve(primary, fallback, text)) {
-            GlyphKey key = new GlyphKey(glyph.face(), glyph.glyphId(), false); // Color does not matter here.
-            Integer count = pointCounts.get(key);
-            if (count == null) {
-                try {
-                    count = glyph.face().outline(glyph.glyphId()).pointCount();
-                } catch (FontFormatException e) {
-                    throw new FontFormatException(GlyphInput.describe(glyph.codePoint(), glyph.variation())
-                            + (glyph.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
+        for (ResolvedRun run : runs) {
+            for (SubstitutedGlyph glyph : run.glyphs()) {
+                GlyphKey key = new GlyphKey(run.face(), glyph.glyphId(), false); // Color does not matter here.
+                Integer count = pointCounts.get(key);
+                if (count == null) {
+                    try {
+                        count = run.face().outline(glyph.glyphId()).pointCount();
+                    } catch (FontFormatException e) {
+                        throw new FontFormatException(GlyphInput.describe(glyph.characters())
+                                + (run.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
+                    }
+                    pointCounts.put(key, count);
                 }
-                pointCounts.put(key, count);
-            }
-            points += count;
-            if (points > MAX_POINTS) {
-                throw new IllegalArgumentException("The outlines of this text are too complex. Shorten the text");
+                points += count;
+                if (points > MAX_POINTS) {
+                    throw new IllegalArgumentException("The outlines of this text are too complex. Shorten the text");
+                }
             }
         }
     }
@@ -261,12 +267,13 @@ record TextRender(
 
     /** Returns the code points that neither font has, each one only once. */
     List<Integer> missingCodePoints() {
-        return glyphs().stream().filter(TextRender::isMissing).map(glyph -> glyph.glyph().codePoint())
-                .distinct().toList();
+        return glyphs().stream().flatMap(glyph -> glyph.glyph().characters().stream())
+                .filter(character -> character.glyphId() == 0).map(ResolvedGlyph::codePoint).distinct().toList();
     }
 
+    /** Tells whether any character of the glyph is in no font, even if a substitution replaces .notdef. */
     static boolean isMissing(PlacedGlyph glyph) {
-        return glyph.glyph().glyphId() == 0;
+        return glyph.glyph().characters().stream().anyMatch(character -> character.glyphId() == 0);
     }
 
     /** Returns the filled area, extended to whole pixels, or empty if it has no pixels. */
@@ -376,7 +383,7 @@ record TextRender(
         return pairs.stream().filter(KerningPair::isAdjusted).toList();
     }
 
-    /** Remembers a character across renders without keeping its old run and font file alive. */
+    /** Remembers the first character of a glyph across renders without keeping its old run and font file alive. */
     record Selection(int textIndex, int codePoint) {}
 
     Selection selectionAt(int index) {
@@ -384,12 +391,16 @@ record TextRender(
         return new Selection(glyph.textIndex(), glyph.codePoint());
     }
 
-    /** Finds a glyph of an earlier line again, if the same character is still at the same place in the text. */
+    /**
+     * Finds a glyph of an earlier line again, if the same character is still at the same place in the text. If the
+     * character is now a part of a ligature, this is the glyph of the ligature.
+     */
     OptionalInt find(Selection earlier) {
         for (int i = 0; i < glyphs().size(); i++) {
-            LineGlyph glyph = glyphs().get(i).glyph();
-            if (glyph.textIndex() == earlier.textIndex()) {
-                return glyph.codePoint() == earlier.codePoint() ? OptionalInt.of(i) : OptionalInt.empty();
+            for (ResolvedGlyph character : glyphs().get(i).glyph().characters()) {
+                if (character.textIndex() == earlier.textIndex()) {
+                    return character.codePoint() == earlier.codePoint() ? OptionalInt.of(i) : OptionalInt.empty();
+                }
             }
         }
         return OptionalInt.empty();

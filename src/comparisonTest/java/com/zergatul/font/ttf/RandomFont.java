@@ -13,8 +13,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * Generates valid TrueType fonts with random kerning. The glyphs are empty, since only their positions matter. The same
- * seed always gives the same font.
+ * Generates valid TrueType fonts with random kerning and substitutions. The glyphs are empty, since only
+ * their IDs and positions matter. The same seed always gives the same font.
  *
  * <p>The tables are built independently of the helpers for the regular tests, so that a misunderstanding of the format
  * is less likely to be in both.
@@ -35,6 +35,10 @@ final class RandomFont {
     private static final int[] RIGHT_FORMATS = { 0, 0, 0, 0, 4, 1, 7, 0xF, 8, 0x44 };
 
     private final Random random;
+    private final List<Integer> glyphIds = new ArrayList<>(); // of the characters in the last font
+
+    /** Few glyphs that substitutions prefer, so that they often match and often use the result of each other. */
+    private List<Integer> common = List.of();
 
     RandomFont(long seed) {
         random = new Random(seed);
@@ -63,6 +67,16 @@ final class RandomFont {
         }
         contents.forEach(file::writeBytes);
         return file.toByteArray();
+    }
+
+    /** Creates a font with {@code GSUB} substitutions, and {@code GPOS} kerning for the result. */
+    byte[] gsubFont() {
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 8));
+        tables.put("GDEF", gdef());
+        tables.put("GPOS", gpos());
+        tables.put("GSUB", gsub());
+        return sfnt(tables, 0);
     }
 
     /** Creates a font with nothing but a {@code kern} table to position the glyphs. */
@@ -95,6 +109,99 @@ final class RandomFont {
             text.append(characters.charAt(random.nextInt(characters.length())));
         }
         return text.toString();
+    }
+
+    /** Creates a text for {@link #gsubFont}, which mostly has characters that are substituted. */
+    String commonText(int length) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < length; i++) {
+            text.append(random.nextInt(10) == 0 ? text(1) : CHARACTERS.charAt(glyphIds.indexOf(commonGlyph())));
+        }
+        return text.toString();
+    }
+
+    // Substitutions
+
+    /**
+     * Selects the required feature, {@code liga} and {@code rlig} for the default language, and a second {@code liga}
+     * for German. HarfBuzz applies a required feature with another tag before the lookups of all other features.
+     */
+    private byte[] gsub() {
+        List<Object> lookups = new ArrayList<>();
+        for (int i = 3 + random.nextInt(4); i > 0; i--) {
+            lookups.add(substitutionLookup());
+        }
+        int count = lookups.size();
+        byte[] features = struct(4, "liga", feature(count), "liga", feature(count), "rlig", feature(count),
+                "rlig", feature(count));
+        int required = random.nextBoolean() ? 3 : 0xFFFF;
+        byte[] script = struct(struct(0, required, 2, 0, 2), 1, "DEU ", struct(0, 0xFFFF, 1, 1));
+        lookups.addFirst(count);
+        return struct(1, 0, struct(1, "latn", script), features, struct(lookups.toArray()));
+    }
+
+    private byte[] substitutionLookup() {
+        int flags = pick(new int[] { 0, 0, 2, 4, 8, 8, 8, 0x100, 0x200, 0x10 });
+        boolean extension = random.nextInt(3) == 0;
+        boolean single = random.nextInt(3) == 0;
+        int count = 1 + random.nextInt(2);
+        List<Object> fields = new ArrayList<>(List.of(extension ? 7 : single ? 1 : 4, flags, count));
+        for (int i = 0; i < count; i++) {
+            byte[] subtable = single ? singleSubstitutions() : ligatures();
+            fields.add(extension ? concat(words(1, single ? 1 : 4, 0, 8), subtable) : subtable);
+        }
+        if ((flags & 0x10) != 0) {
+            fields.add(random.nextInt(2)); // mark filtering set
+        }
+        return struct(fields.toArray());
+    }
+
+    private byte[] singleSubstitutions() {
+        TreeSet<Integer> covered = commonGlyphs(3);
+        if (random.nextBoolean()) {
+            // The delta can be negative, but the results have to exist.
+            int delta = random.nextInt(-covered.first(), NUM_GLYPHS - covered.last());
+            return struct(1, coverage(covered), delta);
+        }
+        List<Object> fields = new ArrayList<>(List.of(2, coverage(covered), covered.size()));
+        covered.forEach(_ -> fields.add(result()));
+        return struct(fields.toArray());
+    }
+
+    private byte[] ligatures() {
+        TreeSet<Integer> covered = commonGlyphs(5);
+        List<Object> fields = new ArrayList<>(List.of(1, coverage(covered), covered.size()));
+        for (int i = 0; i < covered.size(); i++) {
+            int count = 1 + random.nextInt(4);
+            List<Object> set = new ArrayList<>(List.of(count));
+            for (int j = 0; j < count; j++) {
+                int components = pick(new int[] { 1, 2, 2, 2, 2, 3, 3, 4 });
+                List<Object> ligature = new ArrayList<>(List.of(result(), components));
+                for (int k = 1; k < components; k++) {
+                    ligature.add(commonGlyph());
+                }
+                set.add(struct(ligature.toArray()));
+            }
+            fields.add(struct(set.toArray()));
+        }
+        return struct(fields.toArray());
+    }
+
+    private int commonGlyph() {
+        return common.get(random.nextInt(common.size()));
+    }
+
+    private TreeSet<Integer> commonGlyphs(int max) {
+        TreeSet<Integer> glyphs = new TreeSet<>();
+        for (int i = 1 + random.nextInt(max); i > 0; i--) {
+            glyphs.add(commonGlyph());
+        }
+        return glyphs;
+    }
+
+    /** Often returns a glyph that later lookups can use again. */
+    private int result() {
+        return random.nextBoolean() ? commonGlyph() : random.nextInt(NUM_GLYPHS);
     }
 
     // Positioning
@@ -253,7 +360,7 @@ final class RandomFont {
     // Other tables
 
     private Map<String, byte[]> commonTables() {
-        List<Integer> glyphIds = new ArrayList<>();
+        glyphIds.clear();
         for (int i = 1; i < NUM_GLYPHS; i++) {
             glyphIds.add(i);
         }

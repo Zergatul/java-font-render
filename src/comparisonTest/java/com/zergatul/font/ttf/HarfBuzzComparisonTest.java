@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -27,8 +28,9 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Compares the kerning of lines with HarfBuzz, see {@link KerningDiff}. The generated fonts cover what the library
- * supports. The installed ones show whether this is enough for real fonts, using characters that need no shaping.
+ * Compares the kerning and substitutions of lines with HarfBuzz, see {@link KerningDiff}. The generated fonts
+ * cover what the library supports. The installed ones show whether this is enough for real fonts, using characters that
+ * need no other shaping.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class HarfBuzzComparisonTest {
@@ -42,6 +44,11 @@ class HarfBuzzComparisonTest {
     /** Features of the kerning that the generated fonts have to cover. */
     private enum Case {
         GLYPH_PAIR, CLASS_PAIR, EXTENSION, RIGHT_VALUE, PLACEMENT, SKIPPED_GLYPH, HIDDEN_BY_ZERO, SEVERAL_LOOKUPS
+    }
+
+    /** The same for substitutions. */
+    private enum SubstitutionCase {
+        SINGLE, LIGATURE, LONG_LIGATURE, SKIPPED_GLYPH, SKIPPED_BY_SEVERAL, KERNED_LIGATURE
     }
 
     private static HbShape harfBuzz;
@@ -87,6 +94,68 @@ class HarfBuzzComparisonTest {
         comparison.compare(texts, Kerning.NONE, "en", LayoutTable.DEFAULT_LANGUAGE);
         assertTrue(comparison.compare(texts, Kerning.AUTO, "en", LayoutTable.DEFAULT_LANGUAGE) > 0);
         assertEquals(Kerning.LEGACY, comparison.used);
+    }
+
+    static LongStream substitutionSeeds() {
+        return LongStream.rangeClosed(1, 300);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("substitutionSeeds")
+    void generatedSubstitutions(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("gsub-" + seed + ".ttf"), random.gsubFont());
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        comparison.compare(texts, Kerning.NONE, Substitutions.STANDARD, "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.GPOS, Substitutions.STANDARD, "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.AUTO, Substitutions.STANDARD, "de", "DEU ");
+        comparison.compare(texts, Kerning.AUTO, Substitutions.NONE, "de", "DEU "); // has no required feature
+    }
+
+    @Test
+    void generatedFontsCoverAllSubstitutions() throws IOException {
+        Set<SubstitutionCase> covered = EnumSet.noneOf(SubstitutionCase.class);
+        for (long seed : substitutionSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace face = new FontFile(new FontReader(random.gsubFont())).face(0);
+            for (String text : commonTexts(random)) {
+                TextLine line = TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, text, Kerning.GPOS,
+                        Substitutions.STANDARD, "latn", "dflt", _ -> {});
+                line.glyphs().forEach(glyph -> addCases(glyph, covered));
+            }
+        }
+        assertEquals(EnumSet.allOf(SubstitutionCase.class), covered);
+    }
+
+    private static void addCases(TextLine.LineGlyph glyph, Set<SubstitutionCase> covered) {
+        List<ResolvedGlyph> characters = glyph.characters();
+        if (!glyph.isLigature()) {
+            if (glyph.isSubstituted()) {
+                covered.add(SubstitutionCase.SINGLE);
+            }
+            return;
+        }
+        covered.add(SubstitutionCase.LIGATURE);
+        if (characters.size() > 4) {
+            covered.add(SubstitutionCase.LONG_LIGATURE); // takes several lookups
+        }
+        if (glyph.kerning() != 0) {
+            covered.add(SubstitutionCase.KERNED_LIGATURE);
+        }
+        int gaps = 0;
+        for (int i = 1; i < characters.size(); i++) {
+            if (characters.get(i).textIndex() > characters.get(i - 1).textEnd()) {
+                gaps++;
+            }
+        }
+        if (gaps > 0) {
+            covered.add(gaps == 1 ? SubstitutionCase.SKIPPED_GLYPH : SubstitutionCase.SKIPPED_BY_SEVERAL);
+        }
+    }
+
+    private static List<String> commonTexts(RandomFont random) {
+        return Stream.generate(() -> random.commonText(60)).limit(12).toList();
     }
 
     /** Without this, a change of the generator could silently make the comparison worthless. */
@@ -172,9 +241,51 @@ class HarfBuzzComparisonTest {
             // HarfBuzz has no data for the language "en" other than the system "ENG ", which few fonts have.
             comparison.compare(texts, Kerning.NONE, "en", "ENG ");
             comparison.compare(texts, Kerning.AUTO, "en", "ENG ");
+            if (hasOnlySupportedSubstitutions(font.directory(i))) {
+                comparison.compare(texts, Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
+                List<String> words = words(face);
+                if (!words.isEmpty()) {
+                    comparison.compare(words, Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
+                }
+            }
             compared = true;
         }
         Assumptions.assumeTrue(compared, "No TrueType face maps any of the test characters");
+    }
+
+    /** The library leaves out contextual lookups, so lines cannot be compared if a font uses them for ligatures. */
+    private static boolean hasOnlySupportedSubstitutions(TableDirectory font) throws FontFormatException {
+        if (font.find(LayoutTable.GSUB_TAG).isEmpty()) {
+            return true;
+        }
+        LayoutTable gsub = LayoutTable.read(font.open(LayoutTable.GSUB_TAG));
+        Optional<LayoutTable.LanguageSystem> system = gsub.languageSystem("latn", "ENG ");
+        if (system.isEmpty()) {
+            return true;
+        }
+        BitSet lookups = system.get().requiredLookupIndexes();
+        lookups.or(system.get().lookupIndexes("rlig"));
+        lookups.or(system.get().lookupIndexes("liga"));
+        for (int index : lookups.stream().toArray()) {
+            LayoutTable.Lookup lookup = gsub.lookup(index);
+            int type = lookup.type();
+            if (type == 7) {
+                FontReader extension = lookup.subtable(0);
+                extension.readUInt16(); // format
+                type = extension.readUInt16();
+            }
+            if (type != 1 && type != 4) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Words with common ligatures, in addition to those of two characters, which the pairs already have. */
+    private static List<String> words(FontFace face) {
+        return Stream.of("office affluent fjord", "ffi ffl fff fffi ffj fft", "Afflict, stuffing; ruffle: fifty.",
+                        "The attic settings", "Offenbach auffinden fluffig")
+                .filter(text -> text.chars().allMatch(character -> face.glyphId(character) != 0)).toList();
     }
 
     /**
@@ -213,7 +324,7 @@ class HarfBuzzComparisonTest {
         Path file = Files.write(directory.resolve("font.ttc"), random.gposCollection(2));
         List<String> texts = texts(random);
         FontFile font = new FontFile(FontReader.open(file));
-        List<List<HbShape.Glyph>> reference = harfBuzz.shape(file, 0, "en", true, texts, directory);
+        List<List<HbShape.Glyph>> reference = harfBuzz.shape(file, 0, "en", true, Substitutions.NONE, texts, directory);
 
         KerningDiff diff = new KerningDiff(font.directory(0));
         assertFalse(differences(diff, font.face(0), Kerning.NONE, "dflt", texts, reference).isEmpty());
@@ -222,13 +333,25 @@ class HarfBuzzComparisonTest {
         assertEquals("", differences(diff, font.face(0), Kerning.GPOS, "dflt", texts, reference));
     }
 
+    @Test
+    void detectsMissingSubstitutions() throws IOException {
+        RandomFont random = new RandomFont(1);
+        Path file = Files.write(directory.resolve("font.ttf"), random.gsubFont());
+        List<String> texts = commonTexts(random);
+        FontFile font = new FontFile(FontReader.open(file));
+        List<List<HbShape.Glyph>> reference = harfBuzz.shape(
+                file, 0, "en", true, Substitutions.STANDARD, texts, directory);
+        assertFalse(differences(new KerningDiff(font.directory(0)), font.face(0), Kerning.GPOS, "dflt", texts,
+                reference).isEmpty());
+    }
+
     private static String differences(
             KerningDiff diff, FontFace face, Kerning kerning, String language, List<String> texts,
             List<List<HbShape.Glyph>> reference) throws FontFormatException {
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < texts.size(); i++) {
             TextLine line = TextLine.layOut(new ScaledFont(face, 16), texts.get(i), kerning, "latn", language);
-            result.append(diff.compare(line, List.of(), reference.get(i)));
+            result.append(diff.compare(texts.get(i), line, List.of(), reference.get(i)));
         }
         return result.toString();
     }
@@ -252,21 +375,28 @@ class HarfBuzzComparisonTest {
             diff = new KerningDiff(font.directory(index));
         }
 
-        /** Returns the number of adjusted pairs. */
+        /** Compares lines without substitutions. */
         int compare(List<String> texts, Kerning kerning, String language, String languageTag)
                 throws FontFormatException {
+            return compare(texts, kerning, Substitutions.NONE, language, languageTag);
+        }
+
+        /** Returns the number of adjusted pairs. */
+        int compare(List<String> texts, Kerning kerning, Substitutions substitutions, String language,
+                    String languageTag) throws FontFormatException {
             boolean isKerned = kerning != Kerning.NONE;
-            List<List<HbShape.Glyph>> reference = harfBuzz.shape(file, index, language, isKerned, texts, directory);
+            List<List<HbShape.Glyph>> reference = harfBuzz.shape(
+                    file, index, language, isKerned, substitutions, texts, directory);
             List<String> reports = new ArrayList<>();
             int failures = 0;
             int pairs = 0;
             for (int i = 0; i < texts.size(); i++) {
                 List<PairAdjustment> trace = new ArrayList<>();
-                TextLine line = TextLine.layOut(
-                        new ScaledFont(face, 16), texts.get(i), kerning, "latn", languageTag, trace::add);
+                TextLine line = TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, texts.get(i), kerning,
+                        substitutions, "latn", languageTag, trace::add);
                 used = line.kerning();
                 pairs += trace.size();
-                String report = diff.compare(line, trace, reference.get(i));
+                String report = diff.compare(texts.get(i), line, trace, reference.get(i));
                 if (!report.isEmpty() && failures++ < MAX_REPORTED) {
                     List<String> rows = report.lines().toList();
                     reports.add("Text \"" + texts.get(i) + "\"\n" + String.join("\n", rows.subList(
@@ -276,8 +406,10 @@ class HarfBuzzComparisonTest {
             }
             if (failures > 0) {
                 fail(failures + " of " + texts.size() + " texts differ in " + file + ", face " + index + ", kerning "
-                        + kerning + ", language " + language + "\nTo repeat, add a text to this command: "
-                        + ExternalProcess.describe(harfBuzz.command(file, index, language, isKerned)) + "\n\n"
+                        + kerning + ", substitutions " + substitutions + ", language " + language
+                        + "\nTo repeat, add a text to this command: "
+                        + ExternalProcess.describe(harfBuzz.command(
+                                file, index, language, isKerned, substitutions)) + "\n\n"
                         + String.join("\n\n", reports));
             }
             return pairs;

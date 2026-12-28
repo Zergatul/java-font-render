@@ -132,6 +132,22 @@ class HbShapeTest {
 
     // Differences
 
+    @Test
+    void clustersCountSelectorsAndSupplementaryCharacters() throws FontFormatException {
+        FontFile font = new FontFile(new FontReader(new RandomFont(1).legacyFont()));
+        String text = "A\uFE0F😀B";
+        TextLine line = TextLine.layOut(new ScaledFont(font.face(0), 16), text);
+        // A selector is a code point without a glyph. The smiley is one code point with two UTF-16 units.
+        int[] clusters = { 0, 2, 3 };
+        List<HbShape.Glyph> reference = new ArrayList<>();
+        for (TextLine.LineGlyph glyph : line.glyphs()) {
+            reference.add(new HbShape.Glyph(
+                    glyph.glyphId(), clusters[reference.size()], (int) glyph.advance(), 0, 0, 0));
+        }
+        assertEquals(3, reference.size());
+        assertEquals("", new KerningDiff(font.directory(0)).compare(text, line, List.of(), reference));
+    }
+
     /** Changes one value at a time in an otherwise perfect reference. */
     @ParameterizedTest
     @CsvSource({ "0, 1, 0, 0, 0, 0, 0", "1, 0, 1, 0, 0, 0, 0", "2, 0, 0, 1, 0, 0, 0", "0, 0, 0, 0, 1, 0, 0",
@@ -154,14 +170,14 @@ class HbShapeTest {
                 reference.add(new HbShape.Glyph(glyph.glyphId(), reference.size(),
                         isMark ? 0 : (int) glyph.advance(), 0, glyph.xPlacement(), glyph.yPlacement()));
             }
-            assertEquals("", diff.compare(line, trace, reference));
-            assertNotEquals("", diff.compare(line, trace, reference.subList(0, 2)));
+            assertEquals("", diff.compare("ABC", line, trace, reference));
+            assertNotEquals("", diff.compare("ABC", line, trace, reference.subList(0, 2)));
 
             HbShape.Glyph glyph = reference.get(index);
             reference.set(index, new HbShape.Glyph(glyph.id() + id, glyph.cluster() + cluster,
                     glyph.xAdvance() + xAdvance, glyph.yAdvance() + yAdvance,
                     glyph.xOffset() + xOffset, glyph.yOffset() + yOffset));
-            assertNotEquals("", diff.compare(line, trace, reference));
+            assertNotEquals("", diff.compare("ABC", line, trace, reference));
         }
     }
 }

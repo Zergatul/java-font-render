@@ -99,7 +99,7 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
             return position;
         }
         PlacedGlyph glyph = render.glyphs().get(index.getAsInt());
-        return GlyphInput.describe(glyph.glyph().codePoint(), glyph.glyph().variation())
+        return GlyphInput.describe(glyph.glyph())
                 + (render.isFallback(glyph) ? " (fallback)" : "") + "  ·  " + position;
     }
 

@@ -1,7 +1,9 @@
 package com.zergatul.font.ttf;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.stream.Collectors;
 
 /**
  * Interprets what the user types to select a glyph, and formats code points. The messages of exceptions are shown to
@@ -15,6 +17,9 @@ final class GlyphInput {
      * @param selector variation selector after it, or empty if there is none
      */
     record Input(int codePoint, OptionalInt selector) {}
+
+    /** Number of characters of a ligature that are described in one line. */
+    private static final int MAX_CHARACTERS = 6;
 
     private GlyphInput() {}
 
@@ -111,6 +116,20 @@ final class GlyphInput {
         return isPrintable(codePoint)
                 ? toString(codePoint, variation) + " " + format(codePoint, variation)
                 : format(codePoint, variation);
+    }
+
+    /** Returns the characters of a glyph in a line, which are several for a ligature. */
+    static String describe(TextLine.LineGlyph glyph) {
+        return describe(glyph.characters());
+    }
+
+    /** Joins the first characters of a glyph. */
+    static String describe(List<ResolvedGlyph> characters) {
+        String text = characters.stream().limit(MAX_CHARACTERS)
+                .map(character -> describe(character.codePoint(), character.variation()))
+                .collect(Collectors.joining(" + "));
+        return characters.size() > MAX_CHARACTERS
+                ? text + " + " + (characters.size() - MAX_CHARACTERS) + " more" : text;
     }
 
     static String toString(int codePoint, Optional<Variation> variation) {

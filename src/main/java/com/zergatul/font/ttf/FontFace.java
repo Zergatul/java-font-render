@@ -27,6 +27,7 @@ final class FontFace {
     private final Optional<HmtxTable> hmtx;
     private final Optional<KernTable> kern;
     private final Optional<LayoutTable> gpos;
+    private final Optional<LayoutTable> gsub;
     private final Optional<GdefTable> gdef;
     private final Optional<CpalTable> cpal;
     private final Optional<ColrTable> colr; // only if it has layers that can be drawn
@@ -59,6 +60,7 @@ final class FontFace {
                 ? Optional.empty()
                 : optional(() -> KernTable.read(directory.open(KernTable.TAG)));
         gpos = optional(() -> LayoutTable.read(directory.open(LayoutTable.GPOS_TAG)));
+        gsub = optional(() -> LayoutTable.read(directory.open(LayoutTable.GSUB_TAG)));
         gdef = optional(() -> GdefTable.read(directory.open(GdefTable.TAG)));
         cpal = optional(() -> CpalTable.read(directory.open(CpalTable.TAG)));
         // Without palettes, the specification requires that the layers are ignored, even if all use the foreground.
@@ -208,6 +210,21 @@ final class FontFace {
         LayoutTable.parseTag(language);
         return gpos.flatMap(table -> optional(() -> GposKerning.read(table, gdef, script, language)))
                 .flatMap(kerning -> kerning);
+    }
+
+    /**
+     * Reads the standard substitutions in {@code GSUB} for a script and language. The result is empty if the font has
+     * none that are supported, or if they are malformed. They are read again on every call.
+     *
+     * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
+     * @param language see {@link LayoutTable#languageSystem}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    Optional<GsubSubstitution> gsubSubstitution(String script, String language) {
+        LayoutTable.parseTag(script); // also without a table
+        LayoutTable.parseTag(language);
+        return gsub.flatMap(table -> optional(() -> GsubSubstitution.read(table, gdef, numGlyphs, script, language)))
+                .flatMap(substitution -> substitution);
     }
 
     /**

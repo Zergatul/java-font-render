@@ -22,6 +22,9 @@ import java.util.Optional;
  * make up for it, while the library only adjusts the left advance. The result looks the same, so lines with legacy
  * kerning are compared by the origins of their glyphs. In all other lines, the placement and advance of every glyph
  * have to be equal. The end of the line always has to be the same.
+ *
+ * <p>Every glyph also has to come from the same position in the text, which is the one of the first code point for a
+ * ligature.
  */
 final class KerningDiff {
 
@@ -52,16 +55,23 @@ final class KerningDiff {
      *
      * @param trace kerning of the line, which is listed next to the affected glyphs
      */
-    String compare(TextLine line, List<PairAdjustment> trace, List<HbShape.Glyph> reference) {
+    String compare(String text, TextLine line, List<PairAdjustment> trace, List<HbShape.Glyph> reference) {
         boolean legacy = line.kerning() == Kerning.LEGACY;
         List<Values> actual = new ArrayList<>();
         long end = 0;
         long correction = 0; // of the pen position, due to different advance widths
+        // HarfBuzz numbers code points, including selectors that have no glyph of their own. Use the
+        // original text as the reference, independent of how the layout grouped or skipped characters.
+        int[] clusters = new int[text.length()];
+        for (int i = 0, cluster = 0; i < text.length(); i += Character.charCount(text.codePointAt(i))) {
+            clusters[i] = cluster++;
+        }
         for (LineGlyph glyph : line.glyphs()) {
+            int cluster = clusters[glyph.textIndex()];
             long advance = expectedAdvance(glyph);
             actual.add(legacy
-                    ? new Values(glyph.glyphId(), actual.size(), glyph.originX() + correction, glyph.yPlacement(), 0, 0)
-                    : new Values(glyph.glyphId(), actual.size(), glyph.xPlacement(), glyph.yPlacement(), advance, 0));
+                    ? new Values(glyph.glyphId(), cluster, glyph.originX() + correction, glyph.yPlacement(), 0, 0)
+                    : new Values(glyph.glyphId(), cluster, glyph.xPlacement(), glyph.yPlacement(), advance, 0));
             correction += advance - glyph.advance();
             end = glyph.x() + glyph.advance() + correction;
         }
