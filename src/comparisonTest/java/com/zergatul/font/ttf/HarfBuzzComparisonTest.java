@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,10 +64,14 @@ class HarfBuzzComparisonTest {
 
     /** Fonts that attach marks in different ways. The marks of the ones with a fixed width are as wide as letters. */
     private static final List<String> MARK_FONTS = List.of(
-            "CascadiaCode.ttf", "Candara.ttf", "Gabriola.ttf", "SegUIVar.ttf", "SitkaVF.ttf", "arial.ttf", "ariali.ttf",
-            "bahnschrift.ttf", "calibri.ttf", "cambria.ttc", "consola.ttf", "constan.ttf", "corbel.ttf", "cour.ttf",
-            "ebrima.ttf", "micross.ttf", "segoeui.ttf", "segoeuii.ttf", "sylfaen.ttf", "tahoma.ttf", "times.ttf",
-            "timesbi.ttf", "verdana.ttf");
+            "CascadiaCode.ttf", "Candara.ttf", "Gabriola.ttf", "SansSerifCollection.ttf", "SegUIVar.ttf", "SitkaVF.ttf",
+            "arial.ttf", "ariali.ttf", "bahnschrift.ttf", "calibri.ttf", "cambria.ttc", "cambriab.ttf", "consola.ttf",
+            "constan.ttf", "corbel.ttf", "cour.ttf", "ebrima.ttf", "micross.ttf", "segoeui.ttf", "segoeuii.ttf",
+            "sylfaen.ttf", "tahoma.ttf", "times.ttf", "timesbi.ttf", "verdana.ttf");
+
+    /** Fonts with anchors for the components of ligatures. */
+    private static final List<String> LIGATURE_MARK_FONTS = List.of(
+            "SansSerifCollection.ttf", "cambria.ttc", "cambriab.ttf", "cambriai.ttf", "cambriaz.ttf");
 
     private static final Substitutions DISCRETIONARY = Substitutions.NONE.withDiscretionaryLigatures(true);
     private static final Substitutions TABULAR = Substitutions.NONE.with(FigureSpacing.TABULAR);
@@ -104,6 +109,13 @@ class HarfBuzzComparisonTest {
     private enum StackCase {
         STACKED, LONG_CHAIN, WITHOUT_BASE_GLYPH, REPEATED_MARK, SKIPPED_MARK, EXTENSION, LATER_SUBTABLE, LATER_CLASS,
         SEVERAL_ON_ONE, MOVED_AFTER_ATTACHMENT, SUBSTITUTED_MARK, BASE_GLYPH_INSTEAD, OTHER_COMPONENT, KERNED_ACROSS
+    }
+
+    /** The same for marks that are attached to components of ligatures. */
+    private enum LigatureMarkCase {
+        FIRST_COMPONENT, MIDDLE_COMPONENT, LAST_COMPONENT, AFTER_LIGATURE, OTHER_GLYPH, FEWER_ANCHORS, NESTED_LIGATURE,
+        SEVERAL_COMPONENTS, EXTENSION, LATER_SUBTABLE, LATER_CLASS, MOVED_AFTER_ATTACHMENT, SUBSTITUTED_MARK,
+        EXPANDED_LIGATURE, STACKED, BASE_GLYPH_INSTEAD, NOT_ATTACHED, KERNED_ACROSS
     }
 
     private static HbShape harfBuzz;
@@ -565,6 +577,194 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    static LongStream ligatureSeeds() {
+        return LongStream.rangeClosed(1, 400);
+    }
+
+    /** Every third font has no lookups that attach marks to each other. */
+    private static byte[] ligatureMarkFont(RandomFont random, long seed) {
+        return random.ligatureMarkFont(false, seed % 3 != 0);
+    }
+
+    /**
+     * Creates texts that do not exceed the limits of HarfBuzz. It repeats the numbers of ligatures after the seventh
+     * one, and only has 4 bits for the number of a component. Two kinds of expanded characters are left out too,
+     * because HarfBuzz then takes the parts for separate glyphs: those where a ligature combines some but not all
+     * parts, and those that a ligature skipped before, which are no longer marks.
+     */
+    private static List<String> ligatureTexts(
+            RandomFont random, FontFace face, Substitutions substitutions, String language)
+            throws FontFormatException {
+        List<String> texts = new ArrayList<>();
+        for (int i = 0; i < 40 && texts.size() < 24; i++) {
+            String text = random.commonText(20);
+            List<SubstitutedGlyph> glyphs = ResolvedRun.resolve(
+                    face, FontFallback.NONE, text, substitutions, "latn", language).getFirst().glyphs();
+            boolean isComparable = true;
+            for (int j = 0; j < glyphs.size(); j++) {
+                SubstitutedGlyph glyph = glyphs.get(j);
+                LigaturePart part = glyph.ligaturePart();
+                boolean isSeparate = j > 0 && part.isLaterPart()
+                        && glyph.characters().equals(glyphs.get(j - 1).characters())
+                        && (part.component() > 0
+                        || part.ligature() != glyphs.get(j - 1).ligaturePart().ligature());
+                isComparable &= part.ligature() <= 7 && glyph.characters().size() <= 15 && !isSeparate;
+            }
+            if (isComparable) {
+                texts.add(text);
+            }
+        }
+        assertFalse(texts.isEmpty(), "Every text has too many ligatures");
+        return texts;
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("ligatureSeeds")
+    void generatedMarksOfLigatures(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("ligatures-" + seed + ".ttf"), ligatureMarkFont(random, seed));
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        Substitutions substitutions = positioningCombination(seed);
+        List<String> texts = ligatureTexts(random, comparison.face, substitutions, LayoutTable.DEFAULT_LANGUAGE);
+        for (MarkPositioning marks : MarkPositioning.values()) {
+            comparison.compare(texts, Kerning.GPOS, substitutions, marks, "en", LayoutTable.DEFAULT_LANGUAGE);
+        }
+        texts = ligatureTexts(random, comparison.face, Substitutions.STANDARD, "DEU ");
+        comparison.compare(texts, Kerning.NONE, Substitutions.STANDARD, MarkPositioning.GPOS_STACKED, "de", "DEU ");
+        // Without substitutions, every glyph is on its own.
+        comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "de", "DEU ");
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 })
+    void generatedMarksOfLigaturesWithLegacyKerning(long seed) throws IOException {
+        int components = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(directory.resolve("legacy-ligatures-" + variant + ".ttf"),
+                    random.ligatureMarkFont(true, true));
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            Substitutions substitutions = positioningCombination(variant);
+            List<String> texts = ligatureTexts(random, comparison.face, substitutions, LayoutTable.DEFAULT_LANGUAGE);
+            for (MarkPositioning marks : List.of(MarkPositioning.GPOS, MarkPositioning.GPOS_STACKED)) {
+                comparison.compare(texts, Kerning.AUTO, substitutions, marks, "en", LayoutTable.DEFAULT_LANGUAGE);
+                assertEquals(Kerning.LEGACY, comparison.used);
+                components += comparison.components;
+            }
+        }
+        assertTrue(components > 0);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 })
+    void generatedMarksOfLigaturesWithoutClasses(long seed) throws IOException {
+        int components = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(directory.resolve("unclassified-ligatures-" + variant + ".ttf"),
+                    random.unclassifiedLigatureMarkFont());
+            List<String> texts = commonTexts(random);
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            comparison.compare(texts, Kerning.GPOS, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "en",
+                    LayoutTable.DEFAULT_LANGUAGE);
+            components += comparison.components;
+        }
+        assertTrue(components > 0);
+    }
+
+    @Test
+    void generatedFontsCoverAllMarksOfLigatures() throws IOException {
+        Map<LigatureMarkCase, Integer> fonts = new TreeMap<>();
+        for (long seed : ligatureSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            ScaledFont font = new ScaledFont(new FontFile(new FontReader(ligatureMarkFont(random, seed))).face(0), 16);
+            Set<LigatureMarkCase> found = EnumSet.noneOf(LigatureMarkCase.class);
+            for (String text : ligatureTexts(
+                    random, font.face(), positioningCombination(seed), LayoutTable.DEFAULT_LANGUAGE)) {
+                List<PairAdjustment> trace = new ArrayList<>();
+                TextLine line = TextLine.layOut(font, FontFallback.NONE, text, Kerning.GPOS,
+                        positioningCombination(seed), MarkPositioning.GPOS_STACKED, "latn", "dflt", trace::add);
+                addLigatureCases(line, trace, found);
+            }
+            found.forEach(name -> fonts.merge(name, 1, Integer::sum));
+        }
+        for (LigatureMarkCase name : LigatureMarkCase.values()) {
+            assertTrue(fonts.getOrDefault(name, 0) >= 20, name + " in " + fonts);
+        }
+    }
+
+    private static Optional<MarkAttachment.Component> component(TextLine.LineGlyph glyph) {
+        return glyph.attachment().flatMap(attachment -> attachment.anchors().component());
+    }
+
+    private static void addLigatureCases(TextLine line, List<PairAdjustment> trace, Set<LigatureMarkCase> found) {
+        List<TextLine.LineGlyph> glyphs = line.glyphs();
+        Map<Integer, Integer> components = new HashMap<>(); // that the last mark of each ligature is attached to
+        for (int i = 0; i < glyphs.size(); i++) {
+            TextLine.LineGlyph glyph = glyphs.get(i);
+            if (component(glyph).isEmpty()) {
+                if (glyph.isZeroWidthMark()) {
+                    int base = i;
+                    while (base > 0 && glyphs.get(base).isZeroWidthMark()) {
+                        base--;
+                    }
+                    if (glyphs.get(base).isLigature() && glyph.attachment().isEmpty()) {
+                        found.add(LigatureMarkCase.NOT_ATTACHED);
+                    } else if (glyphs.get(base).isLigature() && !isStacked(line, glyph)) {
+                        found.add(LigatureMarkCase.BASE_GLYPH_INSTEAD);
+                    }
+                }
+                if (isStacked(line, glyph) && component(glyphs.get(glyph.attachment().orElseThrow().base()))
+                        .isPresent()) {
+                    found.add(LigatureMarkCase.STACKED);
+                }
+                continue;
+            }
+            MarkAttachment attachment = glyph.attachment().orElseThrow();
+            MarkAttachment.Anchors anchors = attachment.anchors();
+            MarkAttachment.Component component = anchors.component().orElseThrow();
+            TextLine.LineGlyph ligature = glyphs.get(attachment.base());
+            if (component.markNumber() == 0) {
+                found.add(ligature.isLigature() ? LigatureMarkCase.AFTER_LIGATURE : LigatureMarkCase.OTHER_GLYPH);
+            } else if (component.markNumber() > component.count()) {
+                found.add(LigatureMarkCase.FEWER_ANCHORS);
+            } else if (component.count() > 1) {
+                found.add(component.number() == 1 ? LigatureMarkCase.FIRST_COMPONENT
+                        : component.number() == component.count() ? LigatureMarkCase.LAST_COMPONENT
+                        : LigatureMarkCase.MIDDLE_COMPONENT);
+            }
+            if (component.markNumber() > 0 && ligature.characters().size() > 4) {
+                found.add(LigatureMarkCase.NESTED_LIGATURE); // takes several lookups
+            }
+            if (component.markNumber() > 0 && ligature.isExpanded()) {
+                found.add(LigatureMarkCase.EXPANDED_LIGATURE);
+            }
+            Integer previous = components.put(attachment.base(), component.number());
+            if (previous != null && previous != component.number()) {
+                found.add(LigatureMarkCase.SEVERAL_COMPONENTS);
+            }
+            if (anchors.isExtension()) {
+                found.add(LigatureMarkCase.EXTENSION);
+            }
+            if (anchors.subtable() > 0) {
+                found.add(LigatureMarkCase.LATER_SUBTABLE);
+            }
+            if (anchors.markClass() > 0) {
+                found.add(LigatureMarkCase.LATER_CLASS);
+            }
+            if (glyph.xPlacement() != attachment.xPlacement()) {
+                found.add(LigatureMarkCase.MOVED_AFTER_ATTACHMENT);
+            }
+            if (glyph.isSubstituted()) {
+                found.add(LigatureMarkCase.SUBSTITUTED_MARK);
+            }
+        }
+        if (trace.stream().anyMatch(pair -> pair.leftValue().xAdvance() != 0 && glyphs.subList(
+                pair.left() + 1, pair.right()).stream().anyMatch(glyph -> component(glyph).isPresent()))) {
+            found.add(LigatureMarkCase.KERNED_ACROSS);
+        }
+    }
+
     private static void addCases(
             TextLine line, List<SubstitutedGlyph> substituted, List<PairAdjustment> trace, Set<StackCase> found) {
         List<TextLine.LineGlyph> glyphs = line.glyphs();
@@ -980,6 +1180,107 @@ class HarfBuzzComparisonTest {
         assertEquals(lines.getFirst().advanceWidth(), lines.getLast().advanceWidth());
     }
 
+    static List<Path> ligatureMarkFonts() throws IOException {
+        return installedFonts(LIGATURE_MARK_FONTS);
+    }
+
+    /**
+     * Compares ligatures with marks after any of their characters, and those that are a single character. As above, the
+     * composition and the order of the marks do not change anything in HarfBuzz.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("ligatureMarkFonts")
+    void installedMarksOfLigatures(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        Set<Integer> chosen = new TreeSet<>();
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (!hasComparableMarks(font.directory(i), face)
+                    || !hasOnlySupportedLookups(font.directory(i), Substitutions.STANDARD)) {
+                continue;
+            }
+            List<String> texts = markedLigatures(face);
+            if (texts.isEmpty()) {
+                continue;
+            }
+            Comparison comparison = new Comparison(file, font, i);
+            for (Substitutions substitutions : List.of(Substitutions.NONE, Substitutions.STANDARD)) {
+                for (Kerning kerning : List.of(Kerning.NONE, Kerning.AUTO)) {
+                    comparison.compare(texts, kerning, substitutions, MarkPositioning.GPOS, "en", "ENG ");
+                }
+            }
+            if (hasComparableStacks(font.directory(i), face)) {
+                comparison.compare(
+                        texts, Kerning.AUTO, Substitutions.STANDARD, MarkPositioning.GPOS_STACKED, "en", "ENG ");
+            }
+            for (String text : texts) {
+                TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, text, Kerning.NONE,
+                                Substitutions.STANDARD, MarkPositioning.GPOS, "latn", "ENG ", _ -> {})
+                        .glyphs().forEach(glyph -> component(glyph).map(MarkAttachment.Component::markNumber)
+                                .ifPresent(chosen::add));
+            }
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face has comparable marks for Latin");
+        // The other fonts have no standard ligatures for these letters, but anchors for characters such as U+FB01.
+        Set<Integer> expected = file.endsWith("SansSerifCollection.ttf") ? Set.of(0, 1, 2) : Set.of(0);
+        assertTrue(System.getProperty("comparisonFonts") != null || chosen.containsAll(expected),
+                "Marks belong only to the components " + chosen);
+    }
+
+    /** Creates texts where each mark follows any part of common ligatures, alone and together with another mark. */
+    private static List<String> markedLigatures(FontFace face) {
+        String marks = characters(face, IntStream.rangeClosed(0x300, 0x36F).filter(codePoint -> codePoint != 0x34F));
+        List<String> texts = new ArrayList<>();
+        Random random = new Random(1);
+        for (int i = 0; i < marks.length(); i++) {
+            StringBuilder text = new StringBuilder();
+            for (String ligature : List.of("fi", "ff", "fl", "ffi", "ffl", "tt", "ti", "\uFB01", "\uFB03")) {
+                if (!hasCharacters(face, ligature)) {
+                    continue;
+                }
+                for (int j = 1; j <= ligature.length(); j++) {
+                    String single = ligature.substring(0, j) + marks.charAt(i) + ligature.substring(j);
+                    int k = random.nextInt(1, single.length() + 1);
+                    String several = single.substring(0, k) + marks.charAt(random.nextInt(marks.length()))
+                            + single.substring(k);
+                    Stream.of(single, several).filter(cluster -> isUnchanged(cluster))
+                            .forEach(cluster -> text.append(cluster).append(random.nextBoolean() ? "" : "o"));
+                }
+            }
+            if (!text.isEmpty() && isUnchanged(text.toString())) {
+                texts.add(text.toString());
+            }
+        }
+        return texts;
+    }
+
+    /** The same ligature can have a mark below either of its letters. */
+    @Test
+    void cedillaStaysBelowItsLetterInLigatures() throws IOException {
+        Path file = ligatureMarkFonts().stream()
+                .filter(path -> path.endsWith("SansSerifCollection.ttf")).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), "Sans Serif Collection is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        Comparison comparison = new Comparison(file, font, 0);
+        List<String> texts = List.of("f\u0327i", "fi\u0327", "\uFB01\u0327");
+        List<TextLine> lines = new ArrayList<>();
+        for (String text : texts) {
+            comparison.compare(List.of(text), Kerning.NONE, Substitutions.STANDARD, MarkPositioning.GPOS, "en", "ENG ");
+            assertEquals(1, comparison.components);
+            lines.add(TextLine.layOut(new ScaledFont(font.face(0), 16), text, Kerning.NONE, Substitutions.STANDARD,
+                    MarkPositioning.GPOS));
+        }
+        assertEquals(1, lines.stream().map(line -> line.glyphs().getFirst().glyphId()).distinct().count());
+        assertEquals(List.of(-452, -130, -130),
+                lines.stream().map(line -> line.glyphs().getLast().xPlacement()).toList());
+        assertEquals(List.of(new MarkAttachment.Component(1, 2, 1), new MarkAttachment.Component(2, 2, 0),
+                new MarkAttachment.Component(2, 2, 0)),
+                lines.stream().map(line -> component(line.glyphs().getLast()).orElseThrow()).toList());
+    }
+
     private static List<Integer> attachedTo(TextLine line) {
         return line.glyphs().stream().flatMap(glyph -> glyph.attachment().stream()).map(MarkAttachment::base).toList();
     }
@@ -994,7 +1295,7 @@ class HarfBuzzComparisonTest {
         BitSet lookups = gpos.lookupIndexes("latn", "ENG ", "mkmk");
         lookups.or(gpos.lookupIndexes("latn", "ENG ", "mark"));
         Set<Integer> types = lookupTypes(gpos, lookups);
-        if (!types.contains(6) || !Set.of(1, 2, 4, 6).containsAll(types)) {
+        if (!types.contains(6) || !Set.of(1, 2, 4, 5, 6).containsAll(types)) {
             return false;
         }
         assertTrue(face.gposStackedMarks("latn", "ENG ").isPresent(), "The marks of this font cannot be used");
@@ -1062,7 +1363,7 @@ class HarfBuzzComparisonTest {
         assertTrue(comparison.attached > 0 || System.getProperty("comparisonFonts") != null, "No mark is attached");
     }
 
-    /** Tells whether the face attaches marks to base glyphs, and has nothing else in the feature for them. */
+    /** Tells whether the face attaches marks to base glyphs, and has nothing unsupported in the feature for them. */
     private static boolean hasComparableMarks(TableDirectory font, FontFace face) throws FontFormatException {
         if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE || font.find(LayoutTable.GPOS_TAG).isEmpty()
                 || font.find(GdefTable.TAG).isEmpty()) {
@@ -1070,7 +1371,7 @@ class HarfBuzzComparisonTest {
         }
         LayoutTable gpos = LayoutTable.read(font.open(LayoutTable.GPOS_TAG));
         Set<Integer> types = lookupTypes(gpos, gpos.lookupIndexes("latn", "ENG ", "mark"));
-        if (!types.contains(4) || !Set.of(1, 2, 4).containsAll(types)) {
+        if (!types.contains(4) || !Set.of(1, 2, 4, 5).containsAll(types)) {
             return false;
         }
         assertTrue(face.gposMarks("latn", "ENG ").isPresent(), "The marks of this font cannot be used");
@@ -1555,6 +1856,24 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    /** A mark in the wrong component is moved by nothing but the difference between two anchors. */
+    @Test
+    void detectsWrongComponents() throws IOException {
+        Path file = ligatureMarkFonts().getFirst();
+        Assumptions.assumeTrue(Files.exists(file) && System.getProperty("comparisonFonts") == null,
+                file + " is not used");
+        FontFile font = new FontFile(FontReader.open(file));
+        KerningDiff diff = new KerningDiff(font.directory(0));
+        List<HbShape.Glyph> reference = harfBuzz.shape(file, 0, "en", false, Substitutions.STANDARD,
+                MarkPositioning.GPOS, List.of("fi\u0327"), directory).getFirst();
+        for (String text : List.of("fi\u0327", "f\u0327i")) {
+            TextLine line = TextLine.layOut(new ScaledFont(font.face(0), 16), text, Kerning.NONE,
+                    Substitutions.STANDARD, MarkPositioning.GPOS);
+            String differences = diff.compare(text, line, List.of(), reference);
+            assertEquals(text.equals("f\u0327i"), differences.contains("x   -452"), differences);
+        }
+    }
+
     private static String differences(
             KerningDiff diff, FontFace face, Kerning kerning, String language, List<String> texts,
             List<List<HbShape.Glyph>> reference) throws FontFormatException {
@@ -1579,6 +1898,7 @@ class HarfBuzzComparisonTest {
         private Kerning used; // in the last comparison
         private int attached; // number of marks in the last comparison
         private int stacked; // number of those that are attached to another mark
+        private int components; // number of those that are attached to a component of a ligature
 
         Comparison(Path file, FontFile font, int index) throws FontFormatException {
             this.file = file;
@@ -1607,6 +1927,7 @@ class HarfBuzzComparisonTest {
                     file, index, language, isKerned, substitutions, marks, texts, directory);
             attached = 0;
             stacked = 0;
+            components = 0;
             List<String> reports = new ArrayList<>();
             int failures = 0;
             int pairs = 0;
@@ -1617,6 +1938,7 @@ class HarfBuzzComparisonTest {
                 used = line.kerning();
                 attached += (int) line.glyphs().stream().filter(glyph -> glyph.attachment().isPresent()).count();
                 stacked += (int) line.glyphs().stream().filter(glyph -> isStacked(line, glyph)).count();
+                components += (int) line.glyphs().stream().filter(glyph -> component(glyph).isPresent()).count();
                 pairs += trace.size();
                 String report = diff.compare(texts.get(i), line, trace, reference.get(i));
                 if (!report.isEmpty() && failures++ < MAX_REPORTED) {

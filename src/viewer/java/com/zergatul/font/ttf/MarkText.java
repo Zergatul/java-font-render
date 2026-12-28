@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * Describes for the side panel how the marks of a line are attached to their base glyphs and to each other.
@@ -15,6 +16,10 @@ final class MarkText {
 
     /** Number of glyphs at the end of a chain that are listed. */
     static final int MAX_CHAIN = 6;
+
+    /** Number of components of a ligature that are listed, and of marks for each of them. */
+    static final int MAX_COMPONENTS = 6;
+    static final int MAX_COMPONENT_MARKS = 4;
 
     private MarkText() {}
 
@@ -48,6 +53,11 @@ final class MarkText {
         }
         String text = String.format(Locale.US, "%,d of %,d %s attached (GPOS)",
                 attached.size(), marks, marks == 1 ? "mark" : "marks");
+        long components = attached.stream().filter(attachment -> attachment.anchors().component().isPresent()).count();
+        if (components > 0) {
+            text += String.format(Locale.US, ", %,d of them to %s", components,
+                    components == 1 ? "a component of a ligature" : "components of ligatures");
+        }
         if (render.settings().marks() != MarkPositioning.GPOS_STACKED) {
             return text + ".";
         }
@@ -78,7 +88,10 @@ final class MarkText {
             if (isStacked) {
                 lines.add("Chain:  " + chain(render, index));
             }
-            lines.add("Anchors:  " + (isStacked ? "earlier mark " : "base ") + format(anchors.base())
+            anchors.component().ifPresent(component -> lines.add(describe(render, index, component)));
+            lines.add("Anchors:  "
+                    + (isStacked ? "earlier mark " : anchors.component().isPresent() ? "component " : "base ")
+                    + format(anchors.base())
                     + ", mark " + format(anchors.mark()));
             lines.add("Mark class " + anchors.markClass() + ", GPOS lookup " + anchors.lookup()
                     + ", subtable " + anchors.subtable() + (anchors.isExtension() ? " (extension)" : ""));
@@ -88,7 +101,52 @@ final class MarkText {
                     : "Mark without anchors for a base glyph before it.");
         }
         marksOf(render, index).ifPresent(lines::add);
+        lines.addAll(components(render, index));
         return lines.isEmpty() ? Optional.empty() : Optional.of(String.join("\n", lines));
+    }
+
+    /** Tells which component of a ligature a mark is attached to, and why it is this one. */
+    private static String describe(TextRender render, int index, MarkAttachment.Component component) {
+        String text = String.format(Locale.US, "Component %,d of %,d", component.number(), component.count());
+        if (component.markNumber() == 0) {
+            return text + ", the last one, because the mark follows the whole glyph.";
+        }
+        LineGlyph glyph = render.glyphs().get(index).glyph();
+        // The mark was skipped, so the characters of the ligature are on both sides of it.
+        Optional<ResolvedGlyph> followed = render.glyphs().get(glyph.attachment().orElseThrow().base()).glyph()
+                .characters().stream().filter(character -> character.textIndex() < glyph.textIndex())
+                .reduce((_, last) -> last);
+        String name = followed.map(character -> " (" + GlyphInput.name(character.codePoint()) + ")").orElse("");
+        return component.markNumber() == component.number()
+                ? text + name + ", which the mark follows in the text."
+                : text + String.format(Locale.US, ", the last one with anchors. The mark follows number %,d%s.",
+                        component.markNumber(), name);
+    }
+
+    /** Lists the marks that are attached to each component of a ligature. */
+    private static List<String> components(TextRender render, int index) {
+        TreeMap<Integer, List<Integer>> marks = new TreeMap<>();
+        for (int i = index + 1; i < render.glyphs().size(); i++) {
+            int mark = i;
+            render.glyphs().get(i).glyph().attachment().filter(attachment -> attachment.base() == index)
+                    .flatMap(attachment -> attachment.anchors().component()).ifPresent(component ->
+                            marks.computeIfAbsent(component.number(), _ -> new ArrayList<>()).add(mark));
+        }
+        List<String> lines = new ArrayList<>();
+        for (var entry : marks.entrySet()) {
+            if (lines.size() == MAX_COMPONENTS) {
+                lines.add(String.format(Locale.US, "… and %,d more", marks.size() - MAX_COMPONENTS));
+                break;
+            }
+            List<Integer> own = entry.getValue();
+            StringBuilder line = new StringBuilder(String.format(Locale.US, "Component %,d:  ", entry.getKey()));
+            for (int i = 0; i < Math.min(own.size(), MAX_COMPONENT_MARKS); i++) {
+                line.append(i == 0 ? "" : ", ").append(name(render, own.get(i)));
+            }
+            lines.add(own.size() <= MAX_COMPONENT_MARKS ? line.toString() : line + String.format(
+                    Locale.US, " and %,d more", own.size() - MAX_COMPONENT_MARKS));
+        }
+        return lines;
     }
 
     /** Tells how many marks are attached to a glyph. For the start of a chain, all of its marks count. */

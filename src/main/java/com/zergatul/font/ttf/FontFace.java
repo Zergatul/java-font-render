@@ -230,9 +230,10 @@ final class FontFace {
     }
 
     /**
-     * Reads the {@code mark} feature in {@code GPOS}, which attaches marks to base glyphs. The result is empty if the
-     * font has no such attachments that are supported, or if they are malformed. It is read again on every call, and
-     * does not depend on the kerning and other features.
+     * Reads the {@code mark} feature in {@code GPOS}, which attaches marks to base glyphs and to the components of
+     * ligatures. The result is empty if the font has no such attachments that are supported, or if they are malformed.
+     * It is read again on every call, and does not depend on the kerning and other features. If only one of both kinds
+     * is malformed, the result still has the other one.
      *
      * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
      * @param language see {@link LayoutTable#languageSystem}
@@ -241,13 +242,16 @@ final class FontFace {
     Optional<GposPositioning> gposMarks(String script, String language) {
         LayoutTable.parseTag(script); // also without a table
         LayoutTable.parseTag(language);
-        return gpos.flatMap(table -> optional(() -> GposPositioning.readMarks(table, gdef, script, language)))
-                .flatMap(marks -> marks);
+        return gpos.flatMap(table -> GposPositioning.combine(
+                optional(() -> GposPositioning.readMarks(table, gdef, script, language)).flatMap(marks -> marks),
+                optional(() -> GposPositioning.readLigatureMarks(table, gdef, script, language, false))
+                        .flatMap(marks -> marks)));
     }
 
     /**
      * Reads the {@code mkmk} feature in {@code GPOS}, which attaches marks to other marks. Like {@link #gposMarks}, the
-     * result can be empty, and is read again on every call. Neither depends on the other.
+     * result can be empty, and is read again on every call. Neither depends on the other. If this feature stacks marks,
+     * any attachments to ligatures in it are included, unless they are malformed.
      *
      * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
      * @param language see {@link LayoutTable#languageSystem}
@@ -256,8 +260,10 @@ final class FontFace {
     Optional<GposPositioning> gposStackedMarks(String script, String language) {
         LayoutTable.parseTag(script); // also without a table
         LayoutTable.parseTag(language);
-        return gpos.flatMap(table -> optional(() -> GposPositioning.readStackedMarks(table, gdef, script, language)))
-                .flatMap(marks -> marks);
+        Optional<GposPositioning> stacked = gpos.flatMap(table -> optional(
+                () -> GposPositioning.readStackedMarks(table, gdef, script, language)).flatMap(marks -> marks));
+        return stacked.isEmpty() ? stacked : GposPositioning.combine(stacked, gpos.flatMap(table -> optional(
+                () -> GposPositioning.readLigatureMarks(table, gdef, script, language, true)).flatMap(marks -> marks)));
     }
 
     /**

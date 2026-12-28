@@ -143,9 +143,7 @@ final class KerningText {
         List<ResolvedGlyph> characters = render.glyphs().get(index).glyph().characters();
         StringBuilder name = new StringBuilder();
         for (ResolvedGlyph character : characters.subList(0, Math.min(characters.size(), MAX_CHARACTERS))) {
-            int codePoint = character.codePoint();
-            name.append(GlyphInput.isPrintable(codePoint)
-                    ? Character.toString(codePoint) : GlyphInput.format(codePoint));
+            name.append(GlyphInput.name(character.codePoint()));
         }
         return (characters.size() > MAX_CHARACTERS ? name + "…" : name.toString())
                 + render.part(index).map(part -> " (" + part + ")").orElse("");

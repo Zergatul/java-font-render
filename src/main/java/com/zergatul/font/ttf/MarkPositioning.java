@@ -10,10 +10,10 @@ enum MarkPositioning {
     NONE,
 
     /**
-     * Marks are attached to their base glyph by the anchors of the {@code mark} feature in {@code GPOS}, see
-     * {@link MarkAttachment}. All marks of a font with such anchors have no width, even those that are not attached.
-     * A font without usable ones is laid out as with {@link #NONE}, see {@link FontFace#gposMarks}. Several marks of
-     * the same base glyph do not affect each other, so they can overlap.
+     * Marks are attached to their base glyph, or to their component of a ligature, by the anchors of the {@code mark}
+     * feature in {@code GPOS}, see {@link MarkAttachment}. All marks of a font with such anchors have no width, even
+     * those that are not attached. A font without usable ones is laid out as with {@link #NONE}, see
+     * {@link FontFace#gposMarks}. Several marks of the same base glyph do not affect each other, so they can overlap.
      */
     GPOS,
 

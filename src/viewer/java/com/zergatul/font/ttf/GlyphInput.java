@@ -154,6 +154,11 @@ final class GlyphInput {
                 : format(codePoint);
     }
 
+    /** Returns the character, or its code point if it cannot be shown. */
+    static String name(int codePoint) {
+        return isPrintable(codePoint) ? Character.toString(codePoint) : format(codePoint);
+    }
+
     /** Tells whether the character is visible on its own. */
     static boolean isPrintable(int codePoint) {
         return switch (Character.getType(codePoint)) {

@@ -48,8 +48,9 @@ enum Overlay {
             "Rings are ideal glyph origins. Dots are the resolved ones where the glyphs are drawn.", ViewMode.TEXT),
     MARK_ATTACHMENTS("Mark attachments", new Color(0xA21CAF), true,
             "Hollow diamonds are anchors of base glyphs, and filled ones those of their marks, where the glyphs are"
-                    + " drawn. Squares show the same between two marks, and thin lines the chain through them. For the"
-                    + " selected glyph, lines connect them to the origins. Needs marks to be attached.",
+                    + " drawn. Triangles with a number are for the component of a ligature, such as 1/2 for the first"
+                    + " of two. Squares show the same between two marks, and thin lines the chain through them. For"
+                    + " the selected glyph, lines connect them to the origins. Needs marks to be attached.",
             ViewMode.TEXT),
     LOGICAL_BOUNDS("Logical bounds", new Color(0x1D66D6), true,
             "From the start of the line to the end of its advance width, and from the ascender to the descender",

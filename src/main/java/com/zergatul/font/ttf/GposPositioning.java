@@ -22,13 +22,13 @@ import java.util.function.IntPredicate;
  * their values are kept apart from it.
  *
  * <p>Lookups with single adjustments (type 1) and pair adjustments (type 2) in both formats are used, including those
- * in extension subtables (type 9). The {@code mark} feature also uses attachments of marks to base glyphs (type 4), and
- * the {@code mkmk} feature those of marks to other marks (type 6). Lookups of other types, such as contextual ones, are
- * left out, while the remaining ones still apply.
+ * in extension subtables (type 9). The {@code mark} feature also uses attachments of marks to base glyphs (type 4) and
+ * to components of ligatures (type 5), and the {@code mkmk} feature those of marks to other marks (type 6). Lookups of
+ * other types, such as contextual ones, are left out, while the remaining ones still apply.
  *
  * <p>The lookups that are used are checked in advance. If any part of them is malformed or unknown, reading fails
  * instead of returning a part of the adjustments, because a missing subtable could expose values that it should hide.
- * The kerning, both kinds of attachments and the other features are read separately, so none makes another one fail.
+ * The kerning, each kind of attachments and the other features are read separately, so none makes another one fail.
  * Subtables can share data, so both their number and the amount of data to read are limited.
  */
 final class GposPositioning {
@@ -40,13 +40,14 @@ final class GposPositioning {
     private static final int SINGLE_ADJUSTMENT = 1;
     private static final int PAIR_ADJUSTMENT = 2;
     private static final int MARK_TO_BASE = 4;
+    private static final int MARK_TO_LIGATURE = 5;
     private static final int MARK_TO_MARK = 6;
     private static final int EXTENSION = 9;
 
     /**
      * Limits the work for each glyph or pair of glyphs. This also ensures that sums of 16-bit adjustments fit in an
-     * int. Like {@link #MAX_BYTES}, it applies to the kerning, to each of both features for marks and to the other
-     * features separately.
+     * int. Like {@link #MAX_BYTES}, it applies to the kerning, to each of both features for marks, to the ligatures in
+     * each of these and to the other features separately.
      */
     static final int MAX_SUBTABLES = 1 << 12;
 
@@ -100,6 +101,28 @@ final class GposPositioning {
                 type -> isAdjustment(type) || type == MARK_TO_BASE,
                 new LayoutBudget("mark feature", MAX_SUBTABLES, MAX_BYTES));
         return lookups.values().stream().anyMatch(MarkToBaseLookup.class::isInstance)
+                ? Optional.of(withMarks(lookups, gdef))
+                : Optional.empty();
+    }
+
+    /**
+     * Reads the attachments to ligatures in one of both features for marks, or returns empty if there are none for this
+     * script and language. Adjustments in the same feature are included, but are not enough on their own. The other
+     * methods leave these attachments out, so that malformed ones do not affect other marks.
+     *
+     * <p>Marks are the same glyphs as for {@link #readMarks}.
+     *
+     * @param isStacked whether to read the {@code mkmk} feature instead of {@code mark}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    static Optional<GposPositioning> readLigatureMarks(
+            LayoutTable gpos, Optional<GdefTable> gdef, String script, String language, boolean isStacked)
+            throws FontFormatException {
+        String feature = isStacked ? STACKED_MARKS : MARKS;
+        SortedMap<Integer, Lookup> lookups = readLookups(gpos, gdef, gpos.lookupIndexes(script, language, feature),
+                type -> isAdjustment(type) || type == MARK_TO_LIGATURE,
+                new LayoutBudget(feature + " feature for ligatures", MAX_SUBTABLES, MAX_BYTES));
+        return lookups.values().stream().anyMatch(MarkToLigatureLookup.class::isInstance)
                 ? Optional.of(withMarks(lookups, gdef))
                 : Optional.empty();
     }
@@ -247,6 +270,19 @@ final class GposPositioning {
                                 : new MarkToMarkLookup(index, isExtension, filter, subtables));
                     }
                 }
+                case MARK_TO_LIGATURE -> {
+                    List<LigatureSubtable> subtables = new ArrayList<>();
+                    for (int i = 0; i < readers.size(); i++) {
+                        LigatureSubtable subtable = LigatureSubtable.read(readers.get(i), i, budget);
+                        if (subtable.marks.size() > 0 && subtable.ligatures.size() > 0) {
+                            subtables.add(subtable);
+                        }
+                    }
+                    if (!subtables.isEmpty()) {
+                        lookups.put(index, new MarkToLigatureLookup(
+                                index, isExtension, GlyphFilter.create(lookup, gdef, budget), subtables));
+                    }
+                }
                 default -> throw new AssertionError("Unexpected lookup type " + opened.get().type());
             }
         }
@@ -285,7 +321,7 @@ final class GposPositioning {
     }
 
     /**
-     * Attachment of a mark to a base glyph or to an earlier mark.
+     * Attachment of a mark to a base glyph, a ligature or an earlier mark.
      *
      * @param base           index in the run of the glyph that the mark is attached to
      * @param baseYPlacement vertical placement of this glyph from the lookups before the attachment, including its own
@@ -350,8 +386,8 @@ final class GposPositioning {
      *
      * @param continuations glyphs that were expanded from the same one as the glyph before them. A mark only belongs to
      *                      them if they have anchors of their own, and otherwise to the first glyph of the expansion.
-     * @param ligatureParts relation of each glyph to a ligature. Marks are not attached to each other if they belong to
-     *                      different components of one.
+     * @param ligatureParts relation of each glyph to a ligature. It decides which component a mark is attached to.
+     *                      Marks are not attached to each other if they belong to different ones.
      * @param trace         receives every pair that a lookup of the kerning matches, in the order of application, even
      *                      if its values are zero. Single adjustments and other features are not reported.
      */
@@ -795,6 +831,67 @@ final class GposPositioning {
     }
 
     /**
+     * Attaches every mark to a component of the closest preceding glyph that is not a mark, even if this lookup skips
+     * it. The lookup only has to list this glyph as a ligature. Its class does not matter, and neither does whether a
+     * substitution made it.
+     *
+     * <p>If a glyph was expanded and only its first part belongs to the ligature, the other ones are between them. Each
+     * subtable ignores those that it does not list, even if there are marks around them. HarfBuzz does the same.
+     */
+    private record MarkToLigatureLookup(
+            int index, boolean isExtension, GlyphFilter filter, List<LigatureSubtable> subtables)
+            implements MarkLookup {
+
+        @Override
+        public boolean hasMark(int glyphId) {
+            return subtables.stream().anyMatch(subtable -> subtable.marks.index(glyphId) != CoverageTable.NOT_COVERED);
+        }
+
+        @Override
+        public boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace)
+                throws FontFormatException {
+            boolean isEffective = false;
+            // Each subtable goes over every glyph only once to look for the ligatures.
+            int[] ends = new int[subtables.size()];
+            int[] found = new int[subtables.size()];
+            Arrays.fill(found, -1);
+            for (int i = 1; i < run.glyphIds.length; i++) {
+                if (run.skips(filter, i)) {
+                    continue;
+                }
+                for (int j = 0; j < subtables.size(); j++) {
+                    LigatureSubtable subtable = subtables.get(j);
+                    int mark = subtable.marks.index(run.glyphIds[i]);
+                    if (mark == CoverageTable.NOT_COVERED) {
+                        continue;
+                    }
+                    for (int k = i - 1; k >= ends[j]; k--) {
+                        if (!run.marks.get(k) && !subtable.ignores(run, k)) {
+                            found[j] = k;
+                            break;
+                        }
+                    }
+                    ends[j] = i;
+                    int base = found[j];
+                    int ligature = base < 0 ? CoverageTable.NOT_COVERED : subtable.ligatures.index(run.glyphIds[base]);
+                    if (ligature == CoverageTable.NOT_COVERED) {
+                        continue;
+                    }
+                    int component = run.ligatureParts.get(i).componentOf(run.ligatureParts.get(base));
+                    Optional<MarkAttachment.Anchors> anchors =
+                            subtable.anchors(mark, ligature, component, index, isExtension);
+                    if (anchors.isPresent()) {
+                        run.attach(i, base, anchors.get());
+                        isEffective = true;
+                        break;
+                    }
+                }
+            }
+            return isEffective;
+        }
+    }
+
+    /**
      * Attaches every mark to the closest preceding glyph, if this is a mark too.
      *
      * <p>Only marks outside the selected class or set can be skipped when looking back. A base glyph or
@@ -848,21 +945,78 @@ final class GposPositioning {
         }
     }
 
+    /** Reads an anchor in advance. The offset is relative to a table, whose reader is behind the header. */
+    private static void checkAnchor(FontReader table, int offset, LayoutBudget budget) throws FontFormatException {
+        FontReader anchor = LayoutTable.open(table, offset, table.position(), "anchor");
+        MarkAttachment.Anchor.read(anchor);
+        budget.useBytes(anchor.position());
+    }
+
     /**
-     * Attachments of marks to base glyphs, or to other marks, which has the same structure. Every mark has one anchor
-     * and belongs to a class. Every base glyph can have an anchor for each class.
+     * Marks of a subtable. Every mark has one anchor and belongs to a class. The anchors are not stored, because a line
+     * only needs a few of them.
      *
-     * @param index       index in the lookup
-     * @param marks       marks in the order of the records
-     * @param bases       base glyphs in the order of the matrix, or the marks that others are attached to
-     * @param markArray   table that the offsets in the records are relative to
-     * @param markRecords class and offset of the anchor for each mark
-     * @param baseArray   table that the offsets in the matrix are relative to
-     * @param matrix      offsets of the anchors for each base glyph and class, or 0 if there is none
+     * @param coverage marks in the order of the records
+     * @param table    table that the offsets in the records are relative to
+     * @param records  class and offset of the anchor for each mark
+     */
+    private record MarkArray(CoverageTable coverage, int classCount, FontReader table, FontReader records) {
+
+        /** Reads the table from a reader positioned at its start, but does not check the anchors yet. */
+        static MarkArray read(CoverageTable coverage, int classCount, FontReader table, LayoutBudget budget)
+                throws FontFormatException {
+            int count = table.readUInt16();
+            FontReader records = table.readSlice(count * 4L, "mark records");
+            budget.useBytes(table.position());
+            if (coverage.size() > count) {
+                throw table.error(coverage.size() + " marks are covered, but there are only " + count);
+            }
+            return new MarkArray(coverage, classCount, table, records);
+        }
+
+        /** Checks the classes and reads all anchors once. */
+        void checkAnchors(LayoutBudget budget) throws FontFormatException {
+            FontReader reader = records.sliceFrom(0, "mark records");
+            for (int i = 0; i < coverage.size(); i++) {
+                int markClass = reader.readUInt16();
+                if (markClass >= classCount) {
+                    throw reader.error(4 * i, "class " + markClass + " of mark " + i
+                            + " is out of range, class count is " + classCount);
+                }
+                checkAnchor(table, reader.readUInt16(), budget);
+            }
+        }
+
+        int size() {
+            return coverage.size();
+        }
+
+        /** Returns the index of a mark, or {@link CoverageTable#NOT_COVERED}. */
+        int index(int glyphId) {
+            return coverage.index(glyphId);
+        }
+
+        int classOf(int mark) throws FontFormatException {
+            return records.slice(4L * mark, 2, "class of a mark").readUInt16();
+        }
+
+        MarkAttachment.Anchor anchor(int mark) throws FontFormatException {
+            int offset = records.slice(4L * mark + 2, 2, "offset of a mark anchor").readUInt16();
+            return MarkAttachment.Anchor.read(table.sliceFrom(offset, "mark anchor"));
+        }
+    }
+
+    /**
+     * Attachments of marks to base glyphs, or to other marks, which has the same structure. Every base glyph can have
+     * an anchor for each class of marks.
+     *
+     * @param index     index in the lookup
+     * @param bases     base glyphs in the order of the matrix, or the marks that others are attached to
+     * @param baseArray table that the offsets in the matrix are relative to
+     * @param matrix    offsets of the anchors for each base glyph and class, or 0 if there is none
      */
     private record MarkSubtable(
-            int index, CoverageTable marks, CoverageTable bases, int classCount, FontReader markArray,
-            FontReader markRecords, FontReader baseArray, FontReader matrix) {
+            int index, MarkArray marks, CoverageTable bases, FontReader baseArray, FontReader matrix) {
 
         static MarkSubtable read(FontReader table, int index, LayoutBudget budget) throws FontFormatException {
             int format = table.readUInt16();
@@ -876,18 +1030,13 @@ final class GposPositioning {
             int baseArrayOffset = table.readUInt16();
             int headerSize = table.position();
             budget.useBytes(headerSize);
-            CoverageTable marks = budget.readCoverage(
+            CoverageTable markCoverage = budget.readCoverage(
                     LayoutTable.open(table, marksOffset, headerSize, "mark coverage"));
             CoverageTable bases = budget.readCoverage(
                     LayoutTable.open(table, basesOffset, headerSize, "base coverage"));
 
-            FontReader markArray = LayoutTable.open(table, markArrayOffset, headerSize, "mark array");
-            int markCount = markArray.readUInt16();
-            FontReader markRecords = markArray.readSlice(markCount * 4L, "mark records");
-            budget.useBytes(markArray.position());
-            if (marks.size() > markCount) {
-                throw markArray.error(marks.size() + " marks are covered, but there are only " + markCount);
-            }
+            MarkArray marks = MarkArray.read(markCoverage, classCount,
+                    LayoutTable.open(table, markArrayOffset, headerSize, "mark array"), budget);
             FontReader baseArray = LayoutTable.open(table, baseArrayOffset, headerSize, "base array");
             int baseCount = baseArray.readUInt16();
             FontReader matrix = baseArray.readSlice((long) baseCount * classCount * 2, "base anchors");
@@ -896,23 +1045,7 @@ final class GposPositioning {
                 throw baseArray.error(bases.size() + " base glyphs are covered, but there are only " + baseCount);
             }
 
-            MarkSubtable subtable = new MarkSubtable(
-                    index, marks, bases, classCount, markArray, markRecords, baseArray, matrix);
-            subtable.checkAnchors(budget);
-            return subtable;
-        }
-
-        /** Reads all anchors once. They are not stored, because a line only needs a few of them. */
-        private void checkAnchors(LayoutBudget budget) throws FontFormatException {
-            FontReader records = markRecords.sliceFrom(0, "mark records");
-            for (int i = 0; i < marks.size(); i++) {
-                int markClass = records.readUInt16();
-                if (markClass >= classCount) {
-                    throw records.error(4 * i, "class " + markClass + " of mark " + i
-                            + " is out of range, class count is " + classCount);
-                }
-                checkAnchor(markArray, records.readUInt16(), budget);
-            }
+            marks.checkAnchors(budget);
             FontReader offsets = matrix.sliceFrom(0, "base anchors");
             for (long i = (long) bases.size() * classCount; i > 0; i--) {
                 int offset = offsets.readUInt16();
@@ -920,12 +1053,7 @@ final class GposPositioning {
                     checkAnchor(baseArray, offset, budget);
                 }
             }
-        }
-
-        private static void checkAnchor(FontReader array, int offset, LayoutBudget budget) throws FontFormatException {
-            FontReader anchor = LayoutTable.open(array, offset, array.position(), "anchor");
-            MarkAttachment.Anchor.read(anchor);
-            budget.useBytes(anchor.position());
+            return new MarkSubtable(index, marks, bases, baseArray, matrix);
         }
 
         /**
@@ -944,14 +1072,113 @@ final class GposPositioning {
         /** Returns the anchors of two glyphs, or empty if the base glyph has none for the class of the mark. */
         Optional<MarkAttachment.Anchors> anchors(int mark, int base, int lookup, boolean isExtension)
                 throws FontFormatException {
-            FontReader record = markRecords.slice(4L * mark, 4, "mark record");
-            int markClass = record.readUInt16();
-            int markOffset = record.readUInt16();
-            int baseOffset = matrix.slice(2 * ((long) base * classCount + markClass), 2, "base anchor").readUInt16();
+            int markClass = marks.classOf(mark);
+            int baseOffset = matrix.slice(
+                    2 * ((long) base * marks.classCount + markClass), 2, "base anchor").readUInt16();
             return baseOffset == 0 ? Optional.empty() : Optional.of(new MarkAttachment.Anchors(
-                    MarkAttachment.Anchor.read(baseArray.sliceFrom(baseOffset, "base anchor")),
-                    MarkAttachment.Anchor.read(markArray.sliceFrom(markOffset, "mark anchor")),
+                    MarkAttachment.Anchor.read(baseArray.sliceFrom(baseOffset, "base anchor")), marks.anchor(mark),
                     markClass, lookup, index, isExtension));
+        }
+    }
+
+    /**
+     * Attachments of marks to ligatures. Each ligature has its own table with one row for each component, which can
+     * have an anchor for each class of marks.
+     *
+     * @param index         index in the lookup
+     * @param ligatures     ligatures in the order of the offsets
+     * @param ligatureArray table that the offsets are relative to
+     * @param offsets       offsets of the table for each ligature, or 0 if it has no components
+     */
+    private record LigatureSubtable(
+            int index, MarkArray marks, CoverageTable ligatures, FontReader ligatureArray, FontReader offsets) {
+
+        static LigatureSubtable read(FontReader table, int index, LayoutBudget budget) throws FontFormatException {
+            int format = table.readUInt16();
+            if (format != 1) {
+                throw table.error(0, "unsupported ligature attachment format " + format);
+            }
+            int marksOffset = table.readUInt16();
+            int ligaturesOffset = table.readUInt16();
+            int classCount = table.readUInt16();
+            int markArrayOffset = table.readUInt16();
+            int ligatureArrayOffset = table.readUInt16();
+            int headerSize = table.position();
+            budget.useBytes(headerSize);
+            CoverageTable markCoverage = budget.readCoverage(
+                    LayoutTable.open(table, marksOffset, headerSize, "mark coverage"));
+            CoverageTable ligatures = budget.readCoverage(
+                    LayoutTable.open(table, ligaturesOffset, headerSize, "ligature coverage"));
+            MarkArray marks = MarkArray.read(markCoverage, classCount,
+                    LayoutTable.open(table, markArrayOffset, headerSize, "mark array"), budget);
+            FontReader ligatureArray = LayoutTable.open(table, ligatureArrayOffset, headerSize, "ligature array");
+            int count = ligatureArray.readUInt16();
+            FontReader offsets = ligatureArray.readSlice(count * 2L, "ligature offsets");
+            budget.useBytes(ligatureArray.position());
+            if (ligatures.size() > count) {
+                throw ligatureArray.error(ligatures.size() + " ligatures are covered, but there are only " + count);
+            }
+
+            marks.checkAnchors(budget);
+            FontReader reader = offsets.sliceFrom(0, "ligature offsets");
+            BitSet checked = new BitSet(); // Ligatures often share a table.
+            for (int i = 0; i < ligatures.size(); i++) {
+                int offset = reader.readUInt16();
+                if (offset != 0 && !checked.get(offset)) {
+                    checked.set(offset);
+                    checkComponents(LayoutTable.open(
+                            ligatureArray, offset, ligatureArray.position(), "ligature " + i), classCount, budget);
+                }
+            }
+            return new LigatureSubtable(index, marks, ligatures, ligatureArray, offsets);
+        }
+
+        /** Reads all anchors of a ligature once. Like those of the marks, they are not stored. */
+        private static void checkComponents(FontReader table, int classCount, LayoutBudget budget)
+                throws FontFormatException {
+            int count = table.readUInt16();
+            FontReader matrix = table.readSlice((long) count * classCount * 2, "component anchors");
+            budget.useBytes(table.position());
+            for (long i = (long) count * classCount; i > 0; i--) {
+                int offset = matrix.readUInt16();
+                if (offset != 0) {
+                    checkAnchor(table, offset, budget);
+                }
+            }
+        }
+
+        /** Tells whether marks after a glyph can belong to an earlier one, because it is a part of an expansion. */
+        boolean ignores(Run run, int index) {
+            return run.ligatureParts.get(index).isLaterPart()
+                    && ligatures.index(run.glyphIds[index]) == CoverageTable.NOT_COVERED;
+        }
+
+        /**
+         * Returns the anchors of a mark and a component of a ligature, or empty if this component has none for the
+         * class of the mark. No other component is tried then.
+         *
+         * @param markComponent number of the component that the mark belongs to, or 0 if it follows the ligature
+         */
+        Optional<MarkAttachment.Anchors> anchors(
+                int mark, int ligature, int markComponent, int lookup, boolean isExtension)
+                throws FontFormatException {
+            int offset = offsets.slice(2L * ligature, 2, "ligature offset").readUInt16();
+            if (offset == 0) {
+                return Optional.empty();
+            }
+            FontReader table = ligatureArray.sliceFrom(offset, "ligature");
+            int count = table.readUInt16();
+            if (count == 0) {
+                return Optional.empty();
+            }
+            int number = markComponent == 0 ? count : Math.min(markComponent, count);
+            int markClass = marks.classOf(mark);
+            int anchorOffset = table.slice(
+                    2 + 2 * ((long) (number - 1) * marks.classCount + markClass), 2, "component anchor").readUInt16();
+            return anchorOffset == 0 ? Optional.empty() : Optional.of(new MarkAttachment.Anchors(
+                    MarkAttachment.Anchor.read(table.sliceFrom(anchorOffset, "component anchor")),
+                    marks.anchor(mark), markClass, lookup, index, isExtension,
+                    Optional.of(new MarkAttachment.Component(number, count, markComponent))));
         }
     }
 }

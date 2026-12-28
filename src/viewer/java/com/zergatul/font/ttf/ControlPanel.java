@@ -709,7 +709,9 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         Theme.describe(attachMarks, "Attach marks to base glyphs",
                 "Place accents and other marks by the anchors of the GPOS mark feature for Latin. They have no width"
-                        + " then. This needs text with separate marks, such as e and U+0301");
+                        + " then. This needs text with separate marks, such as e and U+0301. In a ligature, a mark"
+                        + " stays at the character that it follows. Try f, U+0327 and i with standard ligatures in"
+                        + " Sans Serif Collection");
         attachMarks.addActionListener(_ -> {
             stackMarks.setEnabled(attachMarks.isSelected());
             settingsChanged();
@@ -1176,7 +1178,8 @@ final class ControlPanel extends JPanel implements Scrollable {
                     graphics.draw(new Line2D.Double(x - 12, y, x - 8, y + 4));
                 }
                 case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
-                case MARK_ATTACHMENTS -> TextPainter.paintAnchors(x - 4, y, x + 6, y, false, false, graphics);
+                case MARK_ATTACHMENTS -> TextPainter.paintAnchors(
+                        x - 4, y, x + 6, y, TextPainter.AnchorShape.DIAMOND, false, graphics);
                 case MISSING_GLYPHS, FALLBACK_GLYPHS -> {
                     graphics.setColor(new Color(
                             overlay.color.getRed(), overlay.color.getGreen(), overlay.color.getBlue(), 110));

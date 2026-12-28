@@ -75,6 +75,12 @@ final class RandomFont {
     /** Whether the feature for base glyphs can use them as well. */
     private boolean sharesStacks;
 
+    /** Whether marks are also attached to the components of ligatures. */
+    private boolean hasLigatureAnchors;
+
+    /** Whether ligatures are combined with others, so that no substitution can result in a mark. */
+    private boolean isNested;
+
     /** Whether lookups never skip any glyphs. */
     private boolean isUnfiltered;
 
@@ -297,20 +303,54 @@ final class RandomFont {
         return markFont(isLegacy, true);
     }
 
+    /**
+     * Creates a font like {@link #markFont(boolean)} or {@link #stackedMarkFont}, where many of the lookups for base
+     * glyphs attach marks to the components of ligatures instead. The first substitutions combine letters around marks.
+     *
+     * <p>In half of the fonts, later ones can use the results of others. HarfBuzz only knows the number of components
+     * in a part if its glyph is classified as a ligature, so these fonts classify all glyphs as such or as marks, and
+     * no substitution results in a mark. The other ones have any classes, but no ligatures of ligatures.
+     *
+     * <p>If the font has expansions, these come before or after the ligatures. Only letters are expanded, since
+     * HarfBuzz does not number the parts of a skipped mark.
+     */
+    byte[] ligatureMarkFont(boolean isLegacy, boolean hasStacks) {
+        hasLigatureAnchors = true;
+        return markFont(isLegacy, hasStacks);
+    }
+
     private byte[] markFont(boolean isLegacy, boolean hasStacks) {
         Map<String, byte[]> tables = commonTables();
         common = List.copyOf(glyphIds.subList(0, 8));
-        tables.put("GDEF", gdef(0, BASE, BASE, LIGATURE, MARK, MARK, MARK));
+        isNested = hasLigatureAnchors && random.nextBoolean();
+        tables.put("GDEF", isNested ? gdef(LIGATURE, LIGATURE, MARK, MARK)
+                : gdef(0, BASE, BASE, LIGATURE, MARK, MARK, MARK));
         List<String> tags = new ArrayList<>(FEATURES);
         tags.addAll(SMALL_CAPS);
-        boolean hasSequences = random.nextBoolean();
+        boolean hasSequences = hasLigatureAnchors ? random.nextInt(3) == 0 : random.nextBoolean();
         joinsLetters = hasSequences;
+        if (hasLigatureAnchors) {
+            common = commonGlyphsWithMarks();
+        }
         List<Object> substitutions = new ArrayList<>();
+        if (hasLigatureAnchors) {
+            substitutions.add(letterLigatures());
+            if (isNested) {
+                substitutions.add(letterLigatures());
+            }
+        }
         for (int i = 2 + random.nextInt(2); i > 0; i--) {
-            substitutions.add(substitutionLookup());
+            substitutions.add(!hasLigatureAnchors || isNested ? substitutionLookup()
+                    : lookup(1, filter(), List.of(singleSubstitutions())));
         }
         if (hasSequences) {
-            substitutions.add(sequenceLookup(true));
+            List<Integer> all = common;
+            if (hasLigatureAnchors) {
+                common = commonLetters();
+            }
+            boolean isFirst = hasLigatureAnchors && random.nextBoolean();
+            substitutions.add(isFirst ? 0 : substitutions.size(), sequenceLookup(true));
+            common = all;
         }
         tables.put("GSUB", gsub(substitutions, substitutions.size(), tags));
 
@@ -344,7 +384,8 @@ final class RandomFont {
                 positions.add(markLookup(6, marks, 1 + random.nextInt(3)));
             } else if (attachments.get(i) || random.nextInt(3) == 0) {
                 attachments.set(i);
-                positions.add(markLookup(4, marks, hasSequences ? 1 : 1 + random.nextInt(3)));
+                boolean isLigature = hasLigatureAnchors && random.nextInt(3) != 0;
+                positions.add(markLookup(isLigature ? 5 : 4, marks, hasSequences ? 1 : 1 + random.nextInt(3)));
             } else {
                 positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
             }
@@ -361,6 +402,12 @@ final class RandomFont {
         return unclassifiedMarkFont(false);
     }
 
+    /** Creates a font like {@link #unclassifiedMarkFont()}, which also has anchors for components of ligatures. */
+    byte[] unclassifiedLigatureMarkFont() {
+        hasLigatureAnchors = true;
+        return unclassifiedMarkFont(true);
+    }
+
     /** @param hasStacks whether marks are also attached to each other */
     byte[] unclassifiedMarkFont(boolean hasStacks) {
         characters = CHARACTERS.substring(0, CHARACTERS.length() - 10) + UNICODE_MARKS;
@@ -373,14 +420,16 @@ final class RandomFont {
         List<Object> positions = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             boolean isStack = hasStacks && i == 1; // at least one, just like for base glyphs
-            if (i > 0 && !isStack && random.nextBoolean()) {
+            boolean isLigature = hasLigatureAnchors && i == 2;
+            if (i > 0 && !isStack && !isLigature && random.nextBoolean()) {
                 attachments.clear(i);
                 positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
-            } else if (isStack || hasStacks && i > 0 && random.nextBoolean()) {
+            } else if (isStack || hasStacks && i > 0 && !isLigature && random.nextBoolean()) {
                 stacks.set(i);
                 positions.add(markLookup(6, new TreeSet<>(marks), 1 + random.nextInt(3)));
             } else {
-                positions.add(markLookup(4, new TreeSet<>(marks), 1 + random.nextInt(3)));
+                int type = isLigature || hasLigatureAnchors && random.nextBoolean() ? 5 : 4;
+                positions.add(markLookup(type, new TreeSet<>(marks), 1 + random.nextInt(3)));
             }
         }
         // The first lookup has every mark, because the anchors are all that the library knows about them.
@@ -404,7 +453,7 @@ final class RandomFont {
     }
 
     /**
-     * @param type  4 to attach them to base glyphs, or 6 for other marks
+     * @param type  4 to attach them to base glyphs, 5 to components of ligatures, or 6 to other marks
      * @param marks glyphs to choose from, can be empty
      */
     private byte[] markLookup(int type, TreeSet<Integer> marks, int count) {
@@ -430,12 +479,35 @@ final class RandomFont {
             }
             bases.addAll(marks);
         }
+        if (type == 5) {
+            bases.addAll(commonLetters());
+            List<Object> ligatureArray = new ArrayList<>(List.of(bases.size()));
+            bases.forEach(_ -> ligatureArray.add(components(classCount)));
+            return struct(1, coverage(marks), coverage(bases), classCount,
+                    struct(markArray.toArray()), struct(ligatureArray.toArray()));
+        }
         List<Object> baseArray = new ArrayList<>(List.of(bases.size()));
         for (int i = bases.size() * classCount; i > 0; i--) {
             baseArray.add(random.nextInt(4) == 0 ? (Object) 0 : anchor());
         }
         return struct(1, coverage(marks), coverage(bases), classCount,
                 struct(markArray.toArray()), struct(baseArray.toArray()));
+    }
+
+    /**
+     * Creates the anchors of a ligature. The number of its components is not related to any substitution, so it can be
+     * smaller or larger. In rare cases, there are none, or no table at all.
+     */
+    private Object components(int classCount) {
+        int count = pick(new int[] { 0, 1, 2, 2, 2, 3, 3, 3, 4, 4, 5, 6 });
+        if (count == 0 && random.nextBoolean()) {
+            return 0;
+        }
+        List<Object> table = new ArrayList<>(List.of(count));
+        for (int i = count * classCount; i > 0; i--) {
+            table.add(random.nextInt(4) == 0 ? (Object) 0 : anchor());
+        }
+        return struct(table.toArray());
     }
 
     /** Creates an anchor in any format. The contour point only matters for hinted glyphs, and there are no devices. */
@@ -646,7 +718,7 @@ final class RandomFont {
 
     private byte[] singleSubstitutions() {
         TreeSet<Integer> covered = commonGlyphs(3);
-        if (random.nextBoolean()) {
+        if (!isNested && random.nextBoolean()) {
             // The delta can be negative, but the results have to exist.
             int delta = random.nextInt(-covered.first(), NUM_GLYPHS - covered.last());
             return struct(1, coverage(covered), delta);
@@ -799,6 +871,33 @@ final class RandomFont {
         return common.get(random.nextInt(common.size()));
     }
 
+    private List<Integer> commonLetters() {
+        List<Integer> letters = common.stream().filter(glyph -> glyphClasses[glyph] != MARK).toList();
+        return letters.isEmpty() ? List.of(0) : letters;
+    }
+
+    /** Creates a lookup that combines letters, often to another common one, and skips some or all marks. */
+    private byte[] letterLigatures() {
+        List<Integer> letters = commonLetters();
+        List<Object> fields = new ArrayList<>(List.of(1, coverage(new TreeSet<>(letters)), letters.size()));
+        for (int i = 0; i < letters.size(); i++) {
+            int count = 1 + random.nextInt(3);
+            List<Object> set = new ArrayList<>(List.of(count));
+            for (int j = 0; j < count; j++) {
+                int components = pick(new int[] { 2, 2, 3, 4 });
+                int result = random.nextInt(4) == 0 ? result() : letters.get(random.nextInt(letters.size()));
+                List<Object> ligature = new ArrayList<>(List.of(result, components));
+                for (int k = 1; k < components; k++) {
+                    ligature.add(letters.get(random.nextInt(letters.size())));
+                }
+                set.add(struct(ligature.toArray()));
+            }
+            fields.add(struct(set.toArray()));
+        }
+        return lookup(4, new Filter(pick(new int[] { 8, 8, 8, 0x100, 0x200, 0x10 }), random.nextInt(2)),
+                List.of(struct(fields.toArray())));
+    }
+
     /** Returns the first of the common glyphs that is not a mark, or .notdef if all of them are. */
     private int commonLetter() {
         return common.stream().filter(glyph -> glyphClasses[glyph] != MARK).findFirst().orElse(0);
@@ -814,7 +913,8 @@ final class RandomFont {
 
     /** Often returns a glyph that later lookups can use again. */
     private int result() {
-        return random.nextBoolean() ? commonGlyph() : random.nextInt(NUM_GLYPHS);
+        int glyph = random.nextBoolean() ? commonGlyph() : random.nextInt(NUM_GLYPHS);
+        return isNested && glyphClasses[glyph] == MARK ? commonLetter() : glyph;
     }
 
     // Positioning

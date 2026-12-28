@@ -131,8 +131,17 @@ final class TestFont {
 
     /** Adds a standard ligature for Latin text. */
     TestFont ligature(int ligature, int... components) {
+        return ligature(0, ligature, components);
+    }
+
+    /** Adds a standard ligature for Latin text, which skips the marks between its components. */
+    TestFont ligatureAcrossMarks(int ligature, int... components) {
+        return ligature(8, ligature, components);
+    }
+
+    private TestFont ligature(int flags, int ligature, int... components) {
         int[] table = {
-                4, 0, 1, 8, // one subtable for ligatures
+                4, flags, 1, 8, // one subtable for ligatures
                 1, 8, 1, 14, // format 1 with one set
                 1, 1, components[0], 1, 4, ligature, components.length };
         int[] values = Arrays.copyOf(table, table.length + components.length - 1);
@@ -183,6 +192,29 @@ final class TestFont {
     /** Attaches a mark to another mark, or to the same one, in Latin text. This does not classify any glyphs. */
     TestFont stackedMark(int mark, int markX, int markY, int earlier, int earlierX, int earlierY) {
         return attach("mkmk", 6, mark, markX, markY, earlier, earlierX, earlierY);
+    }
+
+    /**
+     * Attaches a mark to the components of a ligature in Latin text, and classifies it as a mark.
+     *
+     * @param anchors X and Y coordinates of the anchor for each component
+     */
+    TestFont ligatureMark(int mark, int markX, int markY, int ligature, int... anchors) {
+        tables.put("GDEF", shorts(1, 0, 12, 0, 0, 0, 1, mark, 1, 3));
+        int count = anchors.length / 2;
+        int[] table = Arrays.copyOf(new int[] {
+                5, 0, 1, 8, // one subtable for marks and ligatures
+                1, 12, 18, 1, 24, 36, // format 1 with one class
+                1, 1, mark, 1, 1, ligature, // coverage tables
+                1, 0, 6, 1, markX, markY, // one mark with its class and anchor
+                1, 4, count }, 25 + 4 * count); // one ligature with an offset for each component, and their anchors
+        for (int i = 0; i < count; i++) {
+            table[25 + i] = 2 + 2 * count + 6 * i;
+            table[25 + count + 3 * i] = 1;
+            table[26 + count + 3 * i] = anchors[2 * i];
+            table[27 + count + 3 * i] = anchors[2 * i + 1];
+        }
+        return feature("GPOS", positions, "mark", shorts(table));
     }
 
     private TestFont attach(String tag, int type, int mark, int markX, int markY, int base, int baseX, int baseY) {

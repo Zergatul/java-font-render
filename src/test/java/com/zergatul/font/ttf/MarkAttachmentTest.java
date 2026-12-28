@@ -326,14 +326,7 @@ class MarkAttachmentTest {
         byte[] markCoverage = coverage(Arrays.stream(marks).mapToInt(mark -> mark[0]).toArray());
         byte[] baseCoverage = coverage(Arrays.stream(bases).mapToInt(Base::glyphId).toArray());
 
-        Data markArray = new Data().int16(marks.length);
-        ByteArrayOutputStream markAnchors = new ByteArrayOutputStream();
-        for (int[] mark : marks) {
-            markArray.int16(mark[1]).int16(2 + 4 * marks.length + markAnchors.size());
-            markAnchors.writeBytes(anchor(anchorFormat, mark[2], mark[3]));
-        }
-        markArray.bytes(markAnchors.toByteArray());
-
+        byte[] markArray = markArray(anchorFormat, marks);
         Data baseArray = new Data().int16(bases.length);
         ByteArrayOutputStream baseAnchors = new ByteArrayOutputStream();
         for (Base base : bases) {
@@ -351,12 +344,22 @@ class MarkAttachmentTest {
 
         int offset = 12;
         Data table = new Data().int16(1).int16(offset).int16(offset += markCoverage.length).int16(classCount)
-                .int16(offset += baseCoverage.length).int16(offset + markArray.toArray().length);
-        return table.bytes(markCoverage).bytes(baseCoverage).bytes(markArray.toArray()).bytes(baseArray.toArray())
+                .int16(offset += baseCoverage.length).int16(offset + markArray.length);
+        return table.bytes(markCoverage).bytes(baseCoverage).bytes(markArray).bytes(baseArray.toArray())
                 .toArray();
     }
 
-    private static byte[] anchor(int format, int x, int y) {
+    static byte[] markArray(int anchorFormat, int[][] marks) {
+        Data markArray = new Data().int16(marks.length);
+        ByteArrayOutputStream anchors = new ByteArrayOutputStream();
+        for (int[] mark : marks) {
+            markArray.int16(mark[1]).int16(2 + 4 * marks.length + anchors.size());
+            anchors.writeBytes(anchor(anchorFormat, mark[2], mark[3]));
+        }
+        return markArray.bytes(anchors.toByteArray()).toArray();
+    }
+
+    static byte[] anchor(int format, int x, int y) {
         Data anchor = new Data().int16(format).int16(x).int16(y);
         return switch (format) {
             case 2 -> anchor.int16(0xFFFF).toArray(); // no such contour point

@@ -13,6 +13,7 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
@@ -195,7 +196,94 @@ class MarkRenderTest {
                 render, OptionalInt.of(1000), new Viewport(1, 0, 120)));
     }
 
+    // Marks on components of ligatures
+
+    @Test
+    void marksAreDrawnAtTheirComponents() throws FontFormatException {
+        ViewerFont font = font(ligatureMarks());
+        RenderSettings settings = ligatureSettings(MarkPositioning.GPOS);
+        // The ligature is a square from (0, 0) to (5, -5). Its first anchor is one pixel to the right, the second four.
+        TextRender first = font.renderText("s\u0301s", settings);
+        TextRender last = font.renderText("ss\u0301", settings);
+        assertEquals(2, first.glyphs().size());
+        assertEquals(Optional.of(new PixelBounds(-1.5, -11, 5, 0)), first.ink());
+        assertEquals(Optional.of(new PixelBounds(0, -11, 6.5, 0)), last.ink());
+        assertEquals(OptionalInt.of(1), first.glyphAt(-1, -8));
+        assertEquals(OptionalInt.of(1), last.glyphAt(6, -8));
+        assertEquals(6, first.logical().right());
+    }
+
+    @Test
+    void explainsTheComponentsOfMarks() throws FontFormatException {
+        ViewerFont font = font(ligatureMarks());
+        RenderSettings settings = ligatureSettings(MarkPositioning.GPOS);
+        TextRender render = font.renderText("s\u0301s\u0301", settings);
+        assertEquals("2 of 2 marks attached (GPOS), 2 of them to components of ligatures.", MarkText.summary(render));
+        assertEquals("1 of 1 mark attached (GPOS), 1 of them to a component of a ligature.",
+                MarkText.summary(font.renderText("ss\u0301", settings)));
+        assertEquals(Optional.of("""
+                2 marks attached.
+                Component 1:  U+0301
+                Component 2:  U+0301"""), MarkText.details(render, 0));
+        assertEquals(Optional.of("""
+                Attached to ss, glyph 1 of 3.
+                Component 1 of 2 (s), which the mark follows in the text.
+                Anchors:  component (100, 800), mark (350, −10)
+                Mark class 0, GPOS lookup 0, subtable 0"""), MarkText.details(render, 1));
+        String details = MarkText.details(render, 2).orElseThrow();
+        assertTrue(details.contains(
+                "\nComponent 2 of 2, the last one, because the mark follows the whole glyph.\n"), details);
+
+        // The ligature has three characters, but the font has only two components.
+        TextRender fewer = font(new TestFont().ligatureAcrossMarks(0, EMPTY, EMPTY, EMPTY, EMPTY)
+                .ligatureMark(SQUARE, 350, -10, 0, 100, 800, 400, 800)).renderText("sss\u0301s", settings);
+        details = MarkText.details(fewer, 1).orElseThrow();
+        assertTrue(details.contains(
+                "\nComponent 2 of 2, the last one with anchors. The mark follows number 3 (s).\n"), details);
+    }
+
+    @Test
+    void explainsBothKindsOfAttachments() throws FontFormatException {
+        TextRender render = font(ligatureMarks().stackedMark(SQUARE, 300, -290, SQUARE, 400, 310))
+                .renderText("s\u0301\u0301s", ligatureSettings(MarkPositioning.GPOS_STACKED));
+        assertEquals("2 of 2 marks attached (GPOS), 1 of them to a component of a ligature,"
+                + " 1 of them to another mark.", MarkText.summary(render));
+        assertEquals(Optional.of("2 marks attached, 1 of them to another mark.\nComponent 1:  U+0301"),
+                MarkText.details(render, 0));
+    }
+
+    @Test
+    void listsOfComponentsAreShortened() throws FontFormatException {
+        int count = 9;
+        int[] components = new int[count];
+        Arrays.fill(components, EMPTY);
+        int[] anchors = new int[2 * count];
+        for (int i = 0; i < count; i++) {
+            anchors[2 * i] = 60 * i;
+            anchors[2 * i + 1] = 800;
+        }
+        TextRender render = font(new TestFont().ligatureAcrossMarks(0, components)
+                .ligatureMark(SQUARE, 350, -10, 0, anchors)).renderText(
+                        "s" + "\u0301".repeat(6) + "s\u0301".repeat(count - 1), ligatureSettings(MarkPositioning.GPOS));
+        String details = MarkText.details(render, 0).orElseThrow();
+        assertEquals(List.of("14 marks attached.", "Component 1:  U+0301, U+0301, U+0301, U+0301 and 2 more",
+                "Component 2:  U+0301", "Component 3:  U+0301", "Component 4:  U+0301", "Component 5:  U+0301",
+                "Component 6:  U+0301", "… and 3 more"), details.lines().toList());
+    }
+
     // Side panel
+
+    @Test
+    void showsTheComponentOfTheSelectedMark() throws FontFormatException {
+        ControlPanel panel = panel(new ArrayList<>());
+        panel.setMode(ViewMode.TEXT);
+        panel.showLineGlyph(font(ligatureMarks()).renderText("s\u0301s", ligatureSettings(MarkPositioning.GPOS)),
+                OptionalInt.of(1));
+        List<String> texts = components(panel, JTextArea.class).stream().map(JTextArea::getText).toList();
+        assertTrue(texts.contains("1 of 1 mark attached (GPOS), 1 of them to a component of a ligature."),
+                texts.toString());
+        assertTrue(texts.stream().anyMatch(text -> text.contains("\nComponent 1 of 2 (s), which")), texts.toString());
+    }
 
     @Test
     void marksAreAnOptionOfTextLines() throws FontFormatException {
@@ -339,7 +427,67 @@ class MarkRenderTest {
         assertTrue(count(paint(render, OptionalInt.of(20), viewport), color) > 0);
     }
 
+    /** Two marks on the same component share its number. They tell the components apart without any selection. */
+    @Test
+    void componentsAreNumbered() throws FontFormatException {
+        ViewerFont font = font(ligatureMarks());
+        RenderSettings settings = ligatureSettings(MarkPositioning.GPOS);
+        Viewport viewport = new Viewport(16, 60, 200);
+        int color = Overlay.MARK_ATTACHMENTS.color.getRGB();
+        int firstX = (int) viewport.toScreenX(1);
+        int lastX = (int) viewport.toScreenX(4);
+        int y = (int) viewport.toScreenY(-8);
+        for (OptionalInt selected : List.of(OptionalInt.empty(), OptionalInt.of(0), OptionalInt.of(1))) {
+            BufferedImage first = paint(font.renderText("s\u0301s", settings), selected, viewport);
+            BufferedImage last = paint(font.renderText("ss\u0301", settings), selected, viewport);
+            assertTrue(count(first, color, firstX, y) > 0);
+            assertTrue(count(last, color, lastX, y) > 0);
+            assertTrue(count(first, color, firstX + 12, y - 6, 20, 13) > 5);
+            assertTrue(count(last, color, lastX + 12, y - 6, 20, 13) > 5);
+            assertEquals(0, count(first, color, lastX + 12, y - 6, 20, 13));
+        }
+        // No number next to the anchor of a base glyph
+        BufferedImage base = paint(font(new TestFont().ligatureAcrossMarks(0, EMPTY, EMPTY)
+                .mark(SQUARE, 350, -10, 0, 100, 800)).renderText("s\u0301s", settings), OptionalInt.empty(), viewport);
+        assertTrue(count(base, color, firstX, y) > 0);
+        assertEquals(0, count(base, color, firstX + 12, y - 6, 20, 13));
+    }
+
+    /** The anchors remain visible longer than their numbers. */
+    @Test
+    void crowdedNumbersAreHidden() throws FontFormatException {
+        TextRender render = font(ligatureMarks()).renderText(
+                "s\u0301s\u0301".repeat(TextRender.MAX_LENGTH / 4), ligatureSettings(MarkPositioning.GPOS));
+        int color = Overlay.MARK_ATTACHMENTS.color.getRGB();
+        assertEquals(0, count(paint(render, OptionalInt.empty(), new Viewport(1, 0, 120)), color));
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            for (int selected = 0; selected < 30; selected++) {
+                Viewport viewport = new Viewport(1, 0, 120);
+                assertTrue(count(paint(render, OptionalInt.of(selected), viewport), color) > 0);
+                assertTrue(MarkText.details(render, selected).isPresent());
+            }
+        });
+        // 24 pixels for each ligature, with an anchor above its right end and nothing else to the right of it
+        TextRender last = font(ligatureMarks()).renderText(
+                "ss\u0301".repeat(20), ligatureSettings(MarkPositioning.GPOS));
+        BufferedImage anchors = paint(last, OptionalInt.empty(), new Viewport(4, 0, 120));
+        assertTrue(count(anchors, color, 16, 88) > 0);
+        assertEquals(0, count(anchors, color, 25, 82, 8, 13));
+        assertTrue(count(paint(last, OptionalInt.of(0), new Viewport(4, 0, 120)), color, 28, 82, 8, 13) > 0);
+    }
+
     // Helpers
+
+    /** Combines two empty glyphs into the first square, which has an anchor for each of them. */
+    private static TestFont ligatureMarks() {
+        return new TestFont().ligatureAcrossMarks(0, EMPTY, EMPTY)
+                .ligatureMark(SQUARE, 350, -10, 0, 100, 800, 400, 800);
+    }
+
+    private static RenderSettings ligatureSettings(MarkPositioning marks) {
+        return new RenderSettings(10, 4, 4, 1, 0, 0, Kerning.NONE, Substitutions.STANDARD, marks,
+                new Coloring(false, 0xFF102030, 0, 0));
+    }
 
     /** Attaches the square to the empty glyph. */
     private static TestFont marks() {

@@ -26,15 +26,16 @@ final class SubstitutionBuffer {
      * @param ligature       number of the ligature that the glyph is or belongs to, or 0 if there is none
      * @param component      number of the component that the glyph belongs to, or 0 for the ligature itself
      * @param componentCount number of components of a ligature, or 1 for any other glyph
+     * @param isLaterPart    see {@link LigaturePart#isLaterPart()}
      */
-    private record Item(int glyphId, int ligature, int component, int componentCount) {
+    private record Item(int glyphId, int ligature, int component, int componentCount, boolean isLaterPart) {
 
         boolean belongsToComponent() {
             return ligature != 0 && component != 0;
         }
 
         Item withGlyph(int glyphId) {
-            return new Item(glyphId, ligature, component, componentCount);
+            return new Item(glyphId, ligature, component, componentCount, isLaterPart);
         }
 
         /**
@@ -45,7 +46,21 @@ final class SubstitutionBuffer {
          */
         Item moveTo(int ligature, int before, int count) {
             int component = this.component == 0 ? count : Math.min(this.component, count);
-            return new Item(glyphId, ligature, before + component, 1);
+            return new Item(glyphId, ligature, before + component, 1, isLaterPart);
+        }
+
+        /**
+         * Returns the number of components that the glyph adds behind others in a ligature. All parts of an expanded
+         * glyph belong to the component of the first one, so that the numbers do not depend on the expansion. HarfBuzz
+         * does the same.
+         */
+        int addedComponents() {
+            return isLaterPart ? 0 : componentCount;
+        }
+
+        LigaturePart ligaturePart() {
+            return ligature != 0 || isLaterPart
+                    ? new LigaturePart(ligature, component, isLaterPart) : LigaturePart.NONE;
         }
     }
 
@@ -100,7 +115,7 @@ final class SubstitutionBuffer {
         parents = new int[positionCount];
         sources = new int[positionCount];
         for (int i = 0; i < size; i++) {
-            items[i] = new Item(glyphs.get(i).glyphId(), 0, 0, 1);
+            items[i] = new Item(glyphs.get(i).glyphId(), 0, 0, 1, false);
             next[i] = i + 1;
             previous[i + 1] = i;
             sources[i] = i;
@@ -135,8 +150,7 @@ final class SubstitutionBuffer {
             boolean isExpanded = !shared.isEmpty()
                     && own.stream().anyMatch(character -> shared.contains(character.textIndex()));
             Item item = items[position];
-            glyphs.add(new SubstitutedGlyph(item.glyphId, own, isExpanded, item.ligature == 0
-                    ? LigaturePart.NONE : new LigaturePart(item.ligature, item.component)));
+            glyphs.add(new SubstitutedGlyph(item.glyphId, own, isExpanded, item.ligaturePart()));
         }
         return Optional.of(List.copyOf(glyphs));
     }
@@ -434,13 +448,15 @@ final class SubstitutionBuffer {
             Item item = items[position];
             // The existing marks follow the last output, so only it needs the original component numbers.
             // Copying the full count to every part would double it each time two parts are rejoined.
-            Item earlier = new Item(glyphIds[0], item.ligature, item.component, 1);
+            Item earlier = new Item(glyphIds[0], item.ligature, item.component, 1, item.isLaterPart);
             items[position] = earlier;
+            boolean isLigature = item.ligature != 0 && item.component == 0;
             int last = position;
             int following = next[position];
             for (int i = 1; i <= added; i++) {
                 int current = positionCount++;
-                items[current] = (i == added ? item : earlier).withGlyph(glyphIds[i]);
+                items[current] = new Item(glyphIds[i], item.ligature, item.component,
+                        i == added ? item.componentCount : 1, !isLigature);
                 parents[current] = position;
                 sources[current] = sources[position];
                 next[last] = current;
@@ -451,7 +467,7 @@ final class SubstitutionBuffer {
             previous[following] = last;
             size += added;
             // Marks of the ligature follow the last part.
-            if (item.ligature != 0 && item.component == 0 && ligaturePositions[item.ligature] == position) {
+            if (isLigature && ligaturePositions[item.ligature] == position) {
                 ligaturePositions[item.ligature] = last;
             }
         }
@@ -479,15 +495,17 @@ final class SubstitutionBuffer {
             Item last = first;
             int lastPosition = position;
             int before = 0; // number of components before the last part
+            int lastCount = first.componentCount; // number of those that the last part adds
             for (int i = 1; i < length; i++) {
                 int part = after.find(i);
                 if (isLigature) {
                     for (int j = next[lastPosition]; j != part; j = next[j]) {
-                        items[j] = items[j].moveTo(ligature, before, last.componentCount);
+                        items[j] = items[j].moveTo(ligature, before, lastCount);
                     }
                 }
-                before += last.componentCount;
+                before += lastCount;
                 last = items[part];
+                lastCount = last.addedComponents();
                 lastPosition = part;
                 remove(part);
             }
@@ -497,14 +515,15 @@ final class SubstitutionBuffer {
                     if (items[j].ligature != last.ligature || items[j].component == 0) {
                         break;
                     }
-                    items[j] = items[j].moveTo(ligature, before, last.componentCount);
+                    items[j] = items[j].moveTo(ligature, before, lastCount);
                 }
             }
             if (isLigature) {
-                items[position] = new Item(glyphId, ligature, 0, before + last.componentCount);
+                items[position] = new Item(glyphId, ligature, 0, before + lastCount, false);
                 ligaturePositions[ligature] = position;
             } else {
-                items[position] = first.withGlyph(glyphId);
+                items[position] = new Item(
+                        glyphId, first.ligature, first.component, first.componentCount, false);
             }
         }
 

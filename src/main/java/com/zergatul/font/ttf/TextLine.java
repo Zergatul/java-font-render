@@ -23,9 +23,9 @@ import java.util.function.Consumer;
  * characters are treated like any others. They also separate the glyphs around them for substitutions and kerning,
  * except where a lookup of the font skips them.
  *
- * <p>If {@link MarkPositioning} is enabled, combining marks are attached to the glyph that they belong to, or also to
- * each other, and do not take up any space. The text is never normalized, so a letter and its accent stay two characters
- * with a glyph each, even if the font also has a single one for both.
+ * <p>If {@link MarkPositioning} is enabled, combining marks are attached to the glyph or the component of a ligature
+ * that they belong to, or also to each other, and do not take up any space. The text is never normalized, so a letter
+ * and its accent stay two characters with a glyph each, even if the font also has a single one for both.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
@@ -96,7 +96,8 @@ final class TextLine {
      * @param isZeroWidthMark whether the glyph is a mark that takes up no space, regardless of its advance width. This
      *                     needs {@link MarkPositioning}, but the mark is not necessarily attached. It has neither
      *                     kerning nor any other adjustment of its advance.
-     * @param attachment   attachment to a base glyph or an earlier mark, or empty if there is none
+     * @param attachment   attachment to a base glyph, a component of a ligature or an earlier mark, or empty if there
+     *                     is none
      */
     record LineGlyph(
             Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, GlyphOutline outline,
@@ -332,6 +333,11 @@ final class TextLine {
      * origin then stays at the pen position, which is behind the base glyph. An attached mark follows all horizontal
      * adjustments of its base glyph, but only those vertical ones that come before the attachment, as in HarfBuzz.
      *
+     * <p>A ligature can have anchors for each of its components. A mark that was between its characters belongs to the
+     * component that it followed, and a mark behind it to the last one, see {@link MarkAttachment.Component}. This also
+     * applies to a ligature that is a single character in the text. If the font has anchors for the ligature as a base
+     * glyph as well, the later lookup decides.
+     *
      * <p>With {@link MarkPositioning#GPOS_STACKED}, a mark can also be attached to the mark before it, except for those
      * that the lookup skips. If the font has anchors for both kinds of attachments, the later lookup decides, which is
      * usually the one for marks. A mark follows the other one like a base glyph. If this one is not attached itself,
@@ -385,9 +391,9 @@ final class TextLine {
             int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
             MarkPositioning mode = source.marks();
             BitSet parts = mode == MarkPositioning.NONE ? new BitSet() : continuations(resolved.glyphs());
-            List<LigaturePart> ligatureParts = mode == MarkPositioning.GPOS_STACKED
-                    ? resolved.glyphs().stream().map(SubstitutedGlyph::ligaturePart).toList()
-                    : Collections.nCopies(glyphIds.length, LigaturePart.NONE);
+            List<LigaturePart> ligatureParts = mode == MarkPositioning.NONE
+                    ? Collections.nCopies(glyphIds.length, LigaturePart.NONE)
+                    : resolved.glyphs().stream().map(SubstitutedGlyph::ligaturePart).toList();
             GposPositioning.Adjustments adjustments = source.adjustments(glyphIds, parts, ligatureParts,
                     start == 0 ? trace : pair -> trace.accept(pair.shift(start)));
             Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),

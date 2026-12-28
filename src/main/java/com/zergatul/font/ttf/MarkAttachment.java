@@ -1,10 +1,12 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
+
 /**
- * How a mark is attached to its base glyph, or to another mark with {@link MarkPositioning#GPOS_STACKED}. The mark is
- * moved so that both anchors are at the same place. If later lookups move the mark again, or the other glyph up or
- * down, the anchors are apart by exactly this distance. Several marks can be attached to the same glyph, and do not
- * take each other into account.
+ * How a mark is attached to its base glyph, to a component of a ligature, or to another mark with
+ * {@link MarkPositioning#GPOS_STACKED}. The mark is moved so that both anchors are at the same place. If later lookups
+ * move the mark again, or the other glyph up or down, the anchors are apart by exactly this distance. Several marks can
+ * be attached to the same glyph, and do not take each other into account.
  *
  * <p>Marks that are attached to each other form a chain. It leads to a base glyph, or to a mark that is not attached.
  * The glyph with the given index is a mark if {@link TextLine.LineGlyph#isZeroWidthMark()} is true for it.
@@ -50,6 +52,27 @@ record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement)
      * @param lookup      index in the lookup list
      * @param subtable    index in the lookup
      * @param isExtension whether the lookup refers to its subtables through extensions
+     * @param component   part of a ligature that the anchor belongs to, or empty if the lookup does not treat the other
+     *                    glyph as a ligature. This can also be the case for a glyph that stands for several characters.
      */
-    record Anchors(Anchor base, Anchor mark, int markClass, int lookup, int subtable, boolean isExtension) {}
+    record Anchors(
+            Anchor base, Anchor mark, int markClass, int lookup, int subtable, boolean isExtension,
+            Optional<Component> component) {
+
+        /** Creates the anchors of a mark and a glyph without components. */
+        Anchors(Anchor base, Anchor mark, int markClass, int lookup, int subtable, boolean isExtension) {
+            this(base, mark, markClass, lookup, subtable, isExtension, Optional.empty());
+        }
+    }
+
+    /**
+     * Component of a ligature that was chosen for a mark. The numbers start at 1, in the order of the text.
+     *
+     * @param number     component with the anchor
+     * @param count      number of components that have anchors in the subtable. It should be that of the ligature, but
+     *                   the font can also have a different one.
+     * @param markNumber component that the mark followed in the text, or 0 if the ligature did not skip it. In that
+     *                   case, or if the subtable has fewer components, the last one is used.
+     */
+    record Component(int number, int count, int markNumber) {}
 }

@@ -17,6 +17,7 @@ import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -53,8 +54,21 @@ final class TextPainter extends CanvasPainter {
     /** Smallest average distance on the screen between base glyphs with anchors. */
     private static final double MIN_ANCHOR_SPACING = 12;
 
+    /** The same for ligatures with numbers of components. These need more room, but the anchors do not need them. */
+    private static final double MIN_COMPONENT_SPACING = 48;
+
     /** How far lines continue outside of the canvas. Dashes of an entire long line could take seconds to paint. */
     private static final int CLIP_MARGIN = 8;
+
+    /** Shapes of the anchors, which tell what a mark is attached to. */
+    enum AnchorShape {
+        /** A base glyph. */
+        DIAMOND,
+        /** A component of a ligature. */
+        TRIANGLE,
+        /** Another mark. */
+        SQUARE
+    }
 
     private final TextScene scene;
     private final TextRender render;
@@ -354,14 +368,46 @@ final class TextPainter extends CanvasPainter {
         if (isCrowded(MIN_ANCHOR_SPACING, (int) marks.stream().mapToInt(i -> roots[i]).distinct().count())) {
             hiddenDetails.add("mark attachments");
         } else {
-            paintAttachments(marks.stream().filter(i -> !selected.get(i)).toList(), false);
+            List<Integer> others = marks.stream().filter(i -> !selected.get(i)).toList();
+            paintAttachments(others, false);
+            List<Integer> numbered = others.stream().filter(i -> componentOf(i).isPresent()).toList();
+            if (isCrowded(MIN_COMPONENT_SPACING, (int) numbered.stream().mapToInt(this::baseOf).distinct().count())) {
+                hiddenDetails.add("component numbers");
+            } else {
+                paintComponents(numbered);
+            }
         }
-        paintAttachments(marks.stream().filter(selected::get).toList(), true);
+        List<Integer> own = marks.stream().filter(selected::get).toList();
+        paintAttachments(own, true);
+        paintComponents(own.stream().filter(i -> componentOf(i).isPresent()).toList());
     }
 
     private void paintAttachments(List<Integer> marks, boolean isSelected) {
         marks.forEach(i -> paintChain(i, isSelected)); // below all of the anchors
         marks.forEach(i -> paintAttachment(i, isSelected));
+    }
+
+    /**
+     * Paints the number of the component next to each anchor of a ligature, such as "1/2". Marks can share an anchor,
+     * so the same number is only painted once at each position.
+     */
+    private void paintComponents(List<Integer> marks) {
+        int ascent = graphics.getFontMetrics(TAG_FONT).getAscent();
+        Set<String> painted = new HashSet<>();
+        for (int mark : marks) {
+            MarkAttachment.Component component = componentOf(mark).orElseThrow();
+            Point2D anchor = anchorOf(
+                    baseOf(mark), render.glyphs().get(mark).glyph().attachment().orElseThrow().anchors().base(), false);
+            String text = component.number() + "/" + component.count();
+            if (painted.add(text + " " + Math.round(anchor.getX()) + " " + Math.round(anchor.getY()))) {
+                paintTag(text, Overlay.MARK_ATTACHMENTS.color, anchor.getX() + 13, anchor.getY() + ascent / 2.0 - 1,
+                        false);
+            }
+        }
+    }
+
+    private Optional<MarkAttachment.Component> componentOf(int mark) {
+        return render.glyphs().get(mark).glyph().attachment().orElseThrow().anchors().component();
     }
 
     private int baseOf(int mark) {
@@ -407,9 +453,9 @@ final class TextPainter extends CanvasPainter {
         // Where the glyphs are drawn. Snapping can move the anchors apart, just like later lookups.
         Point2D base = anchorOf(baseOf(mark), anchors.base(), isSelected);
         Point2D attached = anchorOf(mark, anchors.mark(), isSelected);
-        paintAnchors(
-                base.getX(), base.getY(), attached.getX(), attached.getY(), render.isStacked(mark), isSelected,
-                graphics);
+        AnchorShape shape = render.isStacked(mark) ? AnchorShape.SQUARE
+                : anchors.component().isPresent() ? AnchorShape.TRIANGLE : AnchorShape.DIAMOND;
+        paintAnchors(base.getX(), base.getY(), attached.getX(), attached.getY(), shape, isSelected, graphics);
     }
 
     /** Returns the position of an anchor on the screen, and can connect it to the origin of its glyph. */
@@ -433,36 +479,42 @@ final class TextPainter extends CanvasPainter {
     }
 
     /**
-     * Paints a hollow diamond at the anchor of a base glyph and a filled one at that of a mark. If both glyphs are
-     * marks, these are squares instead. The legend uses the same markers.
+     * Paints a hollow shape at the anchor that a mark is attached to, and a filled one at that of the mark itself. The
+     * legend uses the same markers.
      */
     static void paintAnchors(
-            double baseX, double baseY, double markX, double markY, boolean isStacked, boolean isLarge,
+            double baseX, double baseY, double markX, double markY, AnchorShape shape, boolean isLarge,
             Graphics2D graphics) {
         double size = isLarge ? 7 : 5;
         graphics.setColor(Color.WHITE);
-        graphics.fill(anchor(baseX, baseY, size + 1.5, isStacked));
-        graphics.fill(anchor(markX, markY, size / 2 + 1.5, isStacked));
+        graphics.fill(anchor(baseX, baseY, size + 1.5, shape));
+        graphics.fill(anchor(markX, markY, size / 2 + 1.5, shape));
         graphics.setColor(Overlay.MARK_ATTACHMENTS.color);
         graphics.setStroke(new BasicStroke(isLarge ? 2 : 1.5f));
-        graphics.draw(anchor(baseX, baseY, size, isStacked));
+        graphics.draw(anchor(baseX, baseY, size, shape));
         graphics.draw(new Line2D.Double(baseX, baseY, markX, markY));
-        graphics.fill(anchor(markX, markY, size / 2, isStacked));
+        graphics.fill(anchor(markX, markY, size / 2, shape));
     }
 
-    private static Shape anchor(double x, double y, double radius, boolean isSquare) {
-        double side = 1.6 * radius; // about as large as the diamond
-        return isSquare ? new Rectangle2D.Double(x - side / 2, y - side / 2, side, side) : diamond(x, y, radius);
+    /** Returns shapes of about the same size, whose center is the anchor. */
+    private static Shape anchor(double x, double y, double radius, AnchorShape shape) {
+        double half = 0.8 * radius;
+        return switch (shape) {
+            case DIAMOND -> polygon(x, y - radius, x + radius, y, x, y + radius, x - radius, y);
+            case TRIANGLE -> polygon(x, y - 1.2 * radius, x + 1.1 * radius, y + 0.7 * radius,
+                    x - 1.1 * radius, y + 0.7 * radius);
+            case SQUARE -> new Rectangle2D.Double(x - half, y - half, 2 * half, 2 * half);
+        };
     }
 
-    private static Shape diamond(double x, double y, double radius) {
-        Path2D diamond = new Path2D.Double();
-        diamond.moveTo(x, y - radius);
-        diamond.lineTo(x + radius, y);
-        diamond.lineTo(x, y + radius);
-        diamond.lineTo(x - radius, y);
-        diamond.closePath();
-        return diamond;
+    private static Shape polygon(double... points) {
+        Path2D polygon = new Path2D.Double();
+        polygon.moveTo(points[0], points[1]);
+        for (int i = 2; i < points.length; i += 2) {
+            polygon.lineTo(points[i], points[i + 1]);
+        }
+        polygon.closePath();
+        return polygon;
     }
 
     // Kerning pair
