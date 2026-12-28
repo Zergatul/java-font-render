@@ -140,6 +140,14 @@ final class FontFace {
     }
 
     /**
+     * Tells whether lines can be laid out with this face, which takes TrueType outlines and horizontal metrics. Single
+     * glyphs can still be malformed.
+     */
+    boolean supportsTextLines() {
+        return glyf.isPresent() && hmtx.isPresent();
+    }
+
+    /**
      * Tells whether the font has pairs in a usable legacy {@code kern} table. Kerning in {@code GPOS} does not count,
      * see {@link #gposKerning}.
      */

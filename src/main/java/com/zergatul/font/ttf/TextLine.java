@@ -2,7 +2,9 @@ package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -11,42 +13,63 @@ import java.util.function.Consumer;
  * A single line of text laid out from left to right, not yet placed on a canvas.
  *
  * <p>Every code point becomes one glyph, in the order of the text. Each glyph starts where the advance width of the
- * previous one ends, moved by kerning if it is enabled. There is no shaping, bidirectional reordering or font fallback,
- * so scripts that need them are not displayed properly. Combining marks and invisible format characters are treated
- * like any others. They also separate the glyphs around them for kerning, except where a lookup in {@code GPOS} skips
- * them.
+ * previous one ends, moved by kerning if it is enabled. There is no shaping or bidirectional reordering, so scripts
+ * that need them are not displayed properly. Combining marks and invisible format characters are treated like any
+ * others. They also separate the glyphs around them for kerning, except where a lookup in {@code GPOS} skips them.
  *
- * <p>The pen is tracked in whole font units, which are scaled only once for each position. Neither rounding errors
- * nor positioning on the pixel grid accumulate along the line.
+ * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
+ * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
+ * is kerned on its own, so there is no kerning between different fonts.
+ *
+ * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
+ * rounding errors nor positioning on the pixel grid accumulate along it.
  */
 final class TextLine {
 
     /**
-     * One glyph of the line in font units.
+     * Consecutive glyphs of the same font. A line in a single font has one run, or none if it is empty.
      *
+     * @param font    the primary font of the line or one from its fallback, at the same size in pixels per em
+     * @param kerning source of the kerning that was used. It depends only on the font, see {@link TextLine#kerning()}.
+     * @param start   index of the first glyph in the line
+     * @param end     index after the last glyph
+     * @param x       distance in pixels from the start of the line to the start of the run, not rounded
+     */
+    record Run(ScaledFont font, Kerning kerning, int start, int end, double x) {}
+
+    /**
+     * One glyph of the line in units of its own font.
+     *
+     * @param run          run that the glyph belongs to
      * @param codePoint    code point from the text, or the value of an unpaired surrogate
      * @param textIndex    index of the first UTF-16 code unit of the code point in the text
-     * @param glyphId      0 (.notdef) if the font does not have the character
+     * @param glyphId      0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing
-     * @param x            distance from the start of the line to the pen position of the glyph, negative if kerning
+     * @param x            distance from the start of the run to the pen position of the glyph, negative if kerning
      *                     moves it there
      * @param advanceWidth advance width from the font without any adjustments, can be 0
      * @param kerning      adjustment of the distance to the next pen position, negative if the glyphs move closer
-     *                     together. For the last glyph, it can only differ from 0 if it comes from {@code GPOS}.
+     *                     together. For the last glyph of a run, it can only differ from 0 if it comes from
+     *                     {@code GPOS}.
      * @param xPlacement   distance from the pen position to the glyph origin, positive to the right. It does not affect
      *                     other glyphs. Only {@code GPOS} can make it differ from 0.
      * @param yPlacement   distance from the baseline to the glyph origin, positive up, otherwise like xPlacement
      */
     record LineGlyph(
-            int codePoint, int textIndex, int glyphId, GlyphOutline outline, long x, int advanceWidth, int kerning,
-            int xPlacement, int yPlacement) {
+            Run run, int codePoint, int textIndex, int glyphId, GlyphOutline outline, long x, int advanceWidth,
+            int kerning, int xPlacement, int yPlacement) {
 
-        /** Returns the distance to the next pen position or the end of the line. Kerning can make it negative. */
+        /** Returns the font that the glyph comes from. All measurements of the glyph are in its units. */
+        ScaledFont font() {
+            return run.font();
+        }
+
+        /** Returns the distance to the next pen position or the end of the run. Kerning can make it negative. */
         long advance() {
             return (long) advanceWidth + kerning;
         }
 
-        /** Returns the distance from the start of the line to the origin that the outline is relative to. */
+        /** Returns the distance from the start of the run to the origin that the outline is relative to. */
         long originX() {
             return x + xPlacement;
         }
@@ -57,12 +80,15 @@ final class TextLine {
 
     private final ScaledFont font;
     private final Kerning kerning;
+    private final List<Run> runs;
     private final List<LineGlyph> glyphs;
     private final double advanceWidth;
 
-    private TextLine(ScaledFont font, Kerning kerning, List<LineGlyph> glyphs, double advanceWidth) {
+    private TextLine(
+            ScaledFont font, Kerning kerning, List<Run> runs, List<LineGlyph> glyphs, double advanceWidth) {
         this.font = font;
         this.kerning = kerning;
+        this.runs = runs;
         this.glyphs = glyphs;
         this.advanceWidth = advanceWidth;
     }
@@ -111,51 +137,142 @@ final class TextLine {
     static TextLine layOut(
             ScaledFont font, String text, Kerning kerning, String script, String language,
             Consumer<PairAdjustment> trace) throws FontFormatException {
+        return layOut(font, FontFallback.NONE, text, kerning, script, language, trace);
+    }
+
+    /**
+     * Lays out a text with fonts for missing characters and the kerning for the Latin script and its default language,
+     * see {@link #layOut(ScaledFont, FontFallback, String, Kerning, String, String, Consumer)}.
+     */
+    static TextLine layOut(ScaledFont font, FontFallback fallback, String text, Kerning kerning)
+            throws FontFormatException {
+        return layOut(font, fallback, text, kerning, DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {});
+    }
+
+    /**
+     * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, String, String, Consumer)}, but takes characters
+     * that the font does not have from others. Only characters that none of them has appear as glyph 0 (.notdef) of the
+     * primary font. The text is checked for control characters before the fallback is used.
+     *
+     * <p>All fonts use the same script and language, but each one selects its own source for {@link Kerning#AUTO}.
+     *
+     * @param font     primary font, which also supplies the line metrics
+     * @param fallback fonts to try for each missing character
+     * @param trace    receives the pairs of one run after the other, with the indices of the glyphs in the whole line
+     * @throws IllegalArgumentException also if the size is not suitable for a fallback font, see {@link ScaledFont}
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, Kerning kerning, String script, String language,
+            Consumer<PairAdjustment> trace) throws FontFormatException {
         Objects.requireNonNull(kerning, "kerning");
+        Objects.requireNonNull(fallback, "fallback");
         LayoutTable.parseTag(script); // also if they are not needed
         LayoutTable.parseTag(language);
-        FontFace face = font.face();
-        Optional<GposKerning> gpos = kerning == Kerning.GPOS || kerning == Kerning.AUTO
-                ? face.gposKerning(script, language)
-                : Optional.empty();
-        boolean usesLegacy = gpos.isEmpty() && (kerning == Kerning.LEGACY || kerning == Kerning.AUTO)
-                && face.hasLegacyKerning();
-        Kerning source = gpos.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE;
+        checkCharacters(text);
+        int[] codePoints = text.codePoints().toArray();
+        FontFace[] faces = selectFaces(font.face(), fallback, codePoints);
 
-        // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
-        int[] glyphIds = text.codePoints().map(face::glyphId).toArray();
-        ValueRecord[] adjustments = switch (source) {
-            case GPOS -> gpos.get().adjustments(glyphIds, trace);
-            case LEGACY -> legacyAdjustments(face, glyphIds, trace);
-            default -> null;
-        };
-        List<LineGlyph> glyphs = new ArrayList<>(glyphIds.length);
-        long x = 0;
+        // The kerning is read only once for each face, no matter how many runs it has.
+        Map<FontFace, FontKerning> kerningByFace = new HashMap<>();
+        FontKerning primary = FontKerning.select(font, kerning, script, language);
+        kerningByFace.put(font.face(), primary);
+        List<Run> runs = new ArrayList<>();
+        List<LineGlyph> glyphs = new ArrayList<>(codePoints.length);
+        double runX = 0;
         int textIndex = 0;
-        for (int i = 0; i < glyphIds.length; i++) {
-            int codePoint = text.codePointAt(textIndex);
+        int end;
+        for (int start = 0; start < codePoints.length; start = end) {
+            FontFace face = faces[start];
+            end = start + 1;
+            while (end < codePoints.length && faces[end] == face) {
+                end++;
+            }
+            FontKerning source = kerningByFace.computeIfAbsent(face, _ -> FontKerning.select(
+                    new ScaledFont(face, font.pixelsPerEm()), kerning, script, language));
+            Run run = new Run(source.font(), source.kerning(), start, end, runX);
+            runs.add(run);
+
+            // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
+            int[] glyphIds = Arrays.stream(codePoints, start, end).map(face::glyphId).toArray();
+            ValueRecord[] adjustments = source.adjustments(glyphIds,
+                    start == 0 ? trace : pair -> trace.accept(pair.shift(run.start())));
+            long x = 0;
+            for (int i = 0; i < glyphIds.length; i++) {
+                int codePoint = codePoints[start + i];
+                GlyphOutline outline = face.outline(glyphIds[i]);
+                int advanceWidth = face.metrics(outline)
+                        .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
+                        .advanceWidth();
+                ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
+                LineGlyph glyph = new LineGlyph(run, codePoint, textIndex, glyphIds[i], outline, x, advanceWidth,
+                        value.xAdvance(), value.xPlacement(), value.yPlacement());
+                glyphs.add(glyph);
+                x += glyph.advance();
+                textIndex += Character.charCount(codePoint);
+            }
+            runX += run.font().scale() * x;
+        }
+        if (!Double.isFinite(runX)) {
+            throw new IllegalArgumentException("Cannot represent the width of the line");
+        }
+        return new TextLine(font, primary.kerning(), List.copyOf(runs), List.copyOf(glyphs), runX);
+    }
+
+    private static void checkCharacters(String text) {
+        int codePoint;
+        for (int i = 0; i < text.length(); i += Character.charCount(codePoint)) {
+            codePoint = text.codePointAt(i);
             if (isControl(codePoint)) {
                 throw new IllegalArgumentException(String.format(
                         "Text must be a single line without control characters, found U+%04X at index %d",
-                        codePoint, textIndex));
+                        codePoint, i));
             }
-            int glyphId = glyphIds[i];
-            GlyphOutline outline = face.outline(glyphId);
-            int advanceWidth = face.metrics(outline)
-                    .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
-                    .advanceWidth();
-            ValueRecord value = adjustments == null ? ValueRecord.ZERO : adjustments[i];
-            LineGlyph glyph = new LineGlyph(codePoint, textIndex, glyphId, outline, x, advanceWidth,
-                    value.xAdvance(), value.xPlacement(), value.yPlacement());
-            glyphs.add(glyph);
-            x += glyph.advance();
-            textIndex += Character.charCount(codePoint);
         }
-        double advanceWidth = font.scale() * x;
-        if (!Double.isFinite(advanceWidth)) {
-            throw new IllegalArgumentException("Cannot represent the width of the line");
+    }
+
+    /** Returns the face of each code point, asking the fallback only once for each different one. */
+    private static FontFace[] selectFaces(FontFace primary, FontFallback fallback, int[] codePoints) {
+        FontFace[] faces = new FontFace[codePoints.length];
+        if (fallback == FontFallback.NONE) {
+            Arrays.fill(faces, primary);
+            return faces;
         }
-        return new TextLine(font, source, List.copyOf(glyphs), advanceWidth);
+        Map<Integer, FontFace> missing = new HashMap<>();
+        for (int i = 0; i < codePoints.length; i++) {
+            faces[i] = primary.glyphId(codePoints[i]) != 0
+                    ? primary
+                    : missing.computeIfAbsent(codePoints[i], codePoint -> fallback.select(primary, codePoint));
+        }
+        return faces;
+    }
+
+    /**
+     * Kerning selected for one font of the line.
+     *
+     * @param kerning source that is used, never {@link Kerning#AUTO}
+     * @param gpos    only present if it is the source
+     */
+    private record FontKerning(ScaledFont font, Kerning kerning, Optional<GposKerning> gpos) {
+
+        static FontKerning select(ScaledFont font, Kerning requested, String script, String language) {
+            FontFace face = font.face();
+            Optional<GposKerning> gpos = requested == Kerning.GPOS || requested == Kerning.AUTO
+                    ? face.gposKerning(script, language)
+                    : Optional.empty();
+            boolean usesLegacy = gpos.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
+                    && face.hasLegacyKerning();
+            return new FontKerning(
+                    font, gpos.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE, gpos);
+        }
+
+        /** Returns the adjustment of each glyph of a run, or null if there is no kerning. */
+        ValueRecord[] adjustments(int[] glyphIds, Consumer<PairAdjustment> trace) throws FontFormatException {
+            return switch (kerning) {
+                case GPOS -> gpos.get().adjustments(glyphIds, trace);
+                case LEGACY -> legacyAdjustments(font.face(), glyphIds, trace);
+                default -> null;
+            };
+        }
     }
 
     private static ValueRecord[] legacyAdjustments(FontFace face, int[] glyphIds, Consumer<PairAdjustment> trace) {
@@ -177,17 +294,23 @@ final class TextLine {
         };
     }
 
+    /** Returns the primary font. Glyphs can come from others, see {@link LineGlyph#font()}. */
     ScaledFont font() {
         return font;
     }
 
     /**
-     * Returns the source of the kerning that was used, which is never {@link Kerning#AUTO}. If the font has nothing
-     * usable in the requested source, it is {@link Kerning#NONE}. It does not depend on the text, so it does not tell
-     * whether anything was adjusted.
+     * Returns the source of the kerning that was used for the primary font, which is never {@link Kerning#AUTO}. If the
+     * font has nothing usable in the requested source, it is {@link Kerning#NONE}. It does not depend on the text, so
+     * it does not tell whether anything was adjusted. Runs in other fonts have their own, see {@link Run#kerning()}.
      */
     Kerning kerning() {
         return kerning;
+    }
+
+    /** Returns the runs in the order of the text, which contain every glyph once. The list is unmodifiable. */
+    List<Run> runs() {
+        return runs;
     }
 
     /** Returns the glyphs in the order of the text, including those that draw nothing. The list is unmodifiable. */

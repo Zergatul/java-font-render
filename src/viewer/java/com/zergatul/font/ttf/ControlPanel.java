@@ -76,6 +76,14 @@ final class ControlPanel extends JPanel implements Scrollable {
         /** Called when the selected kerning pair should fill the canvas. */
         void kerningPairZoomed();
 
+        /** Called when the user wants to choose the fallback font from the installed ones. */
+        void installedFallbackRequested();
+
+        /** Called when the user wants to open a file as the fallback font. */
+        void fallbackFileRequested();
+
+        void fallbackCleared();
+
         void settingsChanged();
 
         void overlaysChanged();
@@ -122,6 +130,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JButton nextInLine = new JButton("›");
     private final JTextArea lineNote = note();
     private final JLabel lineGlyphId = value();
+    private final JLabel lineFont = value();
     private final JLabel lineAdvance = value();
     private final JLabel lineKerning = value();
     private final JLabel idealX = value();
@@ -131,6 +140,9 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JLabel shiftX = value();
     private final JLabel shiftY = value();
     private final JButton openLineGlyph = new JButton("Open in single glyph view");
+
+    private final JTextArea fallbackNote = note(1);
+    private final JButton clearFallback = new JButton("Clear");
 
     private final Map<LineBackground, JToggleButton> backgrounds = new EnumMap<>(LineBackground.class);
     private final Map<Overlay, JCheckBox> overlays = new EnumMap<>(Overlay.class);
@@ -162,11 +174,13 @@ final class ControlPanel extends JPanel implements Scrollable {
         }
         addSelection();
         addLineSelection();
+        addFallback();
         addRendering();
         addPositioning();
         addBackgrounds();
         addOverlays();
         showLineGlyph(null, OptionalInt.empty());
+        showFallback(Optional.empty());
         setMode(ViewMode.GLYPH);
         reset();
     }
@@ -290,20 +304,25 @@ final class ControlPanel extends JPanel implements Scrollable {
             lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
             lineNote.setForeground(Theme.MUTED);
             for (JLabel label : List.of(
-                    lineGlyphId, lineAdvance, lineKerning, idealX, idealY, snappedX, snappedY, shiftX, shiftY)) {
+                    lineGlyphId, lineFont, lineAdvance, lineKerning,
+                    idealX, idealY, snappedX, snappedY, shiftX, shiftY)) {
                 label.setText("–");
             }
+            lineFont.setToolTipText(null);
             return;
         }
         PlacedGlyph placed = render.glyphs().get(index.getAsInt());
         int codePoint = placed.glyph().codePoint();
         String name = Character.getName(codePoint);
         boolean missing = TextRender.isMissing(placed);
+        String missingNote = render.fallback().isPresent() ? " is in neither font." : " is not in this font.";
         lineNote.setText(GlyphInput.describe(codePoint)
-                + (missing ? " is not in this font." : name == null ? "" : "  " + name));
+                + (missing ? missingNote : name == null ? "" : "  " + name));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
+        lineFont.setText(FallbackText.source(render, placed));
+        lineFont.setToolTipText("Font: " + lineFont.getText());
         lineAdvance.setText(String.format(Locale.US, "%s px  (%,d units)",
                 formatPixels(placed.advanceWidth()), placed.glyph().advanceWidth()));
         lineKerning.setText(String.format(Locale.US, "%s px  (%,d units)",
@@ -319,6 +338,23 @@ final class ControlPanel extends JPanel implements Scrollable {
         shiftY.setText(formatShift(resolvedY - placed.originY()));
     }
 
+    /** Shows which font supplies missing characters of the line. */
+    void showFallback(Optional<ViewerFont> fallback) {
+        fallbackNote.setText(fallback.map(ViewerFont::name).orElse("None. Missing characters appear as .notdef."));
+        fallbackNote.setToolTipText(fallback.map(font -> "File: " + font.path()).orElse(null));
+        fallbackNote.setForeground(fallback.isPresent() ? Theme.TEXT : Theme.MUTED);
+        clearFallback.setEnabled(fallback.isPresent());
+        revalidate();
+    }
+
+    /** Shows that a fallback font is being opened. Clearing cancels it. */
+    void showFallbackOpening(String fileName) {
+        fallbackNote.setText("Opening " + fileName + "…");
+        fallbackNote.setToolTipText(null);
+        fallbackNote.setForeground(Theme.MUTED);
+        clearFallback.setEnabled(true);
+    }
+
     /** Shows a kerning pair of the line, which can be null. */
     void showKerningPair(TextRender render, Optional<KerningPair> pair) {
         kerningPair.show(render, pair);
@@ -331,7 +367,22 @@ final class ControlPanel extends JPanel implements Scrollable {
         if (requested == Kerning.NONE) {
             return "Off. Glyphs follow each other at their advance widths.";
         }
-        Kerning used = render.line().line().kerning();
+        Kerning source = render.line().line().kerning();
+        List<PlacedGlyph> fallback = render.glyphs().stream().filter(render::isFallback).toList();
+        String text;
+        if (fallback.isEmpty()) {
+            text = describeKerning(requested, source, render.glyphs());
+        } else {
+            List<PlacedGlyph> primary = render.glyphs().stream().filter(glyph -> !render.isFallback(glyph)).toList();
+            text = primary.isEmpty() ? "" : "Primary  ·  " + describeKerning(requested, source, primary) + "\n";
+            text += "Fallback  ·  " + describeKerning(requested, fallback.getFirst().glyph().run().kerning(), fallback);
+        }
+        return render.adjustedGlyphs() > 0 && render.pairs().isEmpty()
+                ? text + " There are too many pairs to list them." : text;
+    }
+
+    /** Describes the kerning of all glyphs from one font. */
+    private static String describeKerning(Kerning requested, Kerning used, List<PlacedGlyph> glyphs) {
         if (used == Kerning.NONE) {
             return switch (requested) {
                 case GPOS -> "This font has no supported GPOS kerning for Latin.";
@@ -340,12 +391,12 @@ final class ControlPanel extends JPanel implements Scrollable {
             };
         }
         String source = used == Kerning.GPOS ? "GPOS" : "kern table";
-        int count = render.adjustedGlyphs();
+        long count = glyphs.stream().filter(TextRender::isAdjusted).count();
         return count == 0
-                ? "No pairs in this line are adjusted (" + source + ")."
-                : String.format(Locale.US, "%,d %s adjusted, %.2f px in total (%s).%s",
-                        count, count == 1 ? "glyph" : "glyphs", render.kerning(), source,
-                        render.pairs().isEmpty() ? " There are too many pairs to list them." : "");
+                ? "No pairs adjusted (" + source + ")."
+                : String.format(Locale.US, "%,d %s adjusted, %.2f px in total (%s).",
+                        count, count == 1 ? "glyph" : "glyphs",
+                        glyphs.stream().mapToDouble(PlacedGlyph::kerning).sum(), source);
     }
 
     private static String formatShift(double value) {
@@ -425,6 +476,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         addHeader("GLYPH IN LINE", buttons(previousInLine, nextInLine), 0);
         addWide(lineNote, 6);
         addRow("Glyph ID", lineGlyphId, 4);
+        lineFont.putClientProperty("html.disable", Boolean.TRUE); // The name can be any string from the font.
+        addRow("Font", lineFont, 4);
         addRow("Advance", lineAdvance, 4);
         lineAdvance.setToolTipText("Advance width from the font, without kerning");
         addRow("Kerning", lineKerning, 4);
@@ -440,6 +493,28 @@ final class ControlPanel extends JPanel implements Scrollable {
         openLineGlyph.setMargin(new Insets(2, 8, 2, 8));
         openLineGlyph.addActionListener(_ -> listener.lineGlyphOpened());
         addWide(openLineGlyph, 8);
+        showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    private void addFallback() {
+        int first = getComponentCount();
+        addHeader("FALLBACK FONT", null, 14);
+        addWide(fallbackNote, 6);
+        JButton installed = Theme.describe(new JButton("Installed…"), "Installed fallback font",
+                "Choose an installed font file for characters that this font does not have");
+        installed.addActionListener(_ -> listener.installedFallbackRequested());
+        JButton file = Theme.describe(new JButton("File…"), "Fallback font file",
+                "Open a font file for characters that this font does not have");
+        file.addActionListener(_ -> listener.fallbackFileRequested());
+        Theme.describe(clearFallback, "Clear fallback font", "Show missing characters as .notdef again");
+        clearFallback.addActionListener(_ -> listener.fallbackCleared());
+        JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
+        row.setOpaque(false);
+        for (JButton button : List.of(installed, file, clearFallback)) {
+            button.setMargin(new Insets(2, 2, 2, 2));
+            row.add(button);
+        }
+        addWide(row, 4);
         showOnlyIn(ViewMode.TEXT, first);
     }
 
@@ -764,7 +839,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                     graphics.draw(new Line2D.Double(x - 12, y, x - 8, y + 4));
                 }
                 case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
-                case MISSING_GLYPHS -> {
+                case MISSING_GLYPHS, FALLBACK_GLYPHS -> {
                     graphics.setColor(new Color(
                             overlay.color.getRed(), overlay.color.getGreen(), overlay.color.getBlue(), 110));
                     graphics.fill(new Rectangle2D.Double(x - 13, y - 5, 26, 10));

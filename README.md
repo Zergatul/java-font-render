@@ -122,9 +122,9 @@ For a whole-pixel background, round the left and top edges down and the right an
 | `logicalBounds()` | Area for layout, from the requested start of the line to the end of its advance width, and from the ascender to the descender. If extreme kerning makes the width negative, the area lies to the left of the start. It does not include the line gap. To place the next line, add `font.lineMetrics().lineHeight()` to the baseline, which does include it. |
 | `inkBounds()` | Union of the outline bounds at the positions where the glyphs are drawn. It can extend beyond the logical bounds on any side. Antialiased pixels can extend up to the next whole pixel, while thin shapes can miss all samples. Glyphs whose bounds have zero width or height do not count. |
 
-- Every code point becomes one glyph, including supplementary characters. Characters missing from the font and unpaired surrogates show glyph 0 (`.notdef`).
-- `line.glyphs()` lists the code point, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in font units. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
-- Advance widths and kerning are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
+- Every code point becomes one glyph, including supplementary characters. Characters missing from the font show glyph 0 (`.notdef`), unless a [fallback font](#fallback-fonts) has them. Unpaired surrogates always show it.
+- `line.glyphs()` lists the font, code point, UTF-16 index, glyph ID, outline, pen position, advance width, kerning and placement of every glyph in units of its font. The pen position is relative to the start of its run, which is the whole line if there is only one font. `placed.glyphs()` adds its pen position, advance width and kerning in pixels and its ideal and resolved origins on the canvas.
+- Within a run, advance widths and kerning are summed up in whole font units and scaled once for each glyph, so rounding errors do not accumulate. Outlines are drawn relative to the glyph origin and already include the left side bearing, which is not added again. A line can therefore start with ink to the left of its position.
 - `draw` renders one glyph at a time in text order and skips masks with zero pixels. A nonempty mask can still contain all zeros. Masks can overlap, for example those of combining marks, so the callback has to combine them with what is already on the canvas. If the rasterizer rejects a glyph, the ones before it have already been drawn.
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
 - The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
@@ -154,7 +154,7 @@ for (var glyph : kerned.glyphs()) {
 }
 ```
 
-- A line uses a single source. The values of both tables are never added up, and a pair missing from `GPOS` is not looked up in the `kern` table. For example, Gadugi has `GPOS` kerning for Canadian syllabics and legacy kerning for Latin letters. `AUTO` uses the former, so Latin letters are only kerned with `LEGACY`.
+- Each font of a line uses a single source. The values of both tables are never added up, and a pair missing from `GPOS` is not looked up in the `kern` table. For example, Gadugi has `GPOS` kerning for Canadian syllabics and legacy kerning for Latin letters. `AUTO` uses the former, so Latin letters are only kerned with `LEGACY`.
 - The script and language only affect `GPOS`. They apply to the whole line and are not derived from the text. The default is Latin (`latn`) with its default language, and a font without this script can still provide kerning for `DFLT`.
 - A font without a usable source is not an error, and the line is laid out as with `NONE`.
 - An adjustment of the advance moves everything after the glyph. It usually belongs to the left glyph of a pair. In `GPOS` the right one can have its own, so the last glyph of a line can be adjusted too.
@@ -165,7 +165,59 @@ for (var glyph : kerned.glyphs()) {
 - The lookups are read again for each line, since there is no cache yet.
 - To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` as the last argument of the longest `layOut`. It receives every pair that a subtable matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables.
 
-There is no shaping, bidirectional reordering, line wrapping or font fallback. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
+### Fallback fonts
+
+Fallback is off unless you pass a `FontFallback`. It supplies other faces for characters that the primary font does not have. The application chooses where to look for fonts, when to load them and how long to cache them. A laid-out line holds references to its primary face and the faces used by its runs. The library keeps no separate font registry or cache between layouts.
+
+```java
+FontFallback fallback = FontFallback.of(symbols, emoji);  // loaded faces, in the order of preference
+TextLine line = TextLine.layOut(font, fallback, "I ♥ or ♡", Kerning.AUTO);
+
+for (var glyph : line.glyphs()) {
+    boolean isMissing = glyph.glyphId() == 0;             // in none of the fonts
+    boolean isFallback = glyph.font().face() != font.face();
+}
+```
+
+If the primary font has ♥ but not ♡, only ♡ comes from the first fallback font that has it. To load fonts on demand, for example from a directory of the application, implement the interface. The iteration stops at the first match, so later fonts are not even opened.
+
+```java
+/** Keeps every font that it has loaded. Not safe for use by several threads. */
+final class DirectoryFallback implements FontFallback {
+    private final List<Path> files; // in the order of preference
+    private final Map<Path, Optional<FontFace>> loaded = new HashMap<>();
+
+    DirectoryFallback(List<Path> files) {
+        this.files = files;
+    }
+
+    @Override
+    public Iterable<FontFace> candidates(int codePoint) {
+        return () -> files.stream().map(file -> loaded.computeIfAbsent(file, this::load))
+                .flatMap(Optional::stream).iterator();
+    }
+
+    private Optional<FontFace> load(Path file) {
+        try {
+            return Optional.of(new FontFile(FontReader.open(file)).face(0));
+        } catch (IOException e) {
+            return Optional.empty(); // or throw an unchecked exception to stop the layout
+        }
+    }
+}
+```
+
+- The primary font always comes first. Each different missing code point is resolved once for each layout, without regard to its neighbors. The first candidate with a glyph other than 0 wins. If there is none, `.notdef` of the primary font appears.
+- Candidates without TrueType outlines, usable horizontal metrics or a supported Unicode mapping are skipped, as if they did not have the character. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
+- Return the same `FontFace` instance for the same font. Consecutive glyphs of one instance form a run, and `line.runs()` lists the font, kerning source, glyph range and start in pixels of each.
+- All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
+- `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
+- Line metrics and logical bounds come only from the primary font, so lines keep their height. Taller fallback glyphs extend `inkBounds()`, which covers the ink of all fonts.
+- Every code point is resolved separately. A combining mark, variation selector or part of an emoji sequence can therefore come from another font than its base character. There is no color.
+
+### Limitations
+
+There is no shaping, bidirectional reordering or line wrapping. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -211,7 +263,9 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Single glyphs are not affected.
 - `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
 - The side panel shows the character, glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows its points and bounds.
-- Missing characters are highlighted on the canvas. The status line lists up to six distinct missing characters and reports how many more there are.
+- `Fallback font` in the side panel selects one additional font for characters that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
+- `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
+- Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another in the same color.
 
 #### Kerning pairs
@@ -225,7 +279,7 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 - The panel explains the first 12 steps of a pair. If a line has more than 65,536 steps in total, no pairs are listed.
 - `Selected kerning pair` under `Overlays` hides the marks on the canvas.
 
-Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Shaping and font fallback are missing, as described in [Text lines](#text-lines).
+Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Neither can be a fallback font. Shaping is missing, as described in [Limitations](#limitations).
 
 The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 

@@ -1,8 +1,8 @@
 package com.zergatul.font.ttf;
 
 /**
- * Source of the adjustments between neighboring glyphs of a line. A line always uses a single source, and different
- * ones are never added up.
+ * Source of the adjustments between neighboring glyphs of a line. Each font of a line always uses a single source, and
+ * different ones are never added up.
  */
 enum Kerning {
 

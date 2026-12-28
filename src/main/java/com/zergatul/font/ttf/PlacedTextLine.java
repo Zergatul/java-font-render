@@ -51,13 +51,15 @@ final class PlacedTextLine {
 
     static PlacedTextLine create(TextLine line, double x, double baselineY, GlyphPositioning positioning) {
         GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
-        double scale = line.font().scale();
         List<PlacedGlyph> glyphs = new ArrayList<>(line.glyphs().size());
         for (LineGlyph glyph : line.glyphs()) {
-            double originX = x + scale * glyph.originX();
+            double scale = glyph.font().scale();
+            double runX = glyph.run().x();
+            double originX = x + (runX + scale * glyph.originX());
             double originY = baselineY - scale * glyph.yPlacement(); // The y-axis of the font points up.
             glyphs.add(new PlacedGlyph(
-                    glyph, x + scale * glyph.x(), baselineY, scale * glyph.advanceWidth(), scale * glyph.kerning(),
+                    glyph, x + (runX + scale * glyph.x()), baselineY,
+                    scale * glyph.advanceWidth(), scale * glyph.kerning(),
                     originX, originY, positioning.resolve(originX, originY)));
         }
         return new PlacedTextLine(line, x, baselineY, List.copyOf(glyphs));
@@ -76,6 +78,9 @@ final class PlacedTextLine {
      * Returns the area that the line occupies in a layout, regardless of what its glyphs draw. It extends from the
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
      * If kerning makes the advance width negative, the area is to the left of the start.
+     *
+     * <p>The ascender and descender are always those of the primary font. The height of the area therefore does not
+     * depend on the text, and taller glyphs from other fonts can extend beyond it.
      *
      * <p>The area is based on the requested position, so rounding of glyph origins does not affect it. It has zero
      * width but the usual height if the text is empty.
@@ -97,7 +102,6 @@ final class PlacedTextLine {
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
     Optional<PixelBounds> inkBounds() {
-        double scale = line.font().scale();
         double left = Double.POSITIVE_INFINITY;
         double top = Double.POSITIVE_INFINITY;
         double right = Double.NEGATIVE_INFINITY;
@@ -111,6 +115,7 @@ final class PlacedTextLine {
             if (bounds.xMin() == bounds.xMax() || bounds.yMin() == bounds.yMax()) {
                 continue;
             }
+            double scale = placed.glyph().font().scale();
             GlyphPosition position = placed.position();
             left = Math.min(left, position.x() + (position.fractionX() + scale * bounds.xMin()));
             top = Math.min(top, position.baselineY() + (position.fractionY() - scale * bounds.yMax()));
@@ -130,9 +135,9 @@ final class PlacedTextLine {
      * @throws IllegalArgumentException if the rasterizer rejects a glyph, for example because it is too large
      */
     void draw(Rasterizer rasterizer, BiConsumer<PlacedGlyph, PlacedMask> target) {
-        double scale = line.font().scale();
         for (PlacedGlyph glyph : glyphs) {
-            PlacedMask placed = rasterizer.rasterizeAt(glyph.glyph().outline(), scale, glyph.position());
+            PlacedMask placed = rasterizer.rasterizeAt(
+                    glyph.glyph().outline(), glyph.glyph().font().scale(), glyph.position());
             if (placed.mask().coverage().length > 0) {
                 target.accept(glyph, placed);
             }

@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.PairAdjustment.GposSource;
 import com.zergatul.font.ttf.PairAdjustment.LegacySource;
+import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,7 @@ final class KerningText {
             return names + "not adjusted";
         }
         if (left.xPlacement() == 0 && left.yPlacement() == 0 && right.equals(ValueRecord.ZERO)) {
-            return names + distance(render, left.xAdvance()); // by far the most common case
+            return names + distance(render, pair.left(), left.xAdvance()); // by far the most common case
         }
         List<String> parts = new ArrayList<>();
         if (!left.equals(ValueRecord.ZERO)) {
@@ -44,6 +45,10 @@ final class KerningText {
         String left = name(render, pair.left());
         String right = name(render, pair.right());
         List<String> lines = new ArrayList<>();
+        PlacedGlyph leftGlyph = render.glyphs().get(pair.left());
+        if (render.isFallback(leftGlyph)) { // The indices of lookups and subtables mean nothing without the font.
+            lines.add("Font:  " + FallbackText.source(render, leftGlyph));
+        }
         int count = pair.steps().size();
         for (int i = 0; i < Math.min(count, MAX_STEPS); i++) {
             PairAdjustment step = pair.steps().get(i);
@@ -69,13 +74,20 @@ final class KerningText {
             int skipped = pair.right() - pair.left() - 1;
             lines.add(skipped + (skipped == 1 ? " glyph" : " glyphs") + " in between skipped by the lookup.");
         }
-        lines.add("All kerning before " + right + ":  " + distance(render, kerningBefore(render, pair.right())));
+        lines.add("All kerning before " + right + ":  " + kerningBefore(render, pair.right()));
         return String.join("\n", lines);
     }
 
-    /** Returns how far the pen position of a glyph is from where it would be without any kerning. */
-    static long kerningBefore(TextRender render, int index) {
-        return render.glyphs().subList(0, index).stream().mapToLong(glyph -> glyph.glyph().kerning()).sum();
+    /** Describes how far the pen position of a glyph is from where it would be without any kerning. */
+    private static String kerningBefore(TextRender render, int index) {
+        double scale = TextRender.scaleOf(render.glyphs().get(index));
+        List<PlacedGlyph> kerned = render.glyphs().subList(0, index).stream()
+                .filter(glyph -> glyph.kerning() != 0).toList();
+        if (kerned.stream().allMatch(glyph -> TextRender.scaleOf(glyph) == scale)) {
+            return distance(render, index, kerned.stream().mapToLong(glyph -> glyph.glyph().kerning()).sum());
+        }
+        // Units of fonts with different units per em cannot be added up.
+        return String.format(Locale.US, "%+.2f px", kerned.stream().mapToDouble(PlacedGlyph::kerning).sum());
     }
 
     private static String source(PairAdjustment.Source source) {
@@ -106,9 +118,11 @@ final class KerningText {
         return parts.isEmpty() ? "0" : String.join(", ", parts);
     }
 
-    private static String distance(TextRender render, long units) {
+    /** Describes a distance in the units of a glyph. */
+    private static String distance(TextRender render, int index, long units) {
         return units == 0 ? "0 units" : String.format(Locale.US, "%+,d %s (%+.2f px)",
-                units, Math.abs(units) == 1 ? "unit" : "units", units * render.scale());
+                units, Math.abs(units) == 1 ? "unit" : "units",
+                units * TextRender.scaleOf(render.glyphs().get(index)));
     }
 
     private static String signed(int value) {

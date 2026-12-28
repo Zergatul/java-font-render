@@ -685,7 +685,7 @@ class TextLineTest {
         }
     }
 
-    private static Map<String, byte[]> tables() {
+    static Map<String, byte[]> tables() {
         Data[] glyphs = {
                 box(0, 0, 4, 8),
                 box(1, 0, 5, 8),
@@ -732,7 +732,7 @@ class TextLineTest {
     }
 
     /** Creates a format 12 table from pairs of ascending code points and glyph IDs. */
-    private static byte[] cmap(int[][] mappings) {
+    static byte[] cmap(int[][] mappings) {
         ByteBuffer table = ByteBuffer.allocate(28 + 12 * mappings.length)
                 .putShort((short) 0).putShort((short) 1).putShort((short) 3).putShort((short) 10).putInt(12)
                 .putShort((short) 12).putShort((short) 0).putInt(16 + 12 * mappings.length).putInt(0)

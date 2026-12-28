@@ -51,9 +51,9 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
         double xMax = logical.right() - originX;
         double yMin = logical.top() - render.settings().originY();
         double yMax = logical.bottom() - render.settings().originY();
-        double scale = render.scale();
         for (int i = 0; i < render.glyphs().size(); i++) {
             PlacedGlyph glyph = render.glyphs().get(i);
+            double scale = TextRender.scaleOf(glyph);
             double pen = glyph.x() - originX;
             double x = glyph.originX() - originX;
             double y = glyph.originY() - render.settings().originY();
@@ -94,7 +94,8 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
             return position;
         }
         PlacedGlyph glyph = render.glyphs().get(index.getAsInt());
-        return GlyphInput.describe(glyph.glyph().codePoint()) + "  ·  " + position;
+        return GlyphInput.describe(glyph.glyph().codePoint())
+                + (render.isFallback(glyph) ? " (fallback)" : "") + "  ·  " + position;
     }
 
     @Override

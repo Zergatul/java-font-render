@@ -4,7 +4,7 @@ import java.util.Optional;
 
 /**
  * What a single subtable does to two glyphs of a line. Several of them can apply to the same pair, and a glyph can be
- * the right one of a pair and the left one of the next.
+ * the right one of a pair and the left one of the next. Both glyphs always come from the same font.
  *
  * <p>They are reported while a line is laid out, and only explain the result. See
  * {@link TextLine#layOut(ScaledFont, String, Kerning, String, String, java.util.function.Consumer)}.
@@ -16,6 +16,11 @@ import java.util.Optional;
  */
 record PairAdjustment(
         int left, int right, ValueRecord leftValue, Optional<ValueRecord> rightValue, Source source) {
+
+    /** Returns the same adjustment with both indices increased, to convert those of a run to those of its line. */
+    PairAdjustment shift(int offset) {
+        return new PairAdjustment(left + offset, right + offset, leftValue, rightValue, source);
+    }
 
     /** Place in the font where the values come from. */
     sealed interface Source {}

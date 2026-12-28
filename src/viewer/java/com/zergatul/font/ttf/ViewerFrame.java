@@ -1,6 +1,6 @@
 package com.zergatul.font.ttf;
 
-import com.zergatul.font.ttf.TextLine.LineGlyph;
+import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
 
 import javax.swing.AbstractAction;
 import javax.swing.AbstractButton;
@@ -46,8 +46,8 @@ import java.util.OptionalInt;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /**
  * Main window. It connects the controls with the canvas, and runs file access and rendering in the background.
@@ -58,6 +58,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private static final double ZOOM_STEP = 1.5;
 
     private final LatestTask fontTask = new LatestTask(worker("font loader"), SwingUtilities::invokeLater);
+    private final LatestTask fallbackTask = new LatestTask(worker("fallback loader"), SwingUtilities::invokeLater);
+    private final LatestTask fallbackListTask = new LatestTask(worker("fallback list"), SwingUtilities::invokeLater);
     private final LatestTask renderTask = new LatestTask(worker("renderer"), SwingUtilities::invokeLater);
 
     private final JLabel fontName = Theme.label("No font", Theme.TEXT);
@@ -77,11 +79,15 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private ControlPanel controls; // null while it is being created
 
     private ViewerFont font; // null until one is loaded
-    private GlyphSelection selection;
+    private ViewerFont fallback; // for characters of the line that the font does not have, or null
+    private int fallbackRequest; // changes whenever the user chooses or clears the fallback
+    private ViewerFont glyphFont; // font of the single glyph, which is the fallback after opening one of its glyphs
+    private GlyphSelection selection; // in the font of the single glyph
+    private GlyphSelection previousSelection; // in the primary font, to go back to from a glyph of the fallback
     private ViewMode mode = ViewMode.GLYPH;
     private TextRender textRender; // null until the line is rendered, or if that is not possible
-    private LineGlyph lineGlyph; // selected in the line, or null
-    private LineGlyph pairPartner; // the other glyph of the selected kerning pair, or null to choose any
+    private TextRender.Selection lineGlyph; // selected in the line, or null
+    private TextRender.Selection pairPartner; // the other glyph of the selected kerning pair, or null to choose any
     private Path directory;
 
     ViewerFrame() {
@@ -154,9 +160,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
         JButton installed = Theme.describe(
                 new JButton("Installed fonts…"), "Installed fonts", "Choose a Windows font file (Ctrl+I)");
-        installed.addActionListener(_ -> chooseInstalledFont());
+        installed.addActionListener(_ -> openInstalledFont());
         JButton open = Theme.describe(new JButton("Open file…"), "Open file", "Open a font or collection (Ctrl+O)");
-        open.addActionListener(_ -> chooseFile());
+        open.addActionListener(_ -> openFontFile());
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 5));
         buttons.setOpaque(false);
         Theme.describe(faces, "Collection face", "Choose a face from this collection");
@@ -234,8 +240,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     }
 
     private void addShortcuts() {
-        addShortcut("ctrl O", this::chooseFile);
-        addShortcut("ctrl I", this::chooseInstalledFont);
+        addShortcut("ctrl O", this::openFontFile);
+        addShortcut("ctrl I", this::openInstalledFont);
         addShortcut("ctrl G", () -> setMode(ViewMode.GLYPH));
         addShortcut("ctrl T", () -> setMode(ViewMode.TEXT));
         addShortcut("alt LEFT", () -> glyphStepped(-1));
@@ -281,6 +287,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void setMode(ViewMode mode) {
         if (this.mode != mode) {
             this.mode = mode;
+            if (mode == ViewMode.TEXT && glyphFont != font) {
+                showGlyphFont(font, previousSelection);
+            }
             showMode();
             requestRender();
         }
@@ -338,25 +347,39 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void fontOpened(ViewerFont opened) {
         // Keep the character to make it easy to compare fonts. A glyph ID means nothing in another font.
-        GlyphSelection next = font == null || !opened.hasCharacters() || selection.codePoint().isEmpty()
+        GlyphSelection next = glyphFont == null || !opened.hasCharacters() || selection.codePoint().isEmpty()
                 ? opened.initialSelection()
                 : opened.selectCodePoint(selection.codePoint().getAsInt());
         if (font == null || font.file() != opened.file()) {
             List<String> labels = opened.file().faceLabels();
             faces.setModel(new DefaultComboBoxModel<>(labels.toArray(String[]::new)));
-            faces.setVisible(!labels.isEmpty());
         }
         font = opened;
         // Neither canvas should allow inspection of the previous face while the new one renders.
         clearText("Rendering…");
-        glyphCanvas.clear("Rendering…");
         restoreFaceSelection();
-        fontName.setText(font.name());
-        fontDetails.setText(String.format(Locale.US, "%s  ·  %,d glyphs  ·  %,d units per em",
-                font.path().getFileName(), font.numGlyphs(), font.unitsPerEm()));
-        fontDetails.setToolTipText(font.path().toString());
-        setTitle(font.path().getFileName() + " – Glyph Viewer");
-        select(next);
+        showGlyphFont(opened, next);
+        requestRender();
+    }
+
+    /** Changes the font of the single glyph, either to the primary one or to the fallback of a line. */
+    private void showGlyphFont(ViewerFont glyphFont, GlyphSelection selection) {
+        if (this.glyphFont != glyphFont) {
+            glyphCanvas.clear("Rendering…");
+        }
+        this.glyphFont = glyphFont;
+        this.selection = selection;
+        controls.showSelection(glyphFont, selection);
+
+        // The header always describes the font that the controls refer to. A line itself belongs to the primary one.
+        boolean isFallback = glyphFont != font;
+        fontName.setText(glyphFont.name());
+        fontDetails.setText(String.format(Locale.US, "%s%s  ·  %,d glyphs  ·  %,d units per em",
+                isFallback ? "Fallback font of the line  ·  " : "",
+                glyphFont.path().getFileName(), glyphFont.numGlyphs(), glyphFont.unitsPerEm()));
+        fontDetails.setToolTipText(glyphFont.path().toString());
+        faces.setVisible(!isFallback && !font.file().faceLabels().isEmpty());
+        setTitle(glyphFont.path().getFileName() + " – Glyph Viewer");
     }
 
     private void restoreFaceSelection() {
@@ -381,44 +404,105 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         };
     }
 
-    private void chooseFile() {
+    private void openFontFile() {
+        chooseFile("Open font").ifPresent(this::openFont);
+    }
+
+    private Optional<Path> chooseFile(String title) {
         JFileChooser chooser = new JFileChooser(directory == null ? null : directory.toFile());
-        chooser.setDialogTitle("Open font");
+        chooser.setDialogTitle(title);
         chooser.setAcceptAllFileFilterUsed(true);
         chooser.setFileFilter(new FileNameExtensionFilter(
                 "Font files (*.ttf, *.ttc, *.otf, *.otc)", "ttf", "ttc", "otf", "otc"));
-        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
-            File file = chooser.getSelectedFile();
-            directory = file.toPath().toAbsolutePath().getParent();
-            openFont(file.toPath());
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return Optional.empty();
         }
+        File file = chooser.getSelectedFile();
+        directory = file.toPath().toAbsolutePath().getParent();
+        return Optional.of(file.toPath());
     }
 
-    private void chooseInstalledFont() {
+    private void openInstalledFont() {
         fontTask.submit(ViewerFrame::listInstalledFonts, fonts -> {
             restoreFaceSelection();
-            if (fonts.isEmpty()) {
-                showStatus("No installed fonts found", Theme.WARNING, Theme.WARNING_BACKGROUND);
-                return;
-            }
-            InstalledFontsDialog.choose(this, fonts, font == null ? null : font.path()).ifPresent(this::openFont);
+            chooseInstalledFont(fonts, font).ifPresent(this::openFont);
         }, e -> showFontError("Cannot list installed fonts", e));
+    }
+
+    /**
+     * Lets the user choose one of the installed fonts.
+     *
+     * @param current font to select first, or null
+     */
+    private Optional<Path> chooseInstalledFont(List<Path> fonts, ViewerFont current) {
+        if (fonts.isEmpty()) {
+            showStatus("No installed fonts found", Theme.WARNING, Theme.WARNING_BACKGROUND);
+            return Optional.empty();
+        }
+        return InstalledFontsDialog.choose(this, fonts, current == null ? null : current.path());
     }
 
     private static List<Path> listInstalledFonts() {
         return InstalledFonts.list(InstalledFonts.directories(System::getenv));
     }
 
+    // Fallback font
+
+    @Override
+    public void installedFallbackRequested() {
+        // A separate task, because it must not replace a font that is still waiting to be opened.
+        fallbackListTask.submit(
+                ViewerFrame::listInstalledFonts,
+                fonts -> chooseInstalledFont(fonts, fallback).ifPresent(this::openFallback),
+                e -> showStatus("Cannot list installed fonts: " + describe(e), Theme.ERROR, Theme.ERROR_BACKGROUND));
+    }
+
+    @Override
+    public void fallbackFileRequested() {
+        chooseFile("Open fallback font").ifPresent(this::openFallback);
+    }
+
+    /** Opens a fallback font in the background. The previous one stays in use until then, or if this fails. */
+    private void openFallback(Path file) {
+        int request = ++fallbackRequest;
+        controls.showFallbackOpening(file.getFileName().toString());
+        fallbackTask.submit(() -> ViewerFont.openFallback(file), opened -> {
+            if (request == fallbackRequest) {
+                setFallback(opened);
+            }
+        }, e -> {
+            if (request == fallbackRequest) {
+                controls.showFallback(Optional.ofNullable(fallback));
+                showStatus("Cannot use " + file.getFileName() + " as a fallback: " + describe(e),
+                        Theme.ERROR, Theme.ERROR_BACKGROUND);
+            }
+        });
+    }
+
+    @Override
+    public void fallbackCleared() {
+        fallbackRequest++; // ignores a font that is still being opened
+        setFallback(null);
+    }
+
+    private void setFallback(ViewerFont fallback) {
+        this.fallback = fallback;
+        controls.showFallback(Optional.ofNullable(fallback));
+        if (mode == ViewMode.TEXT) { // A single glyph does not depend on the fallback.
+            requestRender();
+        }
+    }
+
     // Selection
 
     @Override
     public void characterEntered(String text) {
-        enter(() -> select(font.selectCodePoint(GlyphInput.parseCodePoint(text))));
+        enter(() -> select(glyphFont.selectCodePoint(GlyphInput.parseCodePoint(text))));
     }
 
     @Override
     public void glyphIdEntered(String text) {
-        enter(() -> select(font.selectGlyph(GlyphInput.parseGlyphId(text, font.numGlyphs()))));
+        enter(() -> select(glyphFont.selectGlyph(GlyphInput.parseGlyphId(text, glyphFont.numGlyphs()))));
     }
 
     private void enter(Runnable selection) {
@@ -435,9 +519,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             return;
         }
         int current = selection.codePoint().orElse(direction < 0 ? 0 : -1);
-        OptionalInt next = font.nextCodePoint(current, direction);
+        OptionalInt next = glyphFont.nextCodePoint(current, direction);
         if (next.isPresent()) {
-            select(font.selectCodePoint(next.getAsInt()));
+            select(glyphFont.selectCodePoint(next.getAsInt()));
         }
     }
 
@@ -447,15 +531,15 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             lineGlyphStepped(direction);
         } else if (font != null) {
             int next = selection.glyphId() + direction;
-            if (next >= 0 && next < font.numGlyphs()) {
-                select(font.selectGlyph(next));
+            if (next >= 0 && next < glyphFont.numGlyphs()) {
+                select(glyphFont.selectGlyph(next));
             }
         }
     }
 
     private void select(GlyphSelection selection) {
         this.selection = selection;
-        controls.showSelection(font, selection);
+        controls.showSelection(glyphFont, selection);
         requestRender();
     }
 
@@ -473,7 +557,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     }
 
     private void selectInLine(OptionalInt index) {
-        lineGlyph = index.isEmpty() ? null : textRender.glyphs().get(index.getAsInt()).glyph();
+        lineGlyph = index.isEmpty() ? null : textRender.selectionAt(index.getAsInt());
         pairPartner = null;
         showTextScene();
     }
@@ -497,8 +581,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     public void kerningPairStepped(int direction) {
         if (textRender != null) {
             textRender.nextAdjustedPair(selectedPair(), direction).ifPresent(pair -> {
-                lineGlyph = textRender.glyphs().get(pair.left()).glyph();
-                pairPartner = textRender.glyphs().get(pair.right()).glyph();
+                lineGlyph = textRender.selectionAt(pair.left());
+                pairPartner = textRender.selectionAt(pair.right());
                 showTextScene();
             });
         }
@@ -522,13 +606,13 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void lineGlyphOpened() {
-        if (selectedInLine().isPresent()) {
-            int codePoint = lineGlyph.codePoint();
-            // An unpaired surrogate is not a character that could be selected.
-            selection = Character.getType(codePoint) == Character.SURROGATE
-                    ? font.selectGlyph(lineGlyph.glyphId())
-                    : font.selectCodePoint(codePoint);
-            controls.showSelection(font, selection);
+        OptionalInt selected = selectedInLine();
+        if (selected.isPresent()) {
+            PlacedGlyph glyph = textRender.glyphs().get(selected.getAsInt());
+            previousSelection = selection;
+            // The line knows its own fallback, even if another one has been chosen since.
+            ViewerFont source = textRender.fontOf(glyph, font);
+            showGlyphFont(source, source.select(glyph.glyph()));
             setMode(ViewMode.GLYPH);
         }
     }
@@ -572,9 +656,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     }
 
     private void requestGlyph(RenderSettings settings) {
-        ViewerFont font = this.font;
+        ViewerFont font = glyphFont;
         GlyphSelection selection = this.selection;
         submitRender(
+                () -> glyphFont == font,
                 () -> font.render(selection.glyphId(), settings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
@@ -589,22 +674,28 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             return;
         }
         String text = textInput.text();
-        submitRender(() -> font.renderText(text, settings), this::showText, this::showTextError);
+        ViewerFont fallback = this.fallback;
+        submitRender(
+                () -> this.font == font && this.fallback == fallback,
+                () -> font.renderText(text, settings, Optional.ofNullable(fallback)),
+                this::showText, this::showTextError);
     }
 
     /**
      * Renders in the background. Results for earlier parameters are shown while newer ones are on the way, but not
      * those for another font or mode.
+     *
+     * @param isCurrent tells whether the fonts are still the same
      */
-    private <T> void submitRender(Callable<T> task, Consumer<T> onSuccess, Consumer<Throwable> onFailure) {
-        ViewerFont font = this.font;
+    private <T> void submitRender(
+            BooleanSupplier isCurrent, Callable<T> task, Consumer<T> onSuccess, Consumer<Throwable> onFailure) {
         ViewMode mode = this.mode;
         renderTask.submit(task, result -> {
-            if (this.font == font && this.mode == mode) {
+            if (this.mode == mode && isCurrent.getAsBoolean()) {
                 onSuccess.accept(result);
             }
         }, e -> {
-            if (this.font == font && this.mode == mode) {
+            if (this.mode == mode && isCurrent.getAsBoolean()) {
                 onFailure.accept(e);
             }
         });
@@ -618,30 +709,21 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         }
         showTextScene();
         measurements.show(render);
-        List<Integer> missing = render.missingCodePoints();
+        Optional<String> missing = FallbackText.missing(render);
         if (render.problem().isPresent()) {
             showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
-        } else if (!missing.isEmpty()) {
-            showStatus(describeMissing(missing), Theme.WARNING, Theme.WARNING_BACKGROUND);
+        } else if (missing.isPresent()) {
+            showStatus(missing.get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (render.glyphs().isEmpty()) {
             showStatus("The line is empty. Type some text above.", Theme.MUTED, Theme.PANEL);
         } else {
             showStatus(count(render.glyphs().size(), "glyph")
-                    + (render.ink().isEmpty() ? "  ·  nothing to draw" : "  ·  all characters are in this font")
+                    + (render.ink().isEmpty() ? "  ·  nothing to draw" : FallbackText.used(render)
+                            .map(used -> "  ·  " + used).orElse("  ·  all characters are in this font"))
                     + "  ·  line metrics from "
                     + MeasurementBar.source(render.line().line().font().lineMetrics().source()),
                     Theme.MUTED, Theme.PANEL);
         }
-    }
-
-    private String describeMissing(List<Integer> codePoints) {
-        if (!font.hasCharacters()) {
-            return "This font has no supported Unicode mapping, so all characters appear as .notdef (glyph 0).";
-        }
-        int shown = Math.min(codePoints.size(), 6);
-        String list = codePoints.stream().limit(shown).map(GlyphInput::describe).collect(Collectors.joining(", "));
-        String more = codePoints.size() > shown ? " and " + (codePoints.size() - shown) + " more" : "";
-        return "Not in this font, shown as .notdef (glyph 0): " + list + more;
     }
 
     private void showTextScene() {

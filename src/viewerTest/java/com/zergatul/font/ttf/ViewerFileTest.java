@@ -39,7 +39,7 @@ class ViewerFileTest {
         assertEquals(2, file.faceLabels().size());
     }
 
-    private static ViewerFile collection(byte[] first, byte[] second) throws FontFormatException {
+    static ViewerFile collection(byte[] first, byte[] second) throws FontFormatException {
         ByteBuffer file = ByteBuffer.allocate(20 + first.length + second.length);
         file.putInt(0x74746366).putInt(0x00010000).putInt(2).putInt(20).putInt(20 + first.length);
         for (byte[] face : List.of(first, second)) {

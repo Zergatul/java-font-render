@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
@@ -43,6 +44,14 @@ final class ViewerFont {
         initialSelection = findInitialSelection();
     }
 
+    /**
+     * Opens a font that can supply characters missing from another one. In a collection, this is the first face that is
+     * suitable, see {@link ViewerFile#firstFallbackFace()}.
+     */
+    static ViewerFont openFallback(Path path) throws IOException {
+        return new ViewerFile(path, Files.readAllBytes(path)).firstFallbackFace();
+    }
+
     Path path() {
         return file.path();
     }
@@ -53,6 +62,10 @@ final class ViewerFont {
 
     int faceIndex() {
         return faceIndex;
+    }
+
+    FontFace face() {
+        return face;
     }
 
     String name() {
@@ -89,9 +102,15 @@ final class ViewerFont {
         return face.outlineFormat();
     }
 
-    /** Lays out and draws a line, see {@link TextRender#create}. */
+    /** Lays out and draws a line without a fallback font. */
     TextRender renderText(String text, RenderSettings settings) throws FontFormatException {
-        return TextRender.create(face, text, settings);
+        return renderText(text, settings, Optional.empty());
+    }
+
+    /** Lays out and draws a line, see {@link TextRender#create}. */
+    TextRender renderText(String text, RenderSettings settings, Optional<ViewerFont> fallback)
+            throws FontFormatException {
+        return TextRender.create(face, fallback, text, settings);
     }
 
     /** Returns a glyph worth showing first, preferably a common letter. */
@@ -102,6 +121,14 @@ final class ViewerFont {
     /** Selects the glyph of a character, or .notdef if the font does not have the character. */
     GlyphSelection selectCodePoint(int codePoint) {
         return new GlyphSelection(glyphId(codePoint), OptionalInt.of(codePoint));
+    }
+
+    /** Selects a glyph of a line that comes from this font. */
+    GlyphSelection select(TextLine.LineGlyph glyph) {
+        // An unpaired surrogate is not a character that could be selected.
+        return Character.getType(glyph.codePoint()) == Character.SURROGATE
+                ? selectGlyph(glyph.glyphId())
+                : selectCodePoint(glyph.codePoint());
     }
 
     /** Selects a glyph together with the lowest code point mapped to it, if there is one. */

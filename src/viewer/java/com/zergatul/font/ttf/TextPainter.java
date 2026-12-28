@@ -86,11 +86,13 @@ final class TextPainter extends CanvasPainter {
     private void paint(Set<Overlay> overlays, Point hovered) {
         Theme.setHints(graphics);
         paintBackground();
-        if (overlays.contains(Overlay.MISSING_GLYPHS)) {
-            for (int i : visible) {
-                if (TextRender.isMissing(render.glyphs().get(i))) {
-                    paintCell(i, Overlay.MISSING_GLYPHS.color, 70);
-                }
+        for (int i : visible) {
+            PlacedGlyph glyph = render.glyphs().get(i);
+            if (overlays.contains(Overlay.MISSING_GLYPHS) && TextRender.isMissing(glyph)) {
+                paintCell(i, Overlay.MISSING_GLYPHS.color, 70);
+            }
+            if (overlays.contains(Overlay.FALLBACK_GLYPHS) && render.isFallback(glyph)) {
+                paintCell(i, Overlay.FALLBACK_GLYPHS.color, 45);
             }
         }
         Optional<KerningPair> pair = scene.pair().filter(_ -> overlays.contains(Overlay.KERNING_PAIR));
@@ -274,9 +276,10 @@ final class TextPainter extends CanvasPainter {
             hiddenDetails.add("glyph outlines");
             return;
         }
-        double scale = render.scale() * viewport.zoom();
         for (int index : indices) {
-            GlyphPosition position = render.glyphs().get(index).position();
+            PlacedGlyph glyph = render.glyphs().get(index);
+            GlyphPosition position = glyph.position();
+            double scale = TextRender.scaleOf(glyph) * viewport.zoom();
             AffineTransform transform = new AffineTransform(
                     scale, 0, 0, -scale, viewport.toScreenX(position.x() + position.fractionX()),
                     viewport.toScreenY(position.baselineY() + position.fractionY()));
@@ -326,8 +329,9 @@ final class TextPainter extends CanvasPainter {
         // The marks stay on the canvas when the ascender is above it.
         double y = Math.max(viewport.toScreenY(logical.top()) - PAIR_GAP, 34);
         PlacedGlyph glyph = render.glyphs().get(pair.right());
-        paintAdvanceShift(glyph.x(), left.xAdvance(), y);
-        paintAdvanceShift(glyph.x() + glyph.advance(), right.xAdvance(), y);
+        double scale = TextRender.scaleOf(glyph); // Both glyphs come from the same font.
+        paintAdvanceShift(glyph.x(), scale * left.xAdvance(), y);
+        paintAdvanceShift(glyph.x() + glyph.advance(), scale * right.xAdvance(), y);
         paintLabel(KerningText.summary(render, pair), viewport.toScreenX(glyph.x()), y - PAIR_GAP);
     }
 
@@ -338,18 +342,20 @@ final class TextPainter extends CanvasPainter {
      */
     private void paintDisplacement(int index, int dx, ValueRecord value) {
         PlacedGlyph glyph = render.glyphs().get(index);
+        double pixelsPerUnit = TextRender.scaleOf(glyph);
         // Like the advance arrows, placement arrows show the change before snapping.
         if (value.xPlacement() != 0 || value.yPlacement() != 0) {
-            paintArrow(viewport.toScreenX(glyph.originX() - render.scale() * value.xPlacement()),
-                    viewport.toScreenY(glyph.originY() + render.scale() * value.yPlacement()),
+            paintArrow(viewport.toScreenX(glyph.originX() - pixelsPerUnit * value.xPlacement()),
+                    viewport.toScreenY(glyph.originY() + pixelsPerUnit * value.yPlacement()),
                     viewport.toScreenX(glyph.originX()), viewport.toScreenY(glyph.originY()));
         }
         if (dx == 0 && value.yPlacement() == 0) {
             return;
         }
         // Remove the pair in font units before resolving the origin, just as in PlacedTextLine.
-        double originX = render.settings().originX() + render.scale() * (glyph.glyph().originX() - dx);
-        double originY = glyph.baselineY() - render.scale() * (glyph.glyph().yPlacement() - value.yPlacement());
+        double originX = render.settings().originX()
+                + (glyph.glyph().run().x() + pixelsPerUnit * (glyph.glyph().originX() - dx));
+        double originY = glyph.baselineY() - pixelsPerUnit * (glyph.glyph().yPlacement() - value.yPlacement());
         if (Math.abs(originX) > Rasterizer.MAX_DISTANCE || Math.abs(originY) > Rasterizer.MAX_DISTANCE) {
             return;
         }
@@ -357,7 +363,7 @@ final class TextPainter extends CanvasPainter {
         if (position.equals(glyph.position())) {
             return;
         }
-        double scale = render.scale() * viewport.zoom();
+        double scale = pixelsPerUnit * viewport.zoom();
         double x = viewport.toScreenX(position.x() + position.fractionX());
         double y = viewport.toScreenY(position.baselineY() + position.fractionY());
         AffineTransform transform = new AffineTransform(scale, 0, 0, -scale, x, y);
@@ -371,13 +377,13 @@ final class TextPainter extends CanvasPainter {
         }
     }
 
-    /** Marks the position of the pen with an advance, and connects it to the one without. */
-    private void paintAdvanceShift(double penX, int units, double y) {
-        if (units == 0) {
+    /** Marks the position of the pen with a change of the advance, and connects it to the one without. */
+    private void paintAdvanceShift(double penX, double shift, double y) {
+        if (shift == 0) {
             return;
         }
         double to = viewport.toScreenX(penX);
-        double from = viewport.toScreenX(penX - render.scale() * units);
+        double from = viewport.toScreenX(penX - shift);
         double bottom = Math.min(viewport.toScreenY(logical.bottom()), height + CLIP_MARGIN);
         for (double x : new double[] { from, to }) {
             if (x >= -CLIP_MARGIN && x <= width + CLIP_MARGIN && y < bottom) {

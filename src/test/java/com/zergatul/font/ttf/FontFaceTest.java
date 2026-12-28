@@ -257,7 +257,7 @@ class FontFaceTest {
     }
 
     /** Creates a font with the same metrics and characters whose outlines cannot be read. */
-    private static Map<String, byte[]> cff(String tag) {
+    static Map<String, byte[]> cff(String tag) {
         Map<String, byte[]> tables = commonTables();
         tables.put("maxp", MaxpTableTest.table(0x00005000, NUM_GLYPHS, 6));
         tables.put(tag, new byte[4]);

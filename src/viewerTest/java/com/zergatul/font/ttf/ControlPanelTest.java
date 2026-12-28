@@ -128,6 +128,29 @@ class ControlPanelTest {
         assertFalse(open.isEnabled());
     }
 
+    @Test
+    void choosesAndClearsTheFallbackFont() throws FontFormatException {
+        assertFalse(isShown("Clear"));
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown("Clear"));
+        assertFalse(button("Clear").isEnabled());
+        events.clear();
+        described("Installed fallback font").doClick();
+        described("Fallback font file").doClick();
+        assertEquals(List.of("installed fallback", "fallback file"), events);
+
+        ViewerFont fallback = new TestFont().map('f', 'f', 2).open();
+        panel.showFallback(Optional.of(fallback));
+        panel.reset(); // The fallback belongs to the font, not to the rendering.
+        events.clear();
+        button("Clear").doClick();
+        assertEquals(List.of("clear fallback"), events);
+        panel.showFallback(Optional.empty());
+        assertFalse(button("Clear").isEnabled());
+        panel.showFallbackOpening("test.ttf");
+        assertTrue(button("Clear").isEnabled()); // cancels it
+    }
+
     private boolean isShown(String text) {
         return isShown(button(text));
     }
@@ -188,6 +211,21 @@ class ControlPanelTest {
         @Override
         public void kerningPairZoomed() {
             events.add("zoom");
+        }
+
+        @Override
+        public void installedFallbackRequested() {
+            events.add("installed fallback");
+        }
+
+        @Override
+        public void fallbackFileRequested() {
+            events.add("fallback file");
+        }
+
+        @Override
+        public void fallbackCleared() {
+            events.add("clear fallback");
         }
 
         @Override

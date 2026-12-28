@@ -16,16 +16,17 @@ import java.util.OptionalInt;
  * Line of text laid out, measured and drawn by the library, with all masks combined into one. It does not change, so
  * it can be created in the background.
  *
- * @param pairs   pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
- *                if there are too many.
- * @param shapes  shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}
- * @param ink     result of {@link PlacedTextLine#inkBounds()}, which is not cheap to calculate
- * @param placed  combined masks, empty if there is nothing to draw or if there is a problem
- * @param problem reason why the line is not drawn although it can be measured
+ * @param fallback font for characters that the primary one does not have, whether the line uses it or not
+ * @param pairs    pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
+ *                 if there are too many.
+ * @param shapes   shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}
+ * @param ink      result of {@link PlacedTextLine#inkBounds()}, which is not cheap to calculate
+ * @param placed   combined masks, empty if there is nothing to draw or if there is a problem
+ * @param problem  reason why the line is not drawn although it can be measured
  */
 record TextRender(
-        RenderSettings settings, PlacedTextLine line, List<KerningPair> pairs, List<GlyphShape> shapes,
-        Optional<PixelBounds> ink, PlacedMask placed, Optional<String> problem) {
+        RenderSettings settings, PlacedTextLine line, Optional<ViewerFont> fallback, List<KerningPair> pairs,
+        List<GlyphShape> shapes, Optional<PixelBounds> ink, PlacedMask placed, Optional<String> problem) {
 
     /** Number of UTF-16 code units, which limits the layout and the number of overlays. */
     static final int MAX_LENGTH = 2000;
@@ -52,21 +53,28 @@ record TextRender(
         }
     }
 
+    /** Glyph IDs are only comparable within a face. */
+    private record GlyphKey(FontFace face, int glyphId) {}
+
     /**
      * Lays out and draws a line. If drawing it would take too much time or memory, only the measurements are
      * available.
      *
+     * @param fallback font for characters that the face does not have
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph is malformed
      */
-    static TextRender create(FontFace face, String text, RenderSettings settings) throws FontFormatException {
+    static TextRender create(
+            FontFace face, Optional<ViewerFont> fallback, String text, RenderSettings settings)
+            throws FontFormatException {
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
-        checkOutlines(face, text);
+        FontFallback candidates = fallback.map(font -> FontFallback.of(font.face())).orElse(FontFallback.NONE);
+        checkOutlines(face, candidates, text);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOut(
-                new ScaledFont(face, settings.pixelsPerEm()), text, settings.kerning(),
+                new ScaledFont(face, settings.pixelsPerEm()), candidates, text, settings.kerning(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
@@ -76,11 +84,12 @@ record TextRender(
         List<KerningPair> pairs = kerning.size() > MAX_KERNING_STEPS ? List.of() : KerningPair.group(kerning);
         PlacedTextLine line = layout.place(settings.originX(), settings.originY(), settings.positioning());
 
-        Map<Integer, GlyphShape> shapesById = new HashMap<>();
+        Map<GlyphKey, GlyphShape> shapesByGlyph = new HashMap<>();
         List<GlyphShape> shapes = new ArrayList<>();
         for (LineGlyph glyph : layout.glyphs()) {
-            shapes.add(shapesById.computeIfAbsent(glyph.glyphId(), _ -> GlyphShape.of(
-                    glyph.outline(), layout.font().scale(), settings.samplesPerAxis())));
+            shapes.add(shapesByGlyph.computeIfAbsent(
+                    new GlyphKey(glyph.font().face(), glyph.glyphId()), _ -> GlyphShape.of(
+                            glyph.outline(), glyph.font().scale(), settings.samplesPerAxis())));
         }
 
         Optional<PixelBounds> ink = line.inkBounds();
@@ -93,23 +102,26 @@ record TextRender(
                 problem = Optional.of(e.getMessage() + ".");
             }
         }
-        return new TextRender(settings, line, pairs, List.copyOf(shapes), ink, placed, problem);
+        return new TextRender(settings, line, fallback, pairs, List.copyOf(shapes), ink, placed, problem);
     }
 
     /** Reads every different glyph once, before the layout keeps an outline for each occurrence. */
-    private static void checkOutlines(FontFace face, String text) throws FontFormatException {
-        Map<Integer, Integer> pointCounts = new HashMap<>();
+    private static void checkOutlines(FontFace primary, FontFallback fallback, String text)
+            throws FontFormatException {
+        Map<GlyphKey, Integer> pointCounts = new HashMap<>();
         long points = 0;
         for (int codePoint : text.codePoints().toArray()) {
-            int glyphId = face.glyphId(codePoint);
-            Integer count = pointCounts.get(glyphId);
+            FontFace face = fallback.select(primary, codePoint);
+            GlyphKey glyph = new GlyphKey(face, face.glyphId(codePoint));
+            Integer count = pointCounts.get(glyph);
             if (count == null) {
                 try {
-                    count = face.outline(glyphId).pointCount();
+                    count = face.outline(glyph.glyphId()).pointCount();
                 } catch (FontFormatException e) {
-                    throw new FontFormatException(GlyphInput.describe(codePoint) + " uses " + e.getMessage());
+                    throw new FontFormatException(GlyphInput.describe(codePoint)
+                            + (face == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
                 }
-                pointCounts.put(glyphId, count);
+                pointCounts.put(glyph, count);
             }
             points += count;
             if (points > MAX_POINTS) {
@@ -158,8 +170,14 @@ record TextRender(
         return (byte) (255 - (uncovered + 127) / 255);
     }
 
-    double scale() {
-        return line.line().font().scale();
+    /** Returns the scale of one glyph, which is not the same for all fonts. */
+    static double scaleOf(PlacedGlyph glyph) {
+        return glyph.glyph().font().scale();
+    }
+
+    /** Tells whether the glyph comes from the fallback font. */
+    boolean isFallback(PlacedGlyph glyph) {
+        return glyph.glyph().font().face() != line.line().font().face();
     }
 
     List<PlacedGlyph> glyphs() {
@@ -172,16 +190,25 @@ record TextRender(
 
     /** Returns the number of glyphs with their own adjustment, of either the advance or the origin. */
     int adjustedGlyphs() {
-        return (int) glyphs().stream().map(PlacedGlyph::glyph)
-                .filter(glyph -> glyph.kerning() != 0 || glyph.xPlacement() != 0 || glyph.yPlacement() != 0).count();
+        return (int) glyphs().stream().filter(TextRender::isAdjusted).count();
+    }
+
+    static boolean isAdjusted(PlacedGlyph placed) {
+        LineGlyph glyph = placed.glyph();
+        return glyph.kerning() != 0 || glyph.xPlacement() != 0 || glyph.yPlacement() != 0;
     }
 
     /** Returns the part of the advance width of the line that comes from kerning, in pixels. */
     double kerning() {
-        return scale() * glyphs().stream().mapToLong(glyph -> glyph.glyph().kerning()).sum();
+        return glyphs().stream().mapToDouble(PlacedGlyph::kerning).sum();
     }
 
-    /** Returns the code points that the font does not have, each one only once. */
+    /** Returns the font that a glyph comes from, which is either the primary one of this line or its fallback. */
+    ViewerFont fontOf(PlacedGlyph glyph, ViewerFont primary) {
+        return isFallback(glyph) ? fallback.orElseThrow() : primary;
+    }
+
+    /** Returns the code points that neither font has, each one only once. */
     List<Integer> missingCodePoints() {
         return glyphs().stream().filter(TextRender::isMissing).map(glyph -> glyph.glyph().codePoint())
                 .distinct().toList();
@@ -206,10 +233,11 @@ record TextRender(
 
     /** Returns the box around the ink of a glyph where it is drawn, or empty if it has none. */
     Optional<PixelBounds> inkOf(int index) {
-        GlyphPosition position = glyphs().get(index).position();
+        PlacedGlyph glyph = glyphs().get(index);
+        GlyphPosition position = glyph.position();
         double x = position.x() + position.fractionX();
         double y = position.baselineY() + position.fractionY();
-        double scale = scale();
+        double scale = scaleOf(glyph);
         return shapes.get(index).bounds().map(bounds -> new PixelBounds(
                 x + scale * bounds.xMin(), y - scale * bounds.yMax(),
                 x + scale * bounds.xMax(), y - scale * bounds.yMin()));
@@ -303,8 +331,16 @@ record TextRender(
         return pairs.stream().filter(KerningPair::isAdjusted).toList();
     }
 
+    /** Remembers a character across renders without keeping its old run and font file alive. */
+    record Selection(int textIndex, int codePoint) {}
+
+    Selection selectionAt(int index) {
+        LineGlyph glyph = glyphs().get(index).glyph();
+        return new Selection(glyph.textIndex(), glyph.codePoint());
+    }
+
     /** Finds a glyph of an earlier line again, if the same character is still at the same place in the text. */
-    OptionalInt find(LineGlyph earlier) {
+    OptionalInt find(Selection earlier) {
         for (int i = 0; i < glyphs().size(); i++) {
             LineGlyph glyph = glyphs().get(i).glyph();
             if (glyph.textIndex() == earlier.textIndex()) {

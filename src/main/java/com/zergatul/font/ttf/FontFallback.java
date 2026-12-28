@@ -1,0 +1,64 @@
+package com.zergatul.font.ttf;
+
+import java.util.List;
+
+/**
+ * Supplies faces for characters that the primary face of a line does not have. The application decides which fonts
+ * there are, when they are loaded and how long they are cached. The line retains the faces it uses, and the
+ * library keeps no separate cache between layouts.
+ *
+ * <p>Every code point is resolved on its own, without regard to its neighbors. The first candidate that is usable and
+ * maps the code point to a glyph other than 0 wins.
+ * <ul>
+ * <li>A candidate that cannot be used for lines at all, see {@link FontFace#supportsTextLines}, is skipped as if it did
+ *     not have the character. So is one without a supported Unicode mapping.
+ * <li>A candidate that has the character is final. If the glyph turns out to be malformed, the layout fails instead of
+ *     hiding this behind another font.
+ * </ul>
+ */
+@FunctionalInterface
+interface FontFallback {
+
+    /** Has no candidates, so missing characters appear as glyph 0 (.notdef) of the primary face. */
+    FontFallback NONE = _ -> List.of();
+
+    /** Creates a fallback from faces that are already loaded, in the order of preference. */
+    static FontFallback of(FontFace... faces) {
+        return of(List.of(faces));
+    }
+
+    /** Creates a fallback from faces that are already loaded, in the order of preference. The list is copied. */
+    static FontFallback of(List<FontFace> faces) {
+        List<FontFace> candidates = List.copyOf(faces);
+        return _ -> candidates;
+    }
+
+    /**
+     * Returns the faces to try for a character, in the order of preference. The iteration stops at the first match, so
+     * an iterator can load each font only when it is reached.
+     *
+     * <p>During a layout, this is called at most once for each different code point that the primary face does not
+     * have. It is not called for unpaired surrogates. To avoid loading the same font repeatedly, and to keep
+     * neighboring characters from the same font in one run, return the same {@link FontFace} instance every time.
+     *
+     * <p>If a font cannot be loaded, leave it out to try the next one, or throw an unchecked exception to stop the
+     * layout. Exceptions are passed on to the caller of the layout.
+     */
+    Iterable<FontFace> candidates(int codePoint);
+
+    /**
+     * Returns the face that shows a character. This is the primary one if it has the character, or if no candidate has
+     * it either, so that the primary .notdef appears.
+     */
+    default FontFace select(FontFace primary, int codePoint) {
+        if (primary.glyphId(codePoint) != 0 || Character.getType(codePoint) == Character.SURROGATE) {
+            return primary;
+        }
+        for (FontFace candidate : candidates(codePoint)) {
+            if (candidate.supportsTextLines() && candidate.glyphId(codePoint) != 0) {
+                return candidate;
+            }
+        }
+        return primary;
+    }
+}

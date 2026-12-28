@@ -249,7 +249,7 @@ class TextRenderTest {
                 ControlPanel.describeKerning(font.renderText("pp", KERNED)));
         assertEquals("2 glyphs adjusted, -4.00 px in total (kern table).",
                 ControlPanel.describeKerning(font.renderText("ppp", KERNED)));
-        assertEquals("No pairs in this line are adjusted (kern table).",
+        assertEquals("No pairs adjusted (kern table).",
                 ControlPanel.describeKerning(font.renderText("ps", KERNED)));
         assertEquals("This font has no usable kern table.",
                 ControlPanel.describeKerning(font(600).renderText("pp", KERNED)));
@@ -266,7 +266,7 @@ class TextRenderTest {
         for (RenderSettings settings : List.of(auto, gpos)) {
             assertEquals("1 glyph adjusted, -1.00 px in total (GPOS).",
                     ControlPanel.describeKerning(both.renderText("pp", settings)));
-            assertEquals("No pairs in this line are adjusted (GPOS).",
+            assertEquals("No pairs adjusted (GPOS).",
                     ControlPanel.describeKerning(both.renderText("ps", settings)));
         }
     }
@@ -294,7 +294,7 @@ class TextRenderTest {
     @Test
     void keepsTheSelectionWhileTheCharacterStays() throws FontFormatException {
         ViewerFont font = font(600);
-        var selected = font.renderText("sp", SETTINGS).glyphs().get(1).glyph();
+        var selected = font.renderText("sp", SETTINGS).selectionAt(1);
         assertEquals(OptionalInt.of(1), font(300).renderText("ppp", SETTINGS).find(selected));
         assertEquals(OptionalInt.empty(), font.renderText("ss", SETTINGS).find(selected));
         assertEquals(OptionalInt.empty(), font.renderText("s", SETTINGS).find(selected));

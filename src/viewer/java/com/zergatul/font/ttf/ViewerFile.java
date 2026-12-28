@@ -63,6 +63,28 @@ final class ViewerFile {
         throw first;
     }
 
+    /**
+     * Opens the first face that the library can take characters of a line from. The library would silently skip any
+     * other, so a file without one is an error here.
+     */
+    ViewerFont firstFallbackFace() throws FontFormatException {
+        FontFormatException first = null;
+        for (int i = 0; i < file.faceCount(); i++) {
+            try {
+                FontFace face = file.face(i);
+                if (face.supportsTextLines() && face.hasCharacterMap()) {
+                    return new ViewerFont(this, i, face);
+                }
+            } catch (FontFormatException e) {
+                if (first == null) {
+                    first = e;
+                }
+            }
+        }
+        throw first != null ? first : new FontFormatException(
+                "a fallback font needs TrueType outlines, horizontal metrics and a Unicode mapping");
+    }
+
     ViewerFont openFace(int index) throws FontFormatException {
         return new ViewerFont(this, index, file.face(index));
     }

@@ -50,7 +50,9 @@ enum Overlay {
     LINE_OUTLINES("Glyph outlines", new Color(0x7A3FD1), false,
             "Unhinted contours at the resolved positions. The selected glyph always shows its own.", ViewMode.TEXT),
     MISSING_GLYPHS("Missing characters", new Color(0xC98A00), true,
-            "Characters that are not in the font and appear as .notdef", ViewMode.TEXT);
+            "Characters that are in no font and appear as .notdef", ViewMode.TEXT),
+    FALLBACK_GLYPHS("Fallback glyphs", new Color(0x0E8FB3), true,
+            "Characters that are not in the primary font and come from the fallback font", ViewMode.TEXT);
 
     /** Off-curve points need to be easy to tell apart from the ones on the curve. */
     static final Color OFF_CURVE = new Color(0xC2410C);
