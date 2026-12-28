@@ -689,11 +689,12 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void requestGlyph(RenderSettings settings) {
         ViewerFont font = glyphFont;
         GlyphSelection selection = this.selection;
+        List<Double> axisValues = controls.axisValues(); // for the same font, because the controls always show it
         RenderSettings glyphSettings = font == this.font
                 ? settings : settings.withColoring(settings.coloring().forFallback());
         submitRender(
-                () -> glyphFont == font,
-                () -> font.render(selection, glyphSettings),
+                () -> glyphFont == font && this.selection == selection,
+                () -> font.render(selection, axisValues, glyphSettings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
@@ -717,15 +718,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private <T> void submitRender(
             BooleanSupplier isCurrent, Callable<T> task, Consumer<T> onSuccess, Consumer<Throwable> onFailure) {
         ViewMode mode = this.mode;
-        renderTask.submit(task, result -> {
-            if (this.mode == mode && isCurrent.getAsBoolean()) {
-                onSuccess.accept(result);
-            }
-        }, e -> {
-            if (this.mode == mode && isCurrent.getAsBoolean()) {
-                onFailure.accept(e);
-            }
-        });
+        renderTask.submit(() -> this.mode == mode && isCurrent.getAsBoolean(), task, onSuccess, onFailure);
     }
 
     private void showText(TextRender render) {
@@ -809,7 +802,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 : count(glyph.outline().contourCount(), "contour") + "  ·  "
                         + count(glyph.outline().pointCount(), "point");
         String advance = glyph.metrics()
-                .map(metrics -> String.format(Locale.US, "advance %,d units (%.2f px)",
+                .map(metrics -> String.format(Locale.US, "%s %,d units (%.2f px)", glyph.advanceLabel(),
                         metrics.advanceWidth(), metrics.advanceWidth() * render.scale()))
                 .orElse("no supported metrics");
         return "Glyph " + glyph.glyphId() + (render.isColored() ? "" : "  ·  " + glyph.kind())

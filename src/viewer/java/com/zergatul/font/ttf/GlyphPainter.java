@@ -108,7 +108,7 @@ final class GlyphPainter extends CanvasPainter {
         paintLine(new Line2D.Double(x, 0, x, height), Overlay.ADVANCE.color, dashed(1.25f, 6));
         if (x > 0 && x < width) {
             String pixels = String.format(Locale.ROOT, "%.2f px", metrics.advanceWidth() * render.scale());
-            String text = "advance " + pixels;
+            String text = render.glyph().advanceLabel() + " " + pixels;
             boolean fits = x + 12 + graphics.getFontMetrics(TAG_FONT).stringWidth(text) <= width;
             paintTag(text, Overlay.ADVANCE.color, fits ? x + 6 : x - 6, fits ? 20 : 38, !fits);
         }

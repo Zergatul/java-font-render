@@ -229,6 +229,18 @@ final class FontFace {
                 ? Optional.of(table.instance(coordinates)) : Optional.empty());
     }
 
+    /**
+     * Tells whether the outlines depend on the position in the design space, as far as the tables of the font show. This
+     * includes variations that are not supported, for which {@link #instance(NormalizedCoordinates)} fails.
+     */
+    boolean hasVaryingOutlines() {
+        if (provider.isPresent()) {
+            return false;
+        }
+        return glyf.isPresent() ? hasGvar : charStrings.orElse(null) instanceof Cff2Table table
+                && table.variationStore().filter(store -> store.regionCount() > 0).isPresent();
+    }
+
     /** Tells whether the font has a supported Unicode mapping. Without one, every character maps to glyph 0. */
     boolean hasCharacterMap() {
         return cmap.isPresent();

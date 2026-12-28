@@ -92,6 +92,22 @@ final class FontVariations {
     }
 
     /**
+     * Returns the coordinates for a value on the user scale of every axis, in their order. Unlike
+     * {@link VariationSettings}, this can select different values for several axes with the same tag. Each of them is
+     * limited to the range of its axis.
+     *
+     * @throws FontFormatException      see {@link #normalize(VariationSettings)}
+     * @throws IllegalArgumentException if there are values for another number of axes, or if one is not finite
+     */
+    NormalizedCoordinates normalize(List<Double> values) throws FontFormatException {
+        if (values.size() != axes().size()) {
+            throw new IllegalArgumentException(
+                    "There are values for " + values.size() + " axes, but the font has " + axes().size());
+        }
+        return normalize((IntToDoubleFunction) values::get);
+    }
+
+    /**
      * Returns the coordinates of a named instance. Its values are limited to the ranges of their axes, too.
      *
      * @param index index in {@link #instances}
@@ -99,7 +115,7 @@ final class FontVariations {
      * @throws IndexOutOfBoundsException if there is no such instance
      */
     NormalizedCoordinates normalizeInstance(int index) throws FontFormatException {
-        return normalize(instances().get(index).values()::get);
+        return normalize(instances().get(index).values());
     }
 
     /**

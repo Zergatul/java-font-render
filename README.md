@@ -260,7 +260,7 @@ if (!instances.isEmpty()) {
 
 - `VariationSettings` are immutable values on the user scale, such as 400 for a regular weight. They do not belong to a font, so the same settings can be used for several fonts. Axes without a value use their default, and tags that a font does not have are ignored. Values that are not finite are rejected.
 - `NormalizedCoordinates` are the immutable position that all tables with variations share. They belong to one font.
-- If several axes have the same tag, a value applies to all of them. The values of a named instance are separate for each axis.
+- If several axes have the same tag, a value applies to all of them. The values of a named instance are separate for each axis, and `normalize(List<Double>)` accepts such a list with one value for every axis.
 - Applications normally hide axes marked `hidden()` from their controls. Font inspection tools may still show them.
 - Names come from the `name` table, with a preference for US English. Their IDs are always available. The name itself is empty if the font does not have it, or if the specification does not allow the ID for this purpose. PostScript names of instances are optional.
 - Named instances are listed as in the font, including duplicates and values out of range. The font does not have to list its default instance, and the library does not add it. `VariationSettings.DEFAULT` always selects it.
@@ -280,7 +280,8 @@ if (!variations.instances().isEmpty()) {
 ```
 
 - A `FontInstance` is immutable. The face and its other instances stay as they are. `coordinates()` returns the selected position.
-- Only outlines vary. Advance widths, side bearings, line metrics, kerning and marks are still those of the default instance (`HVAR`, `MVAR` and variations in `GPOS` are not read), so an advance width does not have to fit the outline. This is why an instance cannot be used for [lines of text](#text-lines). The viewer has no controls for it either.
+- Only outlines vary. Advance widths, side bearings, line metrics, kerning and marks are still those of the default instance (`HVAR`, `MVAR` and variations in `GPOS` are not read), so an advance width does not have to fit the outline. This is why an instance cannot be used for [lines of text](#text-lines). The viewer has [controls](#variations-in-the-viewer) for single glyphs only.
+- `FontFace.hasVaryingOutlines()` tells whether the font has variations for its outlines at all, including those that are not supported.
 - A malformed glyph or font dictionary only affects its own glyphs, as in the face. A glyph can also be valid at some positions only, for example if a blended value is too large at others.
 
 The default position works for every face with outlines. At other positions the result depends on the outline format and the available variation data.
@@ -732,7 +733,7 @@ Without an argument it opens a common Windows font, such as Segoe UI. Both `Inst
 The viewer checks the format of each face inside the file. The library reads TrueType, CFF and CFF2 outlines. If it cannot, the viewer reports the reason. [Lines](#cff-fonts-in-lines) use the same outlines.
 
 - Glyphs with CFF and CFF2 outlines show their original cubic curves in font units, after applying the matrix of the font. `Points` marks both control points of each curve and connects each of them to its end of the curve. The points are numbered in the order in which the charstring draws them. There are no implied points and no glyph header box.
-- Variable CFF2 fonts are shown at their default settings, with the control points of that instance.
+- Variable CFF2 fonts start at their default settings. For a single glyph, the side panel can [change them](#variations-in-the-viewer).
 
 | Action | Input |
 | --- | --- |
@@ -765,6 +766,20 @@ The viewer checks the format of each face inside the file. The library reads Tru
 - For a glyph in color, the outline, computed bounds and ink bounds are those of its layers. The points, point indices and declared bounds describe the outline of the glyph itself, so they are only shown in monochrome.
 - The line below the canvas shows the color of a pixel, with its alpha before it is painted on the paper.
 - The limits on size and work include every layer. If a layer is malformed, the status line suggests to use `Monochrome`. If the layers are very complex, their outlines are not drawn on top.
+
+### Variations in the viewer
+
+Open a variable CFF2 font in `Single glyph` mode. Under `Variations`, each axis has a slider and a number field with its name, tag and range. As you drag, the viewer updates the pixels, outline, control points, bounds and labels using [`FontFace.instance`](#other-instances).
+
+- If the font has named instances, the drop-down lists them and adds `Default` if none of them has the default values. It shows `Custom` for values without a name. The viewer limits each value to the range of its axis.
+- `Reset` next to an axis restores its default, and `Reset` next to `Variations` does the same for all axes. The one next to `Rendering` includes the axes, too.
+- Only the outline changes. The advance and all other metrics belong to the default instance, so the status line and the canvas call it `default advance` at other positions. [Lines](#lines-in-the-viewer) always use the default instance.
+- The zoom and position stay fixed while the axes change so you can see how much the glyph grows or shrinks. If it grows beyond the canvas, press Ctrl+0 to fit it again. Changing the glyph or size still updates the view in Fit mode.
+- The values stay the same for other glyphs, and while you switch to a line and back. `Open in single glyph view` uses them too, so the glyph can look different from the one in the line. Opening a font or another face starts with its default values. If a glyph of the fallback font is opened, that font has its own values, and those of the primary one come back with it.
+- Hidden axes are included and marked as such. An axis whose range is a single value cannot be moved. Axes with the same tag have separate controls. For fonts with more than 16 axes, use the drop-down to switch groups. Named instances and the section reset apply to all groups.
+- If a glyph is malformed at a particular position, the status line reports the error. Moving the axes to a valid position restores the glyph.
+
+If a font has axes that cannot be used, the panel gives the reason instead of the controls. This applies to TrueType outlines (`gvar`), version 2 of `avar`, malformed tables and outlines that do not vary. Static fonts have no such section.
 
 ### Lines in the viewer
 
@@ -807,7 +822,7 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 Fonts with CFF and CFF2 outlines work like any others, both as the opened font and as the fallback, and can be mixed with TrueType fonts. Everything comes from the library, so the JDK does not have to support the font.
 
 - A malformed glyph is reported as for TrueType, and does not affect lines without it. A font whose `CFF` or `CFF2` table is malformed cannot be opened. In a collection, the other faces still can.
-- Variable fonts are shown at their default settings. Hinting, color layers and legacy `kern` tables are not used with either CFF or CFF2 outlines.
+- Variable fonts are always shown at their default settings, whatever is selected for the [single glyph](#variations-in-the-viewer). Hinting, color layers and legacy `kern` tables are not used with either CFF or CFF2 outlines.
 
 Text lines need horizontal metrics, whatever the outlines are. Without them, the viewer explains this instead, and the font cannot be a fallback. Shaping is missing, as described in [Limitations](#limitations).
 

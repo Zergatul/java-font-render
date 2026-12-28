@@ -253,6 +253,26 @@ class FontInstanceTest {
     }
 
     @Test
+    void tellsWhetherOutlinesVary() throws FontFormatException {
+        Map<String, byte[]> tables = tables();
+        assertTrue(FontFaceTest.face(tables).hasVaryingOutlines());
+        assertFalse(FontFaceTest.face(tables).withOutlines(CffFaceTest::empty).hasVaryingOutlines());
+        for (Cff2Builder table : List.of(Cff2FaceTest.builder("0 hmoveto"),
+                Cff2FaceTest.builder("0 hmoveto").store(Cff2Builder.store(2, new double[0][], new int[0])))) {
+            tables.put("CFF2", table.build());
+            assertFalse(FontFaceTest.face(tables).hasVaryingOutlines());
+        }
+        tables.put("CFF2", new byte[4]);
+        assertFalse(FontFaceTest.face(tables).hasVaryingOutlines());
+        assertFalse(FontFaceTest.face(FontFaceTest.cff("CFF ")).hasVaryingOutlines());
+
+        Map<String, byte[]> trueType = FontFaceTest.trueType();
+        assertFalse(FontFaceTest.face(trueType).hasVaryingOutlines());
+        trueType.put("gvar", new byte[1]);
+        assertTrue(FontFaceTest.face(trueType).hasVaryingOutlines()); // although they are not supported
+    }
+
+    @Test
     void providersOnlyHaveTheDefaultInstance() throws FontFormatException {
         FontFace face = FontFaceTest.face(tables()).withOutlines(CffFaceTest::empty);
         assertEquals(0, face.instance(VariationSettings.DEFAULT).outline(0).contourCount());

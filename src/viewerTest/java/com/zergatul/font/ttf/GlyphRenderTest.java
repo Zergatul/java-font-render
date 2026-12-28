@@ -29,7 +29,7 @@ class GlyphRenderTest {
 
     private static GlyphData glyph(boolean[] onCurve, double[] xs, double[] ys) {
         GlyphOutline outline = new GlyphOutline(new int[] { xs.length - 1 }, onCurve, xs, ys, false, 0);
-        return new GlyphData(5, "simple", outline, outline.bounds(), Optional.empty(),
+        return new GlyphData(Optional.empty(), 5, "simple", outline, outline.bounds(), Optional.empty(),
                 Optional.of(new GlyphMetrics(3, 0)), GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
     }
 
@@ -99,8 +99,8 @@ class GlyphRenderTest {
     void rendersEmptyGlyphs() {
         GlyphOutline outline = new GlyphOutline(
                 new int[0], new boolean[0], new double[0], new double[0], false, 0);
-        GlyphData empty = new GlyphData(1, "empty", outline, outline.bounds(), Optional.empty(), Optional.empty(),
-                GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
+        GlyphData empty = new GlyphData(Optional.empty(), 1, "empty", outline, outline.bounds(),
+                Optional.empty(), Optional.empty(), GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
         GlyphRender render = render(empty, new RenderSettings(16, 8, 4, 1, 0, 0));
         assertEquals(Optional.empty(), render.problem());
         assertEquals(OptionalInt.of(0), render.coverageAt(0, 0));

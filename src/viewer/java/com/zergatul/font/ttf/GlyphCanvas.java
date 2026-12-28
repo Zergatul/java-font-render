@@ -22,7 +22,8 @@ import java.util.Set;
 /**
  * Shows a rendered glyph or line of text and lets the user zoom, pan and inspect pixels.
  *
- * <p>The view fits the content until the user moves it. From then on it stays as it is, also for other content.
+ * <p>The view fits the content until the user moves it. From then on it stays as it is, also for other content. While
+ * it fits, changing the instance of the same glyph leaves the view in place.
  */
 final class GlyphCanvas extends JPanel {
 
@@ -46,6 +47,7 @@ final class GlyphCanvas extends JPanel {
     private String placeholder = "";
     private Viewport viewport = new Viewport(1, 0, 0);
     private boolean fitting = true;
+    private FittedGlyph fitted; // survives an invalid instance without retaining any rendered images
     private Point pointer; // screen position, or null if it is outside
     private Dimension lastSize = new Dimension();
 
@@ -66,9 +68,20 @@ final class GlyphCanvas extends JPanel {
         });
     }
 
+    private record FittedGlyph(FontFace face, int glyphId, double scale, boolean colored) {
+        static FittedGlyph of(CanvasContent content) {
+            if (content instanceof GlyphRender render && render.glyph().instance().isPresent()) {
+                GlyphData glyph = render.glyph();
+                return new FittedGlyph(glyph.instance().get().face(), glyph.glyphId(), render.scale(), render.isColored());
+            }
+            return null;
+        }
+    }
+
     void show(CanvasContent content) {
         this.content = content;
-        if (fitting) {
+        // The content before this one does not matter, because an instance in between can be malformed.
+        if (fitting && (fitted == null || !fitted.equals(FittedGlyph.of(content)))) {
             fit();
         } else {
             contentChanged();
@@ -92,6 +105,10 @@ final class GlyphCanvas extends JPanel {
         return content;
     }
 
+    Viewport viewport() {
+        return viewport;
+    }
+
     double zoom() {
         return viewport.zoom();
     }
@@ -109,8 +126,10 @@ final class GlyphCanvas extends JPanel {
     /** Shows everything, and keeps doing so when the content or the size of the canvas changes. */
     void fit() {
         fitting = true;
+        fitted = null; // Without any content, the next one has to be fitted.
         if (content != null && getWidth() > 0 && getHeight() > 0) {
             viewport = content.fit(getWidth(), getHeight());
+            fitted = FittedGlyph.of(content);
         }
         contentChanged();
     }
@@ -135,6 +154,7 @@ final class GlyphCanvas extends JPanel {
 
     private void moveTo(Viewport viewport) {
         fitting = false;
+        fitted = null;
         this.viewport = viewport;
         // A resize event may still be queued for the dimensions already used by this move.
         lastSize = getSize();

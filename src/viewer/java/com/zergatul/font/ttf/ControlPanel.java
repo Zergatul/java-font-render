@@ -122,6 +122,9 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JTextArea selectionNote = note();
     private String shownCharacter = "";
     private String shownGlyphId = "";
+    private final VariationPanel variations = new VariationPanel(this::settingsChanged);
+    private final JPanel lineVariations = new JPanel(new BorderLayout(0, 6)); // for a line, which has no controls
+    private final JTextArea lineVariationNote = note();
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
@@ -208,6 +211,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         }
         addSelection();
         addLineSelection();
+        addVariations();
         addFallback();
         addRendering();
         addColors();
@@ -248,6 +252,11 @@ final class ControlPanel extends JPanel implements Scrollable {
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()),
                 fallbackStrategies.get(FallbackStrategy.COMBINING_SEQUENCE).isSelected()
                         ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER);
+    }
+
+    /** Returns the selected value for each axis of the font whose glyph is shown. It does not affect a line. */
+    List<Double> axisValues() {
+        return variations.values();
     }
 
     private MarkPositioning marks() {
@@ -388,6 +397,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         setInkColor(DEFAULT_INK);
         palette.reset();
         fallbackPalette.reset();
+        variations.reset();
         resetting = false;
         listener.settingsChanged();
         listener.overlaysChanged();
@@ -405,6 +415,10 @@ final class ControlPanel extends JPanel implements Scrollable {
         if (font == null) {
             return;
         }
+        variations.show(font.axes());
+        lineVariations.setVisible(font.axes().isVariable());
+        lineVariationNote.setText("Lines always use the default instance."
+                + (font.axes().isAdjustable() ? " The axes only apply to a single glyph." : ""));
         previousGlyph.setEnabled(selection.glyphId() > 0);
         nextGlyph.setEnabled(selection.glyphId() < font.numGlyphs() - 1);
         shownGlyphId = Integer.toString(selection.glyphId());
@@ -716,6 +730,33 @@ final class ControlPanel extends JPanel implements Scrollable {
         showOnlyIn(ViewMode.TEXT, first);
     }
 
+    /**
+     * Adds the controls of the axes for a single glyph, and a note for a line. The rows belong to the modes, while the
+     * panels inside of them hide themselves if the font is not variable.
+     */
+    private void addVariations() {
+        int first = getComponentCount();
+        addPanel(variations);
+        showOnlyIn(ViewMode.GLYPH, first);
+
+        first = getComponentCount();
+        lineVariations.setOpaque(false);
+        lineVariations.setBorder(BorderFactory.createEmptyBorder(VariationPanel.GAP, 0, 0, 0));
+        lineVariations.add(header("VARIATIONS", null), BorderLayout.PAGE_START);
+        lineVariationNote.setForeground(Theme.MUTED);
+        lineVariations.add(lineVariationNote);
+        lineVariations.setVisible(false);
+        addPanel(lineVariations);
+        showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    private void addPanel(JPanel panel) {
+        JPanel row = new JPanel(new BorderLayout());
+        row.setOpaque(false);
+        row.add(panel);
+        addWide(row, 0);
+    }
+
     /** Hides all rows added since then in other modes. */
     private void showOnlyIn(ViewMode mode, int firstRow) {
         modeRows.get(mode).addAll(rowsFrom(firstRow));
@@ -731,7 +772,7 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private void addRendering() {
         JButton reset = new JButton("Reset");
-        Theme.describe(reset, "Reset", "Restore the initial rendering, position and overlays");
+        Theme.describe(reset, "Reset", "Restore the initial rendering, axes, position and overlays");
         reset.addActionListener(_ -> reset());
         addHeader("RENDERING", reset, 14);
         addRow("Size, ppem", pixelsPerEm, 6);
@@ -963,6 +1004,11 @@ final class ControlPanel extends JPanel implements Scrollable {
     // Layout
 
     private void addHeader(String text, JComponent action, int gap) {
+        addWide(header(text, action), gap);
+    }
+
+    /** @param action control on the right side, or null */
+    static JPanel header(String text, JComponent action) {
         JLabel label = Theme.label(text, Theme.MUTED);
         label.setFont(Theme.font(Font.BOLD, 0.92f));
         JPanel header = new JPanel(new BorderLayout());
@@ -971,7 +1017,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         if (action != null) {
             header.add(action, BorderLayout.LINE_END);
         }
-        addWide(header, gap);
+        return header;
     }
 
     private void addRow(String text, JComponent component, int gap) {

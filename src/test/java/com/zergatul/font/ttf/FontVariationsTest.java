@@ -175,6 +175,18 @@ class FontVariationsTest {
         }
     }
 
+    @Test
+    void normalizesAValueForEveryAxis() throws FontFormatException {
+        FontVariations variations = variations(
+                List.of(WEIGHT, WIDTH, new Axis("wght", 0, 0, 1400, 1, 256)), null);
+        assertEquals(new NormalizedCoordinates(ONE / 2, -ONE, 0), variations.normalize(List.of(650.0, -10.0, 0.0)));
+        assertEquals(new NormalizedCoordinates(0, 0, ONE / 2), variations.normalize(List.of(400.0, 100.0, 700.0)));
+        for (List<Double> wrong : List.of(List.<Double>of(), List.of(400.0, 100.0), List.of(1.0, 1.0, Double.NaN),
+                List.of(Double.NEGATIVE_INFINITY, 1.0, 1.0), List.of(1.0, Double.POSITIVE_INFINITY, 1.0))) {
+            assertThrows(IllegalArgumentException.class, () -> variations.normalize(wrong));
+        }
+    }
+
     // Tables that cannot be used
 
     @Test

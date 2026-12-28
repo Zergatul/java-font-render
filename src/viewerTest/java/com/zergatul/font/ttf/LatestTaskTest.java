@@ -49,6 +49,26 @@ class LatestTaskTest {
         assertEquals(List.of("failed", "next"), results);
     }
 
+    @Test
+    void dropsResultsThatAreNoLongerCurrent() {
+        boolean[] current = { true };
+        Queue<Runnable> delivery = new ArrayDeque<>();
+        LatestTask tasks = new LatestTask(worker::add, delivery::add);
+        for (boolean isCurrent : new boolean[] { true, false }) {
+            tasks.submit(() -> current[0], () -> "done", results::add, e -> results.add(e.getMessage()));
+            worker.remove().run();
+            tasks.submit(() -> current[0], () -> {
+                throw new IllegalStateException("failed");
+            }, _ -> results.add("unexpected"), e -> results.add(e.getMessage()));
+            worker.remove().run();
+            current[0] = isCurrent; // changes after the tasks have finished
+            delivery.remove().run();
+            delivery.remove().run();
+            assertTrue(delivery.isEmpty());
+        }
+        assertEquals(List.of("done", "failed"), results);
+    }
+
     private void submit(String result) {
         tasks.submit(() -> result, results::add, e -> results.add(e.getMessage()));
     }

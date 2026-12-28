@@ -19,6 +19,16 @@ final class TestFont {
 
     final Map<String, ByteBuffer> tables = new LinkedHashMap<>();
 
+    /** Axis for {@link #axes}. The name can be null. */
+    record Axis(String tag, double min, double defaultValue, double max, boolean hidden, String name) {}
+
+    /** Named instance for {@link #axes}. The name can be null. */
+    record Instance(String name, double... values) {}
+
+    /** Axes of {@link #variable()}. */
+    static final List<Axis> AXES = List.of(
+            new Axis("wght", 100, 400, 900, false, "Weight"), new Axis("wdth", 50, 100, 100, false, "Width"));
+
     private record Feature(String tag, ByteBuffer lookup) {}
 
     private final List<Feature> substitutions = new ArrayList<>();
@@ -332,6 +342,68 @@ final class TestFont {
         byte[][] encoded = Arrays.stream(charStrings)
                 .map(program -> CharStrings.encode(isVersion2 ? program : program + " endchar")).toArray(byte[][]::new);
         return isVersion2 ? cff2(new Cff2Builder(encoded)) : cff(new CffBuilder(encoded));
+    }
+
+    /**
+     * Creates a variable CFF2 font with the {@link #AXES} and four glyphs, which are empty, a box for "a", a curve for
+     * "b", and a glyph for "c" that is only valid up to the default weight. The box is 200 units high and 100 wide. The
+     * width is 200 at the greatest weight, 60 at the least one, and 50 less in the narrowest design. The curve ends at
+     * 300 units, and at 500 with the greatest weight.
+     */
+    static TestFont variable(Instance... instances) {
+        Cff2Builder table = new Cff2Builder(CharStrings.encode(""),
+                CharStrings.encode("0 0 rmoveto 100 100 -40 -50 1 blend hlineto 200 vlineto -100 -100 40 50 1 blend"
+                        + " hlineto"),
+                CharStrings.encode("0 0 rmoveto 0 600 300 200 0 0 1 blend 0 0 0 rrcurveto"),
+                CharStrings.encode("32000 1000 0 0 1 blend hmoveto"));
+        double[][] regions = { { 0, 1, 1, 0, 0, 0 }, { -1, -1, 0, 0, 0, 0 }, { 0, 0, 0, -1, -1, 0 } };
+        return new TestFont().map('a', 'c', 1)
+                .cff2(table.store(Cff2Builder.store(2, regions, new int[] { 0, 1, 2 }))).axes(AXES, instances);
+    }
+
+    /** Adds axes, named instances and a table with their names. Values of instances are not checked. */
+    TestFont axes(List<Axis> axes, Instance... instances) {
+        List<String> names = new ArrayList<>();
+        int instanceSize = 4 + 4 * axes.size();
+        ByteBuffer fvar = ByteBuffer.allocate(16 + 20 * axes.size() + instanceSize * instances.length);
+        fvar.put(shorts(1, 0, 16, 2, axes.size(), 20, instances.length, instanceSize));
+        for (Axis axis : axes) {
+            fvar.put(axis.tag.getBytes(StandardCharsets.US_ASCII));
+            putFixed(fvar, axis.min, axis.defaultValue, axis.max);
+            fvar.putShort((short) (axis.hidden ? 1 : 0)).putShort(nameId(names, axis.name));
+        }
+        for (Instance instance : instances) {
+            fvar.putShort(nameId(names, instance.name)).putShort((short) 0);
+            putFixed(fvar, instance.values);
+        }
+        tables.put("fvar", fvar.flip());
+
+        int storage = 6 + 12 * names.size();
+        ByteBuffer name = ByteBuffer.allocate(storage + 2 * names.stream().mapToInt(String::length).sum());
+        name.put(shorts(0, names.size(), storage));
+        int offset = 0;
+        for (int i = 0; i < names.size(); i++) {
+            byte[] text = names.get(i).getBytes(StandardCharsets.UTF_16BE);
+            name.put(shorts(3, 1, 0x409, 256 + i, text.length, offset)).put(storage + offset, text);
+            offset += text.length;
+        }
+        tables.put("name", name.position(0));
+        return this;
+    }
+
+    /** Returns the ID of another name, or one that does not exist. */
+    private static short nameId(List<String> names, String name) {
+        if (name == null) {
+            return 999;
+        }
+        names.add(name);
+        return (short) (255 + names.size());
+    }
+
+    private static void putFixed(ByteBuffer buffer, double... values) {
+        for (double value : values) {
+            buffer.putInt((int) Math.round(value * 65536));
+        }
     }
 
     /** Replaces the outlines by a complete table. */

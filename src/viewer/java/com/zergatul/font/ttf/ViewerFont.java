@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -21,6 +22,7 @@ final class ViewerFont {
     private final ViewerFile file;
     private final int faceIndex;
     private final FontFace face;
+    private final FontAxes axes;
     private final int[] codePoints; // the lowest one of each glyph
     private final GlyphSelection initialSelection;
 
@@ -34,6 +36,7 @@ final class ViewerFont {
         this.file = file;
         this.faceIndex = faceIndex;
         this.face = face;
+        axes = FontAxes.read(face);
         codePoints = findCodePoints();
         initialSelection = findInitialSelection();
     }
@@ -62,6 +65,11 @@ final class ViewerFont {
         return face;
     }
 
+    /** Returns the axes of the font, which are empty if it is not variable. */
+    FontAxes axes() {
+        return axes;
+    }
+
     String name() {
         return face.fullName().orElseGet(() -> path().getFileName().toString());
     }
@@ -78,23 +86,35 @@ final class ViewerFont {
         return face.hasCharacterMap();
     }
 
+    /** Reads a glyph of the default instance. */
     GlyphData glyph(int glyphId) throws FontFormatException {
-        return GlyphData.read(face, glyphId);
+        return GlyphData.read(axes.instance(axes.defaults()), glyphId);
     }
 
-    /** Draws a glyph without regard to any variation selector. */
+    /** Draws a glyph of the default instance without regard to any variation selector. */
     GlyphRender render(int glyphId, RenderSettings settings) throws FontFormatException {
-        return render(glyphId, false, settings);
+        return render(glyphId, false, axes.defaults(), settings);
     }
 
-    /** Draws the selected glyph. It has no color layers if the selection requests text presentation. */
+    /** Draws the selected glyph of the default instance. */
     GlyphRender render(GlyphSelection selection, RenderSettings settings) throws FontFormatException {
-        return render(selection.glyphId(), selection.isText(), settings);
+        return render(selection, axes.defaults(), settings);
     }
 
-    private GlyphRender render(int glyphId, boolean isText, RenderSettings settings) throws FontFormatException {
+    /**
+     * Draws the selected glyph. It has no color layers if the selection requests text presentation.
+     *
+     * @param axisValues value for each of the {@link #axes}, in their order
+     */
+    GlyphRender render(GlyphSelection selection, List<Double> axisValues, RenderSettings settings)
+            throws FontFormatException {
+        return render(selection.glyphId(), selection.isText(), axisValues, settings);
+    }
+
+    private GlyphRender render(int glyphId, boolean isText, List<Double> axisValues, RenderSettings settings)
+            throws FontFormatException {
         ScaledFont font = new ScaledFont(face, settings.pixelsPerEm());
-        GlyphData glyph = glyph(glyphId);
+        GlyphData glyph = GlyphData.read(axes.instance(axisValues), glyphId);
         ColorGlyph color = isText ? face.textGlyph(glyphId, glyph.outline()) : face.colorGlyph(glyphId);
         try {
             return GlyphRender.createAtScale(glyph, color, font.scale(), settings);

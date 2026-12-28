@@ -440,7 +440,7 @@ class ControlPanelTest {
         return null;
     }
 
-    private final class Listener implements ControlPanel.Listener {
+    final class Listener implements ControlPanel.Listener {
 
         @Override
         public void characterEntered(String text) {}

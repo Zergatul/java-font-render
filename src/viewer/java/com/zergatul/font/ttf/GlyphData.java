@@ -6,11 +6,13 @@ import java.util.Optional;
 /**
  * Parsed glyph with everything the viewer shows about it. Coordinates are in font units.
  *
+ * @param instance       instance of the font that the outline belongs to, or empty if it does not come from a font
  * @param declaredBounds bounds from the glyph header, or empty if the glyph has no data. Only TrueType glyphs have one.
- * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones
+ * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones. They are those of the
+ *                       default instance, even if the outline is from another one.
  */
 record GlyphData(
-        int glyphId, String kind, FaceOutline outline, Optional<OutlineBounds> bounds,
+        Optional<FontInstance> instance, int glyphId, String kind, FaceOutline outline, Optional<OutlineBounds> bounds,
         Optional<GlyphBounds> declaredBounds, Optional<GlyphMetrics> metrics, GlyphPoints points,
         ImpliedPoints impliedPoints) {
 
@@ -49,19 +51,19 @@ record GlyphData(
         }
     }
 
-    /** Reads a glyph of a face whose outlines come from the font. */
-    static GlyphData read(FontFace face, int glyphId) throws FontFormatException {
-        FaceOutline outline = face.outline(glyphId);
-        return switch (face.outlineFormat()) {
-            case TRUETYPE -> readTrueType(face, glyphId, outline);
-            case CFF -> create(face, glyphId, "CFF (cubic)", outline, Optional.empty());
-            case CFF2 -> create(face, glyphId, "CFF2 (cubic)", outline, Optional.empty());
+    /** Reads a glyph of an instance whose outlines come from the font. */
+    static GlyphData read(FontInstance instance, int glyphId) throws FontFormatException {
+        FaceOutline outline = instance.outline(glyphId);
+        return switch (instance.face().outlineFormat()) {
+            case TRUETYPE -> readTrueType(instance, glyphId, outline);
+            case CFF -> create(instance, glyphId, "CFF (cubic)", outline, Optional.empty());
+            case CFF2 -> create(instance, glyphId, "CFF2 (cubic)", outline, Optional.empty());
         };
     }
 
-    private static GlyphData readTrueType(FontFace face, int glyphId, FaceOutline outline)
+    private static GlyphData readTrueType(FontInstance instance, int glyphId, FaceOutline outline)
             throws FontFormatException {
-        Glyph glyph = face.glyph(glyphId);
+        Glyph glyph = instance.face().glyph(glyphId);
         String kind = switch (glyph) {
             case Glyph.Empty _ -> "empty";
             case SimpleGlyph _ -> "simple";
@@ -72,12 +74,18 @@ record GlyphData(
             case SimpleGlyph simple -> Optional.of(simple.bounds());
             case CompositeGlyph composite -> Optional.of(composite.bounds());
         };
-        return create(face, glyphId, kind, outline, declaredBounds);
+        return create(instance, glyphId, kind, outline, declaredBounds);
     }
 
     private static GlyphData create(
-            FontFace face, int glyphId, String kind, FaceOutline outline, Optional<GlyphBounds> declaredBounds) {
-        return new GlyphData(glyphId, kind, outline, outline.bounds(), declaredBounds, face.metrics(outline),
-                GlyphPoints.of(outline), ImpliedPoints.of(outline));
+            FontInstance instance, int glyphId, String kind, FaceOutline outline,
+            Optional<GlyphBounds> declaredBounds) {
+        return new GlyphData(Optional.of(instance), glyphId, kind, outline, outline.bounds(), declaredBounds,
+                instance.face().metrics(outline), GlyphPoints.of(outline), ImpliedPoints.of(outline));
+    }
+
+    /** Names the advance width, which does not belong to the outline if this is not the default instance. */
+    String advanceLabel() {
+        return instance.isEmpty() || instance.get().coordinates().isDefault() ? "advance" : "default advance";
     }
 }

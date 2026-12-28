@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -34,6 +35,24 @@ final class LatestTask {
         if (start) {
             worker.execute(this::drain);
         }
+    }
+
+    /**
+     * Runs a task whose result can become useless in the meantime, for example because another font was opened.
+     *
+     * @param isCurrent called right before one of the callbacks, which are skipped if it returns false
+     */
+    <T> void submit(
+            BooleanSupplier isCurrent, Callable<T> task, Consumer<T> onSuccess, Consumer<Throwable> onFailure) {
+        submit(task, result -> {
+            if (isCurrent.getAsBoolean()) {
+                onSuccess.accept(result);
+            }
+        }, e -> {
+            if (isCurrent.getAsBoolean()) {
+                onFailure.accept(e);
+            }
+        });
     }
 
     private void drain() {

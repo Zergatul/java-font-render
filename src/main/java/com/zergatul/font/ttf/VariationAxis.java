@@ -31,12 +31,14 @@ record VariationAxis(
      */
     int normalize(double value) {
         int origin = Fixed.of(defaultValue);
-        long distance = (long) Fixed.of(Math.clamp(value, minValue, maxValue)) - origin;
+        int min = Fixed.of(minValue);
+        int max = Fixed.of(maxValue);
+        long distance = (long) Math.clamp(Fixed.of(value), min, max) - origin;
         // The distance is 0 if there is no range on its side. Otherwise, it cannot exceed the range.
         if (distance < 0) {
-            return (int) -Fixed.multiplyDivide(-distance, Fixed.ONE, (long) origin - Fixed.of(minValue));
+            return (int) -Fixed.multiplyDivide(-distance, Fixed.ONE, (long) origin - min);
         }
         return distance == 0
-                ? 0 : (int) Fixed.multiplyDivide(distance, Fixed.ONE, (long) Fixed.of(maxValue) - origin);
+                ? 0 : (int) Fixed.multiplyDivide(distance, Fixed.ONE, (long) max - origin);
     }
 }

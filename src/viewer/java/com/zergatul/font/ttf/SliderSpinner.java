@@ -26,18 +26,25 @@ final class SliderSpinner extends JPanel {
     /** Creates a control for a symmetric range around 0. The slider moves in hundredths. */
     static SliderSpinner ofFractions(String name, String tooltip, double limit, double step, Runnable onChange) {
         int sliderLimit = (int) Math.round(limit * 100);
-        SpinnerNumberModel model = new SpinnerNumberModel(0.0, -limit, limit, step) {
-            @Override
-            public void setValue(Object value) {
-                // Keep the six decimals shown by the editor. Accumulating 0.05 in binary can
-                // otherwise leave a displayed 0.5 just below the rounding threshold.
-                if (value instanceof Double d) {
-                    value = Math.round(d * 1_000_000) / 1_000_000.0;
-                }
-                super.setValue(value);
-            }
-        };
-        return new SliderSpinner(name, tooltip, model, "0.######", -sliderLimit, sliderLimit, 100, onChange);
+        return new SliderSpinner(name, tooltip, new DecimalModel(0, -limit, limit, step), DecimalModel.PATTERN,
+                -sliderLimit, sliderLimit, 100, onChange);
+    }
+
+    /**
+     * Creates a control for any range within that of 16.16 numbers. Both limits can be equal. The slider has at least
+     * 100 steps, unless the range is tiny, and stops at multiples of a power of ten and at both limits. Values have up
+     * to six decimals.
+     */
+    static SliderSpinner ofRange(String name, String tooltip, double min, double max, Runnable onChange) {
+        // The editor rejects values out of range, so the limits have to be the same as they are shown.
+        double first = DecimalModel.round(min);
+        double last = DecimalModel.round(max);
+        int scale = 1;
+        while ((last - first) * scale < 100 && scale < 10_000) {
+            scale *= 10;
+        }
+        return new SliderSpinner(name, tooltip, new DecimalModel(first, first, last, 1.0 / scale),
+                DecimalModel.PATTERN, (int) Math.floor(first * scale), (int) Math.ceil(last * scale), scale, onChange);
     }
 
     private SliderSpinner(
@@ -63,7 +70,8 @@ final class SliderSpinner extends JPanel {
             onChange.run();
         });
         slider.addChangeListener(_ -> {
-            if (!synchronizing) {
+            // Starting or ending a drag also fires a change event. Keep the precise value until the thumb moves.
+            if (!synchronizing && slider.getValue() != sliderPosition()) {
                 // The model must keep its number type, which differs between integers and fractions.
                 if (model.getNumber() instanceof Integer) {
                     spinner.setValue(slider.getValue());
@@ -76,8 +84,27 @@ final class SliderSpinner extends JPanel {
 
     private void updateSlider() {
         synchronizing = true;
-        slider.setValue((int) Math.round(value() * sliderScale));
+        slider.setValue(sliderPosition());
         synchronizing = false;
+    }
+
+    /** The limits do not have to be multiples of a step, but the slider reaches its ends there. */
+    private int sliderPosition() {
+        SpinnerNumberModel model = (SpinnerNumberModel) spinner.getModel();
+        if (value() <= ((Number) model.getMinimum()).doubleValue()) {
+            return slider.getMinimum();
+        }
+        if (value() >= ((Number) model.getMaximum()).doubleValue()) {
+            return slider.getMaximum();
+        }
+        return Math.clamp(Math.round(value() * sliderScale), slider.getMinimum(), slider.getMaximum());
+    }
+
+    @Override
+    public void setEnabled(boolean enabled) {
+        super.setEnabled(enabled);
+        spinner.setEnabled(enabled);
+        slider.setEnabled(enabled);
     }
 
     double value() {
@@ -94,5 +121,33 @@ final class SliderSpinner extends JPanel {
 
     void setValue(double value) {
         spinner.setValue(value);
+    }
+
+    /** Limits numbers to the range, and to the six decimals that the editor shows. */
+    private static final class DecimalModel extends SpinnerNumberModel {
+
+        static final String PATTERN = "0.######";
+
+        private final double min;
+        private final double max;
+
+        DecimalModel(double value, double min, double max, double step) {
+            super(value, min, max, step);
+            this.min = min;
+            this.max = max;
+        }
+
+        /**
+         * Rounds to six decimals. Accumulating 0.05 in binary can otherwise leave a displayed 0.5 just below the
+         * rounding threshold.
+         */
+        static double round(double value) {
+            return Math.round(value * 1_000_000) / 1_000_000.0;
+        }
+
+        @Override
+        public void setValue(Object value) {
+            super.setValue(value instanceof Double d ? Math.clamp(round(d), min, max) : value);
+        }
     }
 }
