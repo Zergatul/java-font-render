@@ -25,6 +25,9 @@ final class RandomFont {
     /** The characters that have a glyph. No other glyphs exist, except for .notdef. */
     static final String CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn";
 
+    /** Optional features of {@link #featureFont}. */
+    static final List<String> FEATURES = List.of("dlig", "liga", "lnum", "onum", "pnum", "tnum");
+
     private static final int NUM_GLYPHS = CHARACTERS.length() + 1;
 
     private static final int BASE = 1;
@@ -116,6 +119,90 @@ final class RandomFont {
         return sfnt(tables, 0);
     }
 
+    /**
+     * Creates a font where each of the {@link #FEATURES} and {@code rlig} uses some of the lookups, which have
+     * alternates as well, on their own and in contexts. Otherwise it is like {@link #gsubFont}.
+     *
+     * @param hasAlternates whether there are any. Everything else is the same without them for the same seed.
+     */
+    byte[] featureFont(boolean hasAlternates) {
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 8));
+        tables.put("GDEF", gdef());
+        tables.put("GPOS", gpos());
+        int count = 5 + random.nextInt(4);
+        List<Object> lookups = new ArrayList<>(Collections.nCopies(count, 0)); // nested ones follow
+        for (int i = 0; i < count; i++) {
+            switch (random.nextInt(4)) {
+                case 0 -> lookups.set(i, alternateLookup(hasAlternates));
+                case 1 -> {
+                    // The context has a single input glyph, so there is nothing that a nested lookup could combine.
+                    Filter filter = filter();
+                    List<Object> fields = new ArrayList<>(List.of(3));
+                    addCoverages(fields, false, random.nextInt(2));
+                    addCoverages(fields, false, 1);
+                    addCoverages(fields, false, random.nextInt(2));
+                    fields.addAll(List.of(1, 0, lookups.size()));
+                    lookups.set(i, lookup(6, filter, List.of(struct(fields.toArray()))));
+                    lookups.add(alternateLookup(hasAlternates));
+                }
+                default -> lookups.set(i, substitutionLookup());
+            }
+        }
+
+        // The language systems have the same features. The one for German has the second half, with other lookups.
+        List<String> tags = new ArrayList<>(FEATURES);
+        tags.add("rlig");
+        Collections.sort(tags);
+        List<Object> features = new ArrayList<>(List.of(2 * tags.size()));
+        List<Object> standard = new ArrayList<>(List.of(0, 0xFFFF, tags.size()));
+        List<Object> german = new ArrayList<>(standard);
+        for (int i = 0; i < tags.size(); i++) {
+            standard.add(2 * i);
+            german.add(2 * i + 1);
+            for (int j = 0; j < 2; j++) {
+                features.addAll(List.of(tags.get(i), sparseFeature(count)));
+            }
+        }
+        byte[] script = struct(struct(standard.toArray()), 1, "DEU ", struct(german.toArray()));
+        lookups.addFirst(lookups.size());
+        tables.put("GSUB", struct(
+                1, 0, struct(1, "latn", script), struct(features.toArray()), struct(lookups.toArray())));
+        return sfnt(tables, 0);
+    }
+
+    /** Uses about a third of the lookups, possibly none, so that several features only share some of them. */
+    private byte[] sparseFeature(int lookupCount) {
+        List<Object> indexes = new ArrayList<>();
+        for (int i = 0; i < lookupCount; i++) {
+            if (random.nextInt(3) == 0) {
+                indexes.add(i);
+            }
+        }
+        indexes.addAll(0, List.of(0, indexes.size()));
+        return struct(indexes.toArray());
+    }
+
+    /** Creates a lookup with alternates, or one that never matches. */
+    private byte[] alternateLookup(boolean hasAlternates) {
+        List<byte[]> subtables = new ArrayList<>();
+        for (int i = 1 + random.nextInt(2); i > 0; i--) {
+            TreeSet<Integer> covered = commonGlyphs(6);
+            List<Object> fields = new ArrayList<>(List.of(1, coverage(covered), covered.size()));
+            for (int j = 0; j < covered.size(); j++) {
+                int count = random.nextInt(4); // An empty set leaves the glyph to the next subtable.
+                List<Object> set = new ArrayList<>(List.of(count));
+                for (int k = 0; k < count; k++) {
+                    set.add(result());
+                }
+                fields.add(struct(set.toArray()));
+            }
+            subtables.add(struct(fields.toArray()));
+        }
+        byte[] lookup = lookup(3, filter(), subtables);
+        return hasAlternates ? lookup : struct(1, 0, 0);
+    }
+
     /** Creates a font with nothing but a {@code kern} table to position the glyphs. */
     byte[] legacyFont() {
         Map<String, byte[]> tables = commonTables();
@@ -148,7 +235,7 @@ final class RandomFont {
         return text.toString();
     }
 
-    /** Creates a text for {@link #gsubFont} or {@link #contextualFont}, where most characters are substituted. */
+    /** Creates a text for any of the fonts with substitutions, where most characters are substituted. */
     String commonText(int length) {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < length; i++) {

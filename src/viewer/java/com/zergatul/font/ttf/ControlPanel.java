@@ -1,6 +1,8 @@
 package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -50,6 +52,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -121,7 +124,10 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private final SliderSpinner pixelsPerEm;
     private final SliderSpinner samples;
-    private final JCheckBox substitutions = checkBox("Standard (GSUB)");
+    private final JCheckBox standardLigatures = checkBox("Standard");
+    private final JCheckBox discretionaryLigatures = checkBox("Discretionary");
+    private final JComboBox<FigureSpacing> figureSpacing = new JComboBox<>(FigureSpacing.values());
+    private final JComboBox<FigureStyle> figureStyle = new JComboBox<>(FigureStyle.values());
     private final JTextArea substitutionNote = note();
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
@@ -229,7 +235,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning(), substitutions.isSelected() ? Substitutions.STANDARD : Substitutions.NONE,
+                kerning(), substitutions(),
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
     }
 
@@ -304,6 +310,11 @@ final class ControlPanel extends JPanel implements Scrollable {
         resetting = before;
     }
 
+    private Substitutions substitutions() {
+        return new Substitutions(standardLigatures.isSelected(), discretionaryLigatures.isSelected(),
+                (FigureSpacing) figureSpacing.getSelectedItem(), (FigureStyle) figureStyle.getSelectedItem());
+    }
+
     private Kerning kerning() {
         for (var entry : kerning.entrySet()) {
             if (entry.getValue().isSelected()) {
@@ -337,7 +348,10 @@ final class ControlPanel extends JPanel implements Scrollable {
         resetting = true;
         pixelsPerEm.setValue(DEFAULT_PIXELS_PER_EM);
         samples.setValue(DEFAULT_SAMPLES);
-        substitutions.setSelected(false);
+        standardLigatures.setSelected(false);
+        discretionaryLigatures.setSelected(false);
+        figureSpacing.setSelectedItem(FigureSpacing.DEFAULT);
+        figureStyle.setSelectedItem(FigureStyle.DEFAULT);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
@@ -655,11 +669,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Samples", samples, 6);
 
         int first = getComponentCount();
-        Theme.describe(substitutions, "Standard ligatures and substitutions",
-                "Apply the required feature, rlig and liga from the GSUB table for Latin, "
-                        + "such as fi ligatures and letters that change next to certain others");
-        substitutions.addActionListener(_ -> settingsChanged());
-        addRow("Ligatures", substitutions, 6);
+        addSubstitutions();
         substitutionNote.setForeground(Theme.MUTED);
         addWide(substitutionNote, 2);
 
@@ -687,6 +697,50 @@ final class ControlPanel extends JPanel implements Scrollable {
         pairRow.add(kerningPair);
         addWide(pairRow, 8);
         showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    private void addSubstitutions() {
+        Theme.describe(standardLigatures, "Standard ligatures and substitutions",
+                "Apply liga from the GSUB table for Latin, "
+                        + "such as fi ligatures and letters that change next to certain others");
+        Theme.describe(discretionaryLigatures, "Discretionary ligatures",
+                "Apply dlig from the GSUB table for Latin, such as decorative ligatures for ct and st");
+        JPanel ligatures = new JPanel(new BorderLayout(10, 0));
+        ligatures.setOpaque(false);
+        ligatures.add(standardLigatures, BorderLayout.LINE_START);
+        ligatures.add(discretionaryLigatures);
+        for (JCheckBox checkBox : List.of(standardLigatures, discretionaryLigatures)) {
+            checkBox.addActionListener(_ -> settingsChanged());
+        }
+        addRow("Ligatures", ligatures, 6);
+
+        Theme.describe(figureSpacing, "Digit width",
+                "Digits meant to have the same width (tnum), or individual widths (pnum), if the font has them");
+        addChoice("Digit width", figureSpacing, spacing -> switch (spacing) {
+            case DEFAULT -> "Font default";
+            case PROPORTIONAL -> "Proportional (pnum)";
+            case TABULAR -> "Tabular (tnum)";
+        });
+        Theme.describe(figureStyle, "Digit style",
+                "Digits as tall as capitals (lnum), or of different heights (onum), if the font has them");
+        addChoice("Digit style", figureStyle, style -> switch (style) {
+            case DEFAULT -> "Font default";
+            case LINING -> "Lining (lnum)";
+            case OLD_STYLE -> "Old-style (onum)";
+        });
+    }
+
+    private <T> void addChoice(String text, JComboBox<T> choice, Function<T, String> label) {
+        choice.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public Component getListCellRendererComponent(
+                    JList<?> list, Object value, int index, boolean selected, boolean focused) {
+                return super.getListCellRendererComponent(list, label.apply((T) value), index, selected, focused);
+            }
+        });
+        choice.addActionListener(_ -> settingsChanged());
+        addRow(text, choice, 6);
     }
 
     private void addColors() {

@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), single, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), single, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -22,7 +22,7 @@ A second, optional subtable in format 14 lists variation sequences, which consis
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
 
-The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. Lookup subtables are available as bounded readers, and only those for pair kerning and for single, ligature and contextual substitutions are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
+The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. Lookup subtables are available as bounded readers, and only those for pair kerning and for single, alternate, ligature and contextual substitutions are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
 
 - A script that the font does not list uses the features of `DFLT`. A language that the script does not list uses the default language system of this script. If the script has none, it has no features for this language, and there is no further fallback.
 - `gpos.lookupIndexes("latn", "dflt", "kern")` selects the Latin script’s default kerning lookups. The result is a `BitSet` whose ascending indexes give the order of application, with duplicates removed. The required feature of a language system is available separately.
@@ -38,11 +38,14 @@ The OpenType Layout parser reads the scripts, language systems, features and loo
 - Lookup flags that skip base glyphs, ligatures or marks are respected, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without usable ones, nothing is skipped, and they are not derived from Unicode.
 - All data is checked when it is read, except for skipped lookups. If any used part is malformed, the font counts as having no `GPOS` kerning for this script and language, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts.
 
-`GsubSubstitution` interprets the standard substitutions for one script and language: the lookups of the features `rlig` (required ligatures) and `liga` (standard ligatures), and those of the feature that the language system marks as required.
+`GsubSubstitution` interprets the selected substitutions for one script and language. Selecting any feature also enables `rlig` (required ligatures) and the feature that the language system marks as required. The optional features are `liga` (standard ligatures), `dlig` (discretionary ligatures), `tnum` and `pnum` (tabular and proportional figures), and `lnum` and `onum` (lining and old-style figures).
 
-- Single substitutions (lookup type 1, formats 1 and 2) and ligatures (type 4) are supported, directly or in extension subtables (type 7). So are contextual (type 5) and chained contextual substitutions (type 6) in format 3, where every glyph of the sequence has its own coverage table.
+- Single substitutions (lookup type 1, formats 1 and 2), alternates (type 3) and ligatures (type 4) are supported, directly or in extension subtables (type 7).
+- Alternates offer several glyphs for one, and the first of them is always used, as in HarfBuzz for a feature that is simply turned on. Palatino Linotype has its proportional digits like this. A glyph with an empty list of alternates does not match, so the next subtable is tried. The glyphs after the first one are not checked.
+- Contextual (type 5) and chained contextual substitutions (type 6) are supported in format 3, where every glyph of the sequence has its own coverage table.
 - Lookups of other types are skipped, while the remaining ones still apply. A contextual lookup with any subtable in format 1 or 2 is skipped as a whole, because the other subtables could replace glyphs that this one protects. A font that uses such lookups to prevent a ligature in some places can therefore show it there.
-- All other features, such as `ccmp`, `locl`, `calt`, `clig`, `dlig` and `smcp`, are ignored.
+- All other features, such as `ccmp`, `locl`, `calt`, `clig` and `smcp`, are ignored.
+- A selected feature that the font does not have, or only with unsupported lookups, has no effect on the others. `features()` lists those with at least one supported lookup.
 - Lookups apply in the order of their indexes, and each of them once, even if several features share it. Every lookup goes over the result of the previous ones from left to right. It does not look at its own output again, except as the context before a glyph.
 - A context applies its nested lookups in the order the font specifies, each at one position in the input. A lookup referenced only by a context runs only at the positions that context selects. Matching resumes after the input, so the next match can start in the lookahead.
 - A context with no actions still matches and protects its input from later subtables of the lookup. If any action refers to an unsupported lookup, the context skips all its actions because they can depend on one another.
@@ -96,7 +99,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
 - `hasLegacyKerning()` tells whether the `kern` table has usable pairs, and `legacyKerning(left, right)` returns an adjustment in font units. Pairs refer to the glyphs themselves, even if a component provides the metrics.
 - `gposKerning(script, language)` reads the supported pair kerning in `GPOS`, or returns empty if there is none. `gpos()` returns the directory of all glyph positioning features.
-- `gsubSubstitution(script, language)` reads the supported standard substitutions in `GSUB`, or returns empty if there are none.
+- `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
 - CFF and CFF2 faces provide everything except outlines, color layers and legacy kerning, which OpenType allows only with TrueType outlines.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
@@ -221,6 +224,37 @@ With Calibri, this line has four glyphs. The second glyph represents the three c
 
 Try the same line in Cambria. Both "f" characters start with the same glyph. The "i" triggers a different shape for the second "f" and stays unchanged itself. The line keeps all six glyphs. For the third glyph, `isSubstituted()` is true and `isLigature()` is false.
 
+`Substitutions` is immutable and has four independent choices. Each method returns a copy with one of them changed.
+
+| Choice | Values and features |
+| --- | --- |
+| `withStandardLigatures` | On (`liga`) or off |
+| `withDiscretionaryLigatures` | On (`dlig`) or off, for decorative ligatures such as "st" in Calibri |
+| `with(FigureSpacing)` | `TABULAR` (`tnum`), `PROPORTIONAL` (`pnum`) or `DEFAULT` for the digits that the font has by default |
+| `with(FigureStyle)` | `LINING` (`lnum`), `OLD_STYLE` (`onum`) or `DEFAULT` |
+
+```java
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
+
+// Request equal advances and capital-height digits for a changing number.
+Substitutions digits = Substitutions.NONE.with(FigureSpacing.TABULAR).with(FigureStyle.LINING);
+TextLine health = TextLine.layOut(font, "HP 1,234", Kerning.NONE, digits);
+
+Substitutions everything = Substitutions.STANDARD.withDiscretionaryLigatures(true)
+        .with(FigureSpacing.PROPORTIONAL).with(FigureStyle.OLD_STYLE);
+
+// Whether the font supports a feature. This does not depend on the text.
+boolean hasTabular = font.face().gsubSubstitution("latn", "dflt", digits)
+        .filter(rules -> rules.features().contains("tnum")).isPresent();
+```
+
+- `NONE` skips `GSUB` entirely. `STANDARD` enables standard ligatures and required substitutions.
+- A feature that the font does not have changes nothing, and the others still apply. Its digits can already have the requested design. For example, those of Consolas always have the same width, although it has no `tnum`. The digits of Palatino Linotype have the same width by default, and only `pnum` changes that.
+- `TABULAR` selects the digits that the font provides for this purpose. The library neither checks nor changes their widths. Select it together with a style, because this can have its own widths. For example, the old-style digits of Arial are proportional without `tnum`. A number can still change its width with the number of digits, with punctuation, with kerning, or if some of its characters come from a fallback font. Use `Kerning.NONE` for a stable width, and compare the advance widths of the ten digits if you depend on it.
+
+The following applies to all substitutions.
+
 - Every character belongs to exactly one glyph. A lookup can skip a mark between characters of a ligature. The mark keeps its own glyph and index after the ligature.
 - Fonts and variation sequences are resolved first, for each character on its own. Substitutions then apply within each run, so glyphs of different fonts never form a ligature and are never the context of each other. A fallback font uses its own substitutions. Each run reports the substitutions applied and whether it exceeded the matching limit (`substitutionLimitReached()`).
 - Kerning applies to the result. Neither it nor the advance width treats a ligature differently from other glyphs, and the indices of a `PairAdjustment` refer to the glyphs after substitutions.
@@ -344,7 +378,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-There is no general shaping, bidirectional reordering or line wrapping. Multiple, alternate and reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, and optional features cannot be selected. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Multiple and reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported. The only optional features are those for [ligatures and digits](#substitutions). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -399,7 +433,8 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
 - `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Single glyphs are not affected.
-- `Ligatures` in the side panel turns on the [standard substitutions](#substitutions) for Latin text. They are off at first and after `Reset`, and keep their state when you change the text, font or mode. The note below tells how many ligatures and single glyphs were substituted, or that the font has nothing usable. The single glyphs include those that depend on their neighbors, such as the "f" before "i" in Cambria. For a ligature, the side panel lists its characters with their original glyphs, and `Glyph` shows the resulting one. The same character stays selected when you switch them on or off.
+- `Ligatures` in the side panel turns on the `Standard` (`liga`) and `Discretionary` (`dlig`) ones for Latin text, independently of each other. `Digit width` offers `Tabular (tnum)` and `Proportional (pnum)`, and `Digit style` offers `Lining (lnum)` and `Old-style (onum)`. These are the choices of [`Substitutions`](#substitutions). Everything is off or `Font default` at first and after `Reset`, and keeps its state when you change the text, font or mode.
+- The note below them tells how many ligatures and single glyphs were substituted. It lists selected features that the font does not have or that are not supported as not usable, and those that it has but that change nothing in this text as having no effect. If the line uses the fallback font, both fonts are described separately. To see whether digits really have the same width, turn on `Glyph advances`. For example, Calibri has `tnum`, but its digits are tabular by default, so it has no effect. The single glyphs include digits, and those that depend on their neighbors, such as the "f" before "i" in Cambria. For a ligature, the side panel lists its characters with their original glyphs, and `Glyph` shows the resulting one. The same character stays selected when you switch them on or off.
 - `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
 - The side panel shows the character, its variation selector and whether the font lists this sequence, the glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Open in single glyph view` shows the points and bounds of exactly this glyph. It keeps the selector, so a glyph in text presentation stays without color. For a substituted glyph, it opens the result by its ID.
 - `Fallback font` in the side panel selects one additional font for characters and variation sequences that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
@@ -436,15 +471,15 @@ The default `check` and `build` tasks run the regular and viewer tests. To run a
 
 ### Comparison with HarfBuzz
 
-`comparisonTest` compares glyph IDs, text positions, advances, placement, kerning and standard substitutions with the `hb-shape` tool of [HarfBuzz](https://github.com/harfbuzz/harfbuzz), without any tolerance. Nothing else uses or downloads it.
+`comparisonTest` compares glyph IDs, text positions, advances, placement, kerning and the supported substitutions with the `hb-shape` tool of [HarfBuzz](https://github.com/harfbuzz/harfbuzz), without any tolerance. Nothing else uses or downloads it.
 
 - On 64-bit Windows, Gradle downloads the official build of version 15.2.0 (about 15 MB unpacked) into its cache, and checks its SHA-256 before extracting `hb-shape.exe` and its libraries to `build/harfbuzz`. To update it, change the version and checksum together in `build.gradle.kts`.
 - With `--offline`, only a cached archive is used. Without one, and on platforms that have no pinned build, Gradle prints a warning and skips these tests, while the rest of the suite still runs. A failed download or a wrong checksum is an error.
 - To use another `hb-shape`, for example on Linux, add `-PhbShape=/usr/bin/hb-shape`. Nothing is downloaded then. Other versions can behave differently.
-- The tests use generated fonts with random but reproducible `GPOS` and `GSUB` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
+- The tests use generated fonts with random but reproducible `GPOS` and `GSUB` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. All 36 combinations of [`Substitutions`](#substitutions) are used for the generated fonts, and ten of them for installed fonts such as Candara, Calibri and Palatino Linotype. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
 - A failure lists the differing glyphs with the subtables that adjusted them, and the command to repeat it. Generated fonts are kept in the temporary directory that is part of the command.
 
-HarfBuzz is a complete shaper, so all of its default features except for `kern`, and `liga` and `rlig` for lines with substitutions, are turned off. The texts have no combining characters or others that need shaping. Substitutions of installed fonts are not compared if these features use unsupported lookups, directly or in a context. In generated fonts, nested ligatures stay within the input of their context, because HarfBuzz handles others differently, as described for `GsubSubstitution`. The remaining known differences are not ignored, but calculated from the font:
+HarfBuzz is a complete shaper, so all of its default features except for `kern`, and `rlig` and the selected features for lines with substitutions, are turned off. The texts have no combining characters or others that need shaping. Substitutions of installed fonts are not compared if these features use unsupported lookups, directly or in a context. In generated fonts, nested ligatures stay within the input of their context, because HarfBuzz handles others differently, as described for `GsubSubstitution`. The remaining known differences are not ignored, but calculated from the font:
 
 - The library takes the metrics of a composite glyph from the component marked with USE_MY_METRICS, while HarfBuzz uses the entry in `hmtx`.
 - HarfBuzz sets the advance of glyphs that `GDEF` classifies as marks to zero.

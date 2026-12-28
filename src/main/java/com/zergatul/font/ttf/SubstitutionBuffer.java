@@ -47,6 +47,7 @@ final class SubstitutionBuffer {
     private final List<SubstitutedGlyph> original;
     private final Item[] items; // by position, null for those that were removed
     private int size;
+    private int changes;
     private long remainingSteps;
 
     /** Position before the first glyph and after the last one. */
@@ -107,6 +108,11 @@ final class SubstitutionBuffer {
     /** Returns the current number of glyphs. */
     int size() {
         return size;
+    }
+
+    /** Returns a number that differs from an earlier one if any glyph has been replaced by another one since then. */
+    int changes() {
+        return changes;
     }
 
     /** Returns the position after the last glyph. */
@@ -229,6 +235,9 @@ final class SubstitutionBuffer {
         }
 
         void replace(int glyphId) {
+            if (items[position].glyphId != glyphId) {
+                changes++;
+            }
             items[position] = items[position].withGlyph(glyphId);
         }
 
@@ -239,6 +248,7 @@ final class SubstitutionBuffer {
          * @param length number of combined glyphs, at least 2
          */
         void combine(int glyphId, int length) {
+            changes++;
             Item first = items[position];
             // Marks that are combined with each other or with their base do not make up a ligature with components.
             boolean hasOnlyMarks = true;

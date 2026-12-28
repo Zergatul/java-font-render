@@ -16,6 +16,7 @@ import java.util.OptionalInt;
  * is drawn from color layers, there is an image instead. It does not change, so it can be created in the background.
  *
  * @param fallback font for characters that the primary one does not have, whether the line uses it or not
+ * @param runs     resolved glyphs of each of {@link TextLine#runs()}, which tell what the substitutions did
  * @param pairs    pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
  *                 if there are too many.
  * @param shapes   shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}. Glyphs that are the same share
@@ -28,9 +29,9 @@ import java.util.OptionalInt;
  * @param problem  reason why the line is not drawn although it can be measured
  */
 record TextRender(
-        RenderSettings settings, PlacedTextLine line, Optional<ViewerFont> fallback, List<KerningPair> pairs,
-        List<GlyphShape> shapes, Optional<PixelBounds> ink, PlacedMask placed, Optional<ColorImage> image,
-        Optional<String> problem) {
+        RenderSettings settings, PlacedTextLine line, Optional<ViewerFont> fallback, List<ResolvedRun> runs,
+        List<KerningPair> pairs, List<GlyphShape> shapes, Optional<PixelBounds> ink, PlacedMask placed,
+        Optional<ColorImage> image, Optional<String> problem) {
 
     /** Number of UTF-16 code units, which limits the layout and the number of overlays. */
     static final int MAX_LENGTH = 2000;
@@ -127,7 +128,8 @@ record TextRender(
                 problem = Optional.of(e.getMessage() + ".");
             }
         }
-        return new TextRender(settings, line, fallback, pairs, List.copyOf(shapes), ink, placed, image, problem);
+        return new TextRender(
+                settings, line, fallback, List.copyOf(runs), pairs, List.copyOf(shapes), ink, placed, image, problem);
     }
 
     private static GlyphShape readLayers(LineGlyph glyph, ColorGlyph color, double scale, int samplesPerAxis)

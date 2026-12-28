@@ -3,8 +3,10 @@ package com.zergatul.font.ttf;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -16,6 +18,11 @@ final class TestFont {
     static final int NUM_GLYPHS = 4;
 
     final Map<String, ByteBuffer> tables = new LinkedHashMap<>();
+
+    /** Tag, glyph and replacement of each feature with a single substitution. */
+    private record Replacement(String tag, int glyph, int replacement) {}
+
+    private final List<Replacement> replacements = new ArrayList<>();
 
     TestFont() {
         ByteBuffer square = square(0, 0, 500);
@@ -134,6 +141,40 @@ final class TestFont {
         int[] values = Arrays.copyOf(table, table.length + components.length - 1);
         System.arraycopy(components, 1, values, table.length, components.length - 1);
         tables.put("GSUB", shorts(values));
+        return this;
+    }
+
+    /**
+     * Adds a feature for Latin text that replaces one glyph. It can be used several times with different tags, but not
+     * together with other GSUB tables. The lookups are in the order of the calls.
+     */
+    TestFont replace(String tag, int glyph, int replacement) {
+        replacements.add(new Replacement(tag, glyph, replacement));
+        int count = replacements.size();
+        int features = 28 + 2 * count;
+        int lookups = features + 2 + 12 * count;
+        ByteBuffer table = ByteBuffer.allocate(lookups + 2 + 24 * count);
+        table.put(shorts(1, 0, 10, features, lookups)); // version, offsets of the scripts, features and lookups
+        table.put(shorts(1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, count)); // latn with all features by default
+        for (int i = 0; i < count; i++) {
+            table.putShort((short) i);
+        }
+        table.putShort((short) count);
+        for (int i = 0; i < count; i++) {
+            table.put(replacements.get(i).tag.getBytes(StandardCharsets.US_ASCII));
+            table.putShort((short) (2 + 6 * count + 6 * i));
+        }
+        for (int i = 0; i < count; i++) {
+            table.put(shorts(0, 1, i)); // one lookup for each
+        }
+        table.putShort((short) count);
+        for (int i = 0; i < count; i++) {
+            table.putShort((short) (2 + 2 * count + 22 * i));
+        }
+        for (Replacement value : replacements) {
+            table.put(shorts(1, 0, 1, 8, 2, 8, 1, value.replacement, 1, 1, value.glyph));
+        }
+        tables.put("GSUB", table.flip());
         return this;
     }
 

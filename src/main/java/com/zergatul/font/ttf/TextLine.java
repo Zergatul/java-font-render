@@ -34,6 +34,7 @@ final class TextLine {
      * @param font          the primary font of the line or one from its fallback, at the same size in pixels per em
      * @param substitutions the ones that were applied, whether they changed anything or not. If the font has nothing
      *                      usable, or if applying them would take too long, this is {@link Substitutions#NONE}.
+     *                      Some of the features can still be missing, see {@link GsubSubstitution#features()}.
      * @param kerning       source of the kerning that was used. It depends only on the font, see
      *                      {@link TextLine#kerning()}.
      * @param start         index of the first glyph in the line, after substitutions

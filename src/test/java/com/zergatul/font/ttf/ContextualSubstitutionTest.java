@@ -358,7 +358,7 @@ class ContextualSubstitutionTest {
         Arrays.setAll(covered, i -> i);
         byte[] data = gsub(lookup(CONTEXT, 0, table.bytes(coverage(covered)).toArray()));
         assertTimeoutPreemptively(Duration.ofSeconds(10),
-                () -> assertError("standard substitutions has more than 4194304 bytes", () -> read(data)));
+                () -> assertError("GSUB selection has more than 4194304 bytes", () -> read(data)));
     }
 
     /** Nested lookups count as well, but only once if they are used several times. */
@@ -372,7 +372,7 @@ class ContextualSubstitutionTest {
         byte[] both = lookup(CONTEXT, 0, context(glyphs(1), action(0, 1), action(0, 2)));
         byte[][] more = Arrays.copyOf(subtables, half + 1);
         Arrays.fill(more, singles(1, 11));
-        assertError("standard substitutions has more than 4096 subtables", () -> read(
+        assertError("GSUB selection has more than 4096 subtables", () -> read(
                 gsubWithNested(1, both, lookup(SINGLE, 0, subtables), lookup(SINGLE, 0, more))));
     }
 

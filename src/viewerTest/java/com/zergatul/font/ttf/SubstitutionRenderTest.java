@@ -1,5 +1,7 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.JLabel;
@@ -12,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -74,6 +77,52 @@ class SubstitutionRenderTest {
                 SubstitutionText.summary(plain.renderText("sff", ON, Optional.of(fallback))));
         assertEquals("Fallback  ·  1 ligature substituted (GSUB).",
                 SubstitutionText.summary(plain.renderText("ff", ON, Optional.of(fallback))));
+    }
+
+    /** Here the space and the square stand for digits. */
+    @Test
+    void distinguishesMissingFeaturesFromThoseWithoutEffect() throws FontFormatException {
+        TestFont builder = new TestFont().replace("tnum", EMPTY, SQUARE).replace("liga", SQUARE, 0);
+        ViewerFont font = TextRenderTest.font(600, builder);
+        Substitutions tabular = Substitutions.NONE.with(FigureSpacing.TABULAR);
+        assertEquals("1 single glyph substituted (GSUB).", summary(font, "sp", tabular));
+        assertEquals("No glyphs substituted (GSUB).", summary(font, "pp", tabular));
+        assertEquals("1 single glyph substituted (GSUB). No usable onum in this font.",
+                summary(font, "sp", tabular.with(FigureStyle.OLD_STYLE)));
+        assertEquals("No glyphs substituted (GSUB). No usable dlig, lnum in this font.",
+                summary(font, "??", tabular.with(FigureStyle.LINING).withDiscretionaryLigatures(true)));
+        assertEquals("1 single glyph substituted (GSUB). No usable onum in this font. No effect on this text: tnum.",
+                summary(font, "p", tabular.with(FigureStyle.OLD_STYLE).withStandardLigatures(true)));
+        assertEquals("This font has no usable pnum, onum for Latin.", summary(font, "sp",
+                Substitutions.NONE.with(FigureSpacing.PROPORTIONAL).with(FigureStyle.OLD_STYLE)));
+
+        // Each font has its own features, and only its own part of the text counts.
+        ViewerFont fallback = new TestFont().map('f', 'g', EMPTY).replace("onum", EMPTY, 0).open();
+        RenderSettings settings = settings(Kerning.NONE, tabular.with(FigureStyle.OLD_STYLE));
+        assertEquals("Primary  ·  1 single glyph substituted (GSUB). No usable onum in this font.\n"
+                + "Fallback  ·  1 single glyph substituted (GSUB). No usable tnum in this font.",
+                SubstitutionText.summary(font.renderText("fsg", settings, Optional.of(fallback))));
+        assertEquals("Fallback  ·  No glyphs substituted (GSUB). No usable tnum in this font.",
+                SubstitutionText.summary(font.renderText("g", settings, Optional.of(fallback))));
+    }
+
+    /** A feature that works in one run of a font is not reported because of another run. */
+    @Test
+    void effectsAreCombinedForAllRunsOfAFont() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().replace("tnum", EMPTY, 0).replace("lnum", SQUARE, 0));
+        ViewerFont fallback = new TestFont().map('f', 'f', EMPTY).open();
+        RenderSettings settings = settings(
+                Kerning.NONE, Substitutions.NONE.with(FigureSpacing.TABULAR).with(FigureStyle.LINING));
+        TextRender render = font.renderText("sfp", settings, Optional.of(fallback));
+        assertEquals(List.of(Set.of("tnum"), Set.of(), Set.of("lnum")),
+                render.runs().stream().map(ResolvedRun::effectiveFeatures).toList());
+        assertEquals("Primary  ·  2 single glyphs substituted (GSUB).\n"
+                + "Fallback  ·  This font has no usable tnum, lnum for Latin.", SubstitutionText.summary(render));
+    }
+
+    private static String summary(ViewerFont font, String text, Substitutions substitutions)
+            throws FontFormatException {
+        return SubstitutionText.summary(font.renderText(text, settings(Kerning.NONE, substitutions)));
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.RandomFont.ContextPart;
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -20,8 +22,11 @@ import java.util.BitSet;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
@@ -41,6 +46,28 @@ class HarfBuzzComparisonTest {
             "arial.ttf", "arialbd.ttf", "bahnschrift.ttf", "calibri.ttf", "calibril.ttf", "cambria.ttc", "comic.ttf",
             "constan.ttf", "ebrima.ttf", "framd.ttf", "gadugi.ttf", "georgiai.ttf", "msyh.ttc", "segoeprb.ttf",
             "segoeui.ttf", "segoeuii.ttf", "SitkaVF.ttf", "times.ttf", "verdana.ttf", "YuGothR.ttc");
+
+    /**
+     * Fonts with optional features, where some have only a part of them. The digits of Candara, Constantia and Georgia
+     * are old-style by default. Palatino has alternates for proportional digits.
+     */
+    private static final List<String> FEATURE_FONTS = List.of(
+            "Candara.ttf", "Gabriola.ttf", "SegUIVar.ttf", "SitkaVF.ttf", "arial.ttf", "bahnschrift.ttf", "calibri.ttf",
+            "calibriz.ttf", "cambria.ttc", "comic.ttf", "consola.ttf", "constan.ttf", "corbel.ttf", "georgia.ttf",
+            "impact.ttf", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "segoeui.ttf", "times.ttf",
+            "trebuc.ttf", "verdana.ttf", "YuGothR.ttc");
+
+    private static final Substitutions DISCRETIONARY = Substitutions.NONE.withDiscretionaryLigatures(true);
+    private static final Substitutions TABULAR = Substitutions.NONE.with(FigureSpacing.TABULAR);
+    private static final Substitutions PROPORTIONAL = Substitutions.NONE.with(FigureSpacing.PROPORTIONAL);
+
+    /** Every feature on its own, except for the standard ligatures, and in combination with others. */
+    private static final List<Substitutions> COMBINATIONS = List.of(
+            DISCRETIONARY, TABULAR, PROPORTIONAL, Substitutions.NONE.with(FigureStyle.LINING),
+            Substitutions.NONE.with(FigureStyle.OLD_STYLE), TABULAR.with(FigureStyle.LINING),
+            PROPORTIONAL.with(FigureStyle.OLD_STYLE), DISCRETIONARY.withStandardLigatures(true),
+            new Substitutions(true, true, FigureSpacing.TABULAR, FigureStyle.OLD_STYLE),
+            new Substitutions(true, false, FigureSpacing.PROPORTIONAL, FigureStyle.LINING));
 
     /** Features of the kerning that the generated fonts have to cover. */
     private enum Case {
@@ -166,8 +193,63 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    static LongStream featureSeeds() {
+        return LongStream.rangeClosed(1, 250);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("featureSeeds")
+    void generatedFeatures(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("features-" + seed + ".ttf"), random.featureFont(true));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        // Two of all 36 combinations for each font, including those without any substitutions
+        int index = (int) (2 * seed);
+        comparison.compare(texts, Kerning.GPOS, combination(index), "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.NONE, combination(index + 1), "de", "DEU ");
+    }
+
+    private static Substitutions combination(int index) {
+        return new Substitutions((index & 1) != 0, (index & 2) != 0,
+                FigureSpacing.values()[index / 4 % 3], FigureStyle.values()[index / 12 % 3]);
+    }
+
+    /** Every combination has to occur, every feature has to change some texts, and so do the alternates. */
+    @Test
+    void generatedFontsCoverAllFeatures() throws IOException {
+        assertEquals(36, IntStream.range(0, 36).mapToObj(HarfBuzzComparisonTest::combination).distinct().count());
+        Map<String, Integer> effective = new TreeMap<>();
+        int affectedByAlternates = 0;
+        for (long seed : featureSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace complete = new FontFile(new FontReader(random.featureFont(true))).face(0);
+            List<String> texts = commonTexts(random);
+            FontFace reduced = new FontFile(new FontReader(new RandomFont(seed).featureFont(false))).face(0);
+            Substitutions requested = combination((int) (2 * seed));
+            Set<String> features = new TreeSet<>();
+            boolean isAffected = false;
+            for (String text : texts) {
+                ResolvedRun.resolve(complete, FontFallback.NONE, text, requested, "latn", "dflt")
+                        .forEach(run -> features.addAll(run.effectiveFeatures()));
+                isAffected |= !glyphs(complete, text, requested).equals(glyphs(reduced, text, requested));
+            }
+            features.forEach(feature -> effective.merge(feature, 1, Integer::sum));
+            affectedByAlternates += isAffected ? 1 : 0;
+        }
+        // Even indices never have the standard ligatures. The other line of each font has them.
+        assertEquals(Set.of("dlig", "lnum", "onum", "pnum", "tnum"), effective.keySet());
+        assertTrue(effective.values().stream().allMatch(count -> count >= 20), effective.toString());
+        assertTrue(affectedByAlternates >= 50, "alternates matter only for " + affectedByAlternates + " fonts");
+    }
+
     private static List<Integer> glyphs(FontFace face, String text) throws FontFormatException {
-        TextLine line = TextLine.layOut(new ScaledFont(face, 16), text, Kerning.NONE, Substitutions.STANDARD);
+        return glyphs(face, text, Substitutions.STANDARD);
+    }
+
+    private static List<Integer> glyphs(FontFace face, String text, Substitutions substitutions)
+            throws FontFormatException {
+        TextLine line = TextLine.layOut(new ScaledFont(face, 16), text, Kerning.NONE, substitutions);
         assertTrue(line.runs().stream().noneMatch(TextLine.Run::substitutionLimitReached));
         return line.glyphs().stream().map(TextLine.LineGlyph::glyphId).toList();
     }
@@ -253,6 +335,15 @@ class HarfBuzzComparisonTest {
     // Installed fonts
 
     static List<Path> installedFonts() throws IOException {
+        return installedFonts(REPRESENTATIVE_FONTS);
+    }
+
+    static List<Path> featureFonts() throws IOException {
+        return installedFonts(FEATURE_FONTS);
+    }
+
+    /** Returns all fonts of a custom directory instead if there is one. */
+    private static List<Path> installedFonts(List<String> names) throws IOException {
         String custom = System.getProperty("comparisonFonts");
         if (custom != null) {
             try (Stream<Path> files = Files.list(Path.of(custom))) {
@@ -263,7 +354,7 @@ class HarfBuzzComparisonTest {
             }
         }
         Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
-        return REPRESENTATIVE_FONTS.stream().map(windows::resolve).toList();
+        return names.stream().map(windows::resolve).toList();
     }
 
     @ParameterizedTest(name = "{0}")
@@ -285,7 +376,7 @@ class HarfBuzzComparisonTest {
             // HarfBuzz has no data for the language "en" other than the system "ENG ", which few fonts have.
             comparison.compare(texts, Kerning.NONE, "en", "ENG ");
             comparison.compare(texts, Kerning.AUTO, "en", "ENG ");
-            if (hasOnlySupportedSubstitutions(font.directory(i))) {
+            if (hasOnlySupportedSubstitutions(font.directory(i), Substitutions.STANDARD)) {
                 comparison.compare(texts, Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
                 List<String> words = words(face);
                 if (!words.isEmpty()) {
@@ -303,7 +394,7 @@ class HarfBuzzComparisonTest {
         Path file = installedFonts().stream().filter(path -> path.endsWith("cambria.ttc")).findFirst().orElse(null);
         Assumptions.assumeTrue(file != null && Files.exists(file), "Cambria is not installed");
         FontFile font = new FontFile(FontReader.open(file));
-        assertTrue(hasOnlySupportedSubstitutions(font.directory(0)));
+        assertTrue(hasOnlySupportedSubstitutions(font.directory(0), Substitutions.STANDARD));
         List<TextLine.LineGlyph> glyphs = TextLine.layOut(
                 new ScaledFont(font.face(0), 16), "office", Kerning.NONE, Substitutions.STANDARD).glyphs();
         assertEquals(List.of(0, 1, 2, 3, 4, 5), glyphs.stream().map(TextLine.LineGlyph::textIndex).toList());
@@ -313,8 +404,80 @@ class HarfBuzzComparisonTest {
                 List.of("office", "fi", "of fi", "iffif"), Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
     }
 
-    /** The library leaves out some lookups, so lines cannot be compared if a font uses them for ligatures. */
-    private static boolean hasOnlySupportedSubstitutions(TableDirectory font) throws FontFormatException {
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("featureFonts")
+    void installedFeatures(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE) {
+                continue;
+            }
+            List<String> texts = new ArrayList<>(pairsOfCharacters(characters(
+                    face, "0123456789 ,./:%+-HP".codePoints())));
+            texts.addAll(words(face));
+            Stream.of("HP 1,234/5,678  +90%", "Action first star, ctst; Thanks Quick")
+                    .filter(text -> hasCharacters(face, text)).forEach(texts::add);
+            if (texts.isEmpty()) {
+                continue;
+            }
+            Comparison comparison = new Comparison(file, font, i);
+            for (Substitutions substitutions : COMBINATIONS) {
+                if (hasOnlySupportedSubstitutions(font.directory(i), substitutions)) {
+                    comparison.compare(texts, Kerning.AUTO, substitutions, "en", "ENG ");
+                    compared = true;
+                }
+            }
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face maps any of the test characters");
+    }
+
+    /** The only one of these fonts with alternates. It has neither tabular nor lining digits to choose. */
+    @Test
+    void palatinoHasAlternatesForDigits() throws IOException {
+        FontFace face = featureFace("pala.ttf");
+        List<Integer> original = glyphs(face, "0123456789", Substitutions.NONE);
+        List<Integer> proportional = glyphs(face, "0123456789", PROPORTIONAL);
+        for (int i = 0; i < original.size(); i++) {
+            assertNotEquals(original.get(i), proportional.get(i));
+        }
+        assertEquals(original, glyphs(face, "0123456789", TABULAR.with(FigureStyle.LINING)));
+        // The missing feature does not turn off the one next to it.
+        Substitutions oldStyle = Substitutions.NONE.with(FigureStyle.OLD_STYLE);
+        assertNotEquals(original, glyphs(face, "0123456789", oldStyle));
+        assertEquals(glyphs(face, "0123456789", oldStyle),
+                glyphs(face, "0123456789", oldStyle.with(FigureSpacing.TABULAR)));
+        assertEquals(List.of("onum"), face.gsubSubstitution(
+                "latn", "dflt", oldStyle.with(FigureSpacing.TABULAR)).orElseThrow().features());
+    }
+
+    /** These fonts keep the width of a number, and their proportional digits do not. */
+    @ParameterizedTest
+    @ValueSource(strings = { "Candara.ttf", "calibri.ttf", "segoeui.ttf" })
+    void tabularDigitsHaveTheSameWidth(String name) throws IOException {
+        ScaledFont font = new ScaledFont(featureFace(name), 16);
+        for (Substitutions tabular : List.of(TABULAR.with(FigureStyle.LINING), TABULAR.with(FigureStyle.OLD_STYLE))) {
+            assertEquals(1, widths(font, tabular), name);
+            assertTrue(widths(font, tabular.with(FigureSpacing.PROPORTIONAL)) > 1, name);
+        }
+    }
+
+    private static long widths(ScaledFont font, Substitutions substitutions) throws FontFormatException {
+        return TextLine.layOut(font, "0123456789", Kerning.NONE, substitutions).glyphs().stream()
+                .mapToInt(TextLine.LineGlyph::advanceWidth).distinct().count();
+    }
+
+    private static FontFace featureFace(String name) throws IOException {
+        Path file = featureFonts().stream().filter(path -> path.endsWith(name)).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), name + " is not installed");
+        return new FontFile(FontReader.open(file)).face(0);
+    }
+
+    /** The library leaves out some lookups, so lines cannot be compared if a font uses them for a selected feature. */
+    private static boolean hasOnlySupportedSubstitutions(TableDirectory font, Substitutions substitutions)
+            throws FontFormatException {
         if (font.find(LayoutTable.GSUB_TAG).isEmpty()) {
             return true;
         }
@@ -325,7 +488,9 @@ class HarfBuzzComparisonTest {
         }
         BitSet lookups = system.get().requiredLookupIndexes();
         lookups.or(system.get().lookupIndexes("rlig"));
-        lookups.or(system.get().lookupIndexes("liga"));
+        for (String feature : substitutions.features()) {
+            lookups.or(system.get().lookupIndexes(feature));
+        }
         BitSet checked = new BitSet();
         while (!lookups.isEmpty()) {
             int index = lookups.nextSetBit(0);
@@ -351,7 +516,7 @@ class HarfBuzzComparisonTest {
                 type = table.readUInt16();
                 table = table.sliceFrom(table.readUInt32(), "extension");
             }
-            if (type == 1 || type == 4) {
+            if (type == 1 || type == 3 || type == 4) {
                 continue;
             }
             if (type != 5 && type != 6 || table.readUInt16() != 3) {
@@ -380,7 +545,11 @@ class HarfBuzzComparisonTest {
     private static List<String> words(FontFace face) {
         return Stream.of("office affluent fjord", "ffi ffl fff fffi ffj fft", "Afflict, stuffing; ruffle: fifty.",
                         "The attic settings", "Offenbach auffinden fluffig")
-                .filter(text -> text.chars().allMatch(character -> face.glyphId(character) != 0)).toList();
+                .filter(text -> hasCharacters(face, text)).toList();
+    }
+
+    private static boolean hasCharacters(FontFace face, String text) {
+        return text.chars().allMatch(character -> face.glyphId(character) != 0);
     }
 
     /**
@@ -388,12 +557,16 @@ class HarfBuzzComparisonTest {
      * as far as the font has them. None of them needs shaping. Soft hyphens are left out because HarfBuzz hides them.
      */
     private static List<String> pairsOfCharacters(FontFace face) {
-        String characters = IntStream.concat(
+        return pairsOfCharacters(characters(face, IntStream.concat(
                         IntStream.rangeClosed(' ', '~'),
                         IntStream.concat(IntStream.rangeClosed(0xA1, 0x17F), IntStream.of(0x2013, 0x2019, 0x201C)))
-                .filter(codePoint -> codePoint != 0xAD && face.glyphId(codePoint) != 0)
+                .filter(codePoint -> codePoint != 0xAD)));
+    }
+
+    /** Returns those of the characters that the font has. */
+    private static String characters(FontFace face, IntStream codePoints) {
+        return codePoints.filter(codePoint -> face.glyphId(codePoint) != 0)
                 .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
-        return pairsOfCharacters(characters);
     }
 
     static List<String> pairsOfCharacters(String characters) {

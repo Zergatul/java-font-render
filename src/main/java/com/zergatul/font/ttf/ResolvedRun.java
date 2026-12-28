@@ -5,16 +5,21 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Consecutive glyphs of a line from the same font, before any outline is read.
  *
  * @param substitutions the ones that were applied. If the font has nothing usable, or if applying them would take too
- *                      long, this is {@link Substitutions#NONE}.
+ *                      long, this is {@link Substitutions#NONE}. Some of the features can still be missing.
  * @param substitutionLimitReached whether the run was left unchanged because matching took too many steps
+ * @param usableFeatures    tags of the requested features that the font supports, see
+ *                          {@link GsubSubstitution#features()}
+ * @param effectiveFeatures tags of those that changed any glyph of the run
  */
 record ResolvedRun(
-        FontFace face, Substitutions substitutions, boolean substitutionLimitReached, List<SubstitutedGlyph> glyphs) {
+        FontFace face, Substitutions substitutions, boolean substitutionLimitReached, Set<String> usableFeatures,
+        Set<String> effectiveFeatures, List<SubstitutedGlyph> glyphs) {
 
     /**
      * Selects the fonts and glyphs for a line of text, see {@link ResolvedGlyph#resolve}, and applies substitutions to
@@ -39,12 +44,18 @@ record ResolvedRun(
                 end++;
             }
             List<SubstitutedGlyph> glyphs = characters.subList(start, end).stream().map(SubstitutedGlyph::of).toList();
-            Optional<GsubSubstitution> rules = requested == Substitutions.NONE
+            Optional<GsubSubstitution> rules = requested.equals(Substitutions.NONE)
                     ? Optional.empty()
-                    : substitutionByFace.computeIfAbsent(face, _ -> face.gsubSubstitution(script, language));
-            Optional<List<SubstitutedGlyph>> substituted = rules.flatMap(substitution -> substitution.apply(glyphs));
+                    : substitutionByFace.computeIfAbsent(face, _ -> face.gsubSubstitution(script, language, requested));
+            if (rules.isEmpty()) {
+                runs.add(new ResolvedRun(face, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
+                continue;
+            }
+            List<String> effective = new ArrayList<>();
+            Optional<List<SubstitutedGlyph>> substituted = rules.get().apply(glyphs, effective::add);
             runs.add(new ResolvedRun(face, substituted.isPresent() ? requested : Substitutions.NONE,
-                    rules.isPresent() && substituted.isEmpty(), substituted.orElse(glyphs)));
+                    substituted.isEmpty(), Set.copyOf(rules.get().features()),
+                    Set.copyOf(effective), substituted.orElse(glyphs)));
         }
         return runs;
     }

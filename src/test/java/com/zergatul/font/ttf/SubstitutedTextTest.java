@@ -1,5 +1,7 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import com.zergatul.font.ttf.TextLine.LineGlyph;
 import com.zergatul.font.ttf.Variation.Support;
 import com.zergatul.font.ttf.VariationSequencesTest.Selector;
@@ -10,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.zergatul.font.ttf.ContextualSubstitutionTest.action;
 import static com.zergatul.font.ttf.ContextualSubstitutionTest.chain;
@@ -18,7 +21,7 @@ import static com.zergatul.font.ttf.GlyphPositioning.UNRESTRICTED;
 import static com.zergatul.font.ttf.GposKerningTest.gpos;
 import static com.zergatul.font.ttf.GposKerningTest.pairs;
 import static com.zergatul.font.ttf.GsubSubstitutionTest.*;
-import static com.zergatul.font.ttf.LayoutTableTest.lookup;
+import static com.zergatul.font.ttf.LayoutTableTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -239,6 +242,70 @@ class SubstitutedTextTest {
         assertTrue(line.glyphs().getFirst().isSubstituted());
         ScaledFont broken = font(tables(gsub(lookup(1, 0, singles(BOX, MALFORMED)))));
         assertThrows(FontFormatException.class, () -> layOut(broken, "b"));
+    }
+
+    /** Here the box and the hook are digits, and the wide glyph and the emoji their alternatives. */
+    @Test
+    void figuresChangeTheMetricsWithoutLigatures() throws FontFormatException {
+        Map<String, byte[]> tables = tables(table(
+                list(script("latn", langSys(NONE, 0, 1, 2, 3))),
+                list(tagged("dlig", feature(2)), tagged("liga", feature(1)), tagged("onum", feature(3)),
+                        tagged("tnum", feature(0))),
+                offsets(lookup(1, 0, singles(BOX, WIDE, HOOK, WIDE)),
+                        lookup(4, 0, ligatures(new int[] { EMOJI, BOX, HOOK }, new int[] { EMOJI, WIDE, WIDE })),
+                        lookup(4, 0, ligatures(new int[] { HOOK, WIDE, MARK })),
+                        lookup(3, 0, SubstitutionFeaturesTest.alternates(new int[] { WIDE, EMOJI, BOX })))));
+        tables.put("GPOS", gpos(lookup(2, 0, pairs(WIDE, WIDE, -1, BOX, HOOK, 100))));
+        ScaledFont font = font(tables);
+        Substitutions tabular = Substitutions.NONE.with(FigureSpacing.TABULAR);
+
+        TextLine line = TextLine.layOut(font, "bj", Kerning.NONE, tabular);
+        assertGlyphs(line, new Expected("0-1", WIDE, 0), new Expected("1-2", WIDE, 4)); // instead of 6 and 3
+        assertEquals(8, line.advanceWidth());
+        assertTrue(line.glyphs().stream().allMatch(glyph -> glyph.isSubstituted() && !glyph.isLigature()));
+        assertEquals(tabular, line.runs().getFirst().substitutions());
+        // Kerning uses the new glyphs, and can still move them.
+        assertEquals(7, TextLine.layOut(font, "bj", Kerning.GPOS, tabular).advanceWidth());
+        assertGlyphs(TextLine.layOut(font, "bj", Kerning.NONE, tabular.with(FigureStyle.OLD_STYLE)),
+                new Expected("0-1", EMOJI, 0), new Expected("1-2", EMOJI, 12));
+        // Ligatures see the result of the digits, because their lookups follow.
+        assertGlyphs(TextLine.layOut(font, "bj", Kerning.NONE, tabular.withStandardLigatures(true)),
+                new Expected("0-1 1-2", EMOJI, 0));
+        assertGlyphs(TextLine.layOut(font, "bj" + MARK_TEXT, Kerning.NONE, tabular.withDiscretionaryLigatures(true)),
+                new Expected("0-1", WIDE, 0), new Expected("1-2 2-3", HOOK, 4));
+        // The font has neither pnum nor lnum.
+        TextLine missing = TextLine.layOut(font, "bj", Kerning.NONE,
+                Substitutions.NONE.with(FigureSpacing.PROPORTIONAL).with(FigureStyle.LINING));
+        assertGlyphs(missing, new Expected("0-1", BOX, 0), new Expected("1-2", HOOK, 6));
+        assertEquals(Substitutions.NONE, missing.runs().getFirst().substitutions());
+        assertEquals(List.of("liga"), font.face().gsubSubstitution("latn", "dflt",
+                Substitutions.STANDARD.with(FigureStyle.LINING)).orElseThrow().features());
+        assertEquals(Optional.empty(), font.face().gsubSubstitution("latn", "dflt", Substitutions.NONE));
+    }
+
+    @Test
+    void everyFontUsesTheFeaturesThatItHas() throws FontFormatException {
+        Map<String, byte[]> primary = tables(gsubWithFeature("onum", lookup(1, 0, singles(BOX, WIDE))));
+        primary.put("cmap", TextLineTest.cmap(new int[][] { { 'b', BOX } }));
+        Map<String, byte[]> second = tables(gsubWithFeature("tnum", lookup(1, 0, singles(BOX, EMOJI))));
+        second.put("cmap", TextLineTest.cmap(new int[][] { { 'B', BOX } }));
+        Map<String, byte[]> third = tables(null);
+        third.put("cmap", TextLineTest.cmap(new int[][] { { 'x', BOX } }));
+        List<ResolvedRun> runs = ResolvedRun.resolve(FontFaceTest.face(primary),
+                FontFallback.of(FontFaceTest.face(second), FontFaceTest.face(third)), "bBxb",
+                Substitutions.STANDARD.with(FigureSpacing.TABULAR).with(FigureStyle.OLD_STYLE), "latn", "dflt");
+        assertEquals(List.of(WIDE, EMOJI, BOX, WIDE),
+                runs.stream().map(run -> run.glyphs().getFirst().glyphId()).toList());
+        assertEquals(List.of(Set.of("onum"), Set.of("tnum"), Set.of(), Set.of("onum")),
+                runs.stream().map(ResolvedRun::usableFeatures).toList());
+        assertEquals(runs.stream().map(ResolvedRun::usableFeatures).toList(),
+                runs.stream().map(ResolvedRun::effectiveFeatures).toList());
+        assertEquals(List.of(false, false, true, false),
+                runs.stream().map(run -> run.substitutions().equals(Substitutions.NONE)).toList());
+    }
+
+    private static byte[] gsubWithFeature(String tag, byte[] lookup) {
+        return table(list(script("latn", langSys(NONE, 0))), list(tagged(tag, feature(0))), offsets(lookup));
     }
 
     @Test

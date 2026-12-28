@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning and the standard
+ * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning and the selected
  * substitutions is turned off as far as possible, because the library does not have it.
  *
  * @param executable see {@code comparisonTest} in the build script
@@ -37,6 +37,9 @@ record HbShape(Path executable) {
      */
     private static final List<String> OTHER_FEATURES = List.of(
             "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mark", "mkmk");
+
+    /** Everything that {@link Substitutions#features()} can have. HarfBuzz enables only {@code liga} by default. */
+    private static final List<String> OPTIONAL_FEATURES = List.of("liga", "dlig", "pnum", "tnum", "lnum", "onum");
 
     /** Finds the tool, or skips the current test if there is none for this platform. */
     static HbShape find() {
@@ -88,9 +91,11 @@ record HbShape(Path executable) {
      * @param substitutions cannot turn off the required feature of a font
      */
     List<String> command(Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions) {
-        int standard = substitutions == Substitutions.STANDARD ? 1 : 0;
+        List<String> selected = substitutions.features();
         StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0)
-                .append(",rlig=").append(standard).append(",liga=").append(standard);
+                .append(",rlig=").append(selected.isEmpty() ? 0 : 1);
+        OPTIONAL_FEATURES.forEach(feature -> features.append(',').append(feature).append('=')
+                .append(selected.contains(feature) ? 1 : 0));
         OTHER_FEATURES.forEach(feature -> features.append(',').append(feature).append("=0"));
         return List.of(
                 executable.toString(), "--shapers=ot", "--font-funcs=ot", "--face-index=" + faceIndex,

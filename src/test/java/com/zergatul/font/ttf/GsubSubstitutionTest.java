@@ -320,7 +320,7 @@ class GsubSubstitutionTest {
     void limitsTheNumberOfSubtables() throws FontFormatException {
         assertResult("2[0]", read(sharedSubtable(SINGLE, GsubSubstitution.MAX_SUBTABLES, singles(1, 2))), 1);
         byte[] tooMany = sharedSubtable(SINGLE, GsubSubstitution.MAX_SUBTABLES + 1, singles(1, 2));
-        assertError("standard substitutions has more than 4096 subtables", () -> read(tooMany));
+        assertError("GSUB selection has more than 4096 subtables", () -> read(tooMany));
     }
 
     @Test
@@ -329,7 +329,7 @@ class GsubSubstitutionTest {
         components[0] = 20;
         byte[] data = sharedSubtable(LIGATURE, 1000, ligatures(components));
         assertTimeoutPreemptively(Duration.ofSeconds(10),
-                () -> assertError("standard substitutions has more than 4194304 bytes", () -> read(data)));
+                () -> assertError("GSUB selection has more than 4194304 bytes", () -> read(data)));
     }
 
     /** The ligatures only differ from the text in their last component, so each glyph takes about 30,000 steps. */
@@ -372,7 +372,7 @@ class GsubSubstitutionTest {
 
     // Helpers
 
-    private static byte[] sharedSubtable(int type, int count, byte[] subtable) {
+    static byte[] sharedSubtable(int type, int count, byte[] subtable) {
         ByteBuffer lookup = ByteBuffer.allocate(6 + 2 * count + subtable.length);
         lookup.putShort((short) type).putShort((short) 0).putShort((short) count);
         for (int i = 0; i < count; i++) {

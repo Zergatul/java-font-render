@@ -4,19 +4,22 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.function.Consumer;
 
 /**
- * Standard substitutions in {@code GSUB} for one script and language, see {@link Substitutions#STANDARD}.
+ * Selected substitutions in {@code GSUB} for one script and language, see {@link Substitutions}.
  *
  * <p>These lookups are used, including those in extension subtables (type 7):
  *
  * <ul>
  * <li>Single substitutions (type 1) replace one glyph.
+ * <li>Alternates (type 3) offer several glyphs for one. The first one is used, since a feature is either on or off.
  * <li>Ligatures (type 4) combine several glyphs.
  * <li>Contextual (type 5) and chained contextual ones (type 6) in format 3 apply other lookups to certain glyphs of a
  *     sequence. These nested lookups do not have to belong to a feature, and do not apply anywhere else then.
@@ -25,16 +28,18 @@ import java.util.Queue;
  * <p>Other types, and contextual lookups with a subtable in format 1 or 2, are left out, while the remaining lookups
  * still apply. If a context needs such a lookup, it matches as usual and hides later subtables, but changes nothing.
  *
- * <p>The lookups that are used are checked in advance, including nested ones. If any part of them is malformed or
+ * <p>The lookups that are used are checked in advance, including nested ones. For alternate sets only the first
+ * glyph ID is checked, since the others are never selected. If any part of the data used is malformed or
  * refers to a glyph that does not exist, reading fails instead of returning a part of the substitutions. Applying them
  * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups.
  */
 final class GsubSubstitution {
 
-    /** Features that apply in addition to the required one. All of them together use each lookup once. */
-    private static final List<String> FEATURES = List.of("rlig", "liga");
+    /** Applies together with any other feature, like the one that the language system marks as required. */
+    private static final String REQUIRED_LIGATURES = "rlig";
 
     private static final int SINGLE = 1;
+    private static final int ALTERNATE = 3;
     private static final int LIGATURE = 4;
     private static final int CONTEXT = 5;
     private static final int CHAINED_CONTEXT = 6;
@@ -60,33 +65,66 @@ final class GsubSubstitution {
 
     private final List<Lookup> lookups; // in the order of application, each with at least one subtable
     private final Map<Integer, Lookup> lookupsByIndex; // includes nested ones
+    private final Map<String, BitSet> features; // indexes of the lookups of each selected feature that has any
 
-    private GsubSubstitution(List<Lookup> lookups, Map<Integer, Lookup> lookupsByIndex) {
+    private GsubSubstitution(
+            List<Lookup> lookups, Map<Integer, Lookup> lookupsByIndex, Map<String, BitSet> features) {
         this.lookups = lookups;
         this.lookupsByIndex = lookupsByIndex;
+        this.features = features;
+    }
+
+    /** Reads the substitutions of {@link Substitutions#STANDARD}. */
+    static Optional<GsubSubstitution> read(
+            LayoutTable gsub, Optional<GdefTable> gdef, int numGlyphs, String script, String language)
+            throws FontFormatException {
+        return read(gsub, gdef, numGlyphs, script, language, Substitutions.STANDARD);
     }
 
     /**
-     * Reads the substitutions, or returns empty if the font has none for this script and language that are supported.
-     * See {@link LayoutTable#languageSystem} for how these are selected.
+     * Reads the substitutions, or returns empty if none are selected, or if the font has none for this script and
+     * language that are supported. See {@link LayoutTable#languageSystem} for how these are selected.
+     *
+     * <p>All features together use each lookup once, in the order of the font. One that is missing has no effect.
      *
      * @param gdef classes of the glyphs. Without them, lookups do not skip any glyphs.
      * @throws IllegalArgumentException if a tag is not valid
      */
     static Optional<GsubSubstitution> read(
-            LayoutTable gsub, Optional<GdefTable> gdef, int numGlyphs, String script, String language)
-            throws FontFormatException {
+            LayoutTable gsub, Optional<GdefTable> gdef, int numGlyphs, String script, String language,
+            Substitutions requested) throws FontFormatException {
+        if (requested.equals(Substitutions.NONE)) {
+            LayoutTable.parseTag(script);
+            LayoutTable.parseTag(language);
+            return Optional.empty();
+        }
         Optional<LayoutTable.LanguageSystem> system = gsub.languageSystem(script, language);
         if (system.isEmpty()) {
             return Optional.empty();
         }
         BitSet indexes = system.get().requiredLookupIndexes();
-        for (String feature : FEATURES) {
-            indexes.or(system.get().lookupIndexes(feature));
+        indexes.or(system.get().lookupIndexes(REQUIRED_LIGATURES));
+        Map<String, BitSet> features = new LinkedHashMap<>();
+        for (String feature : requested.features()) {
+            BitSet featureIndexes = system.get().lookupIndexes(feature);
+            features.put(feature, featureIndexes);
+            indexes.or(featureIndexes);
         }
         Map<Integer, Lookup> lookupsByIndex = new LookupReader(gsub, gdef, numGlyphs).read(indexes);
         List<Lookup> lookups = indexes.stream().mapToObj(lookupsByIndex::get).filter(Objects::nonNull).toList();
-        return lookups.isEmpty() ? Optional.empty() : Optional.of(new GsubSubstitution(lookups, lookupsByIndex));
+        features.values().removeIf(lookupsOfFeature -> lookupsOfFeature.stream().noneMatch(
+                lookupsByIndex::containsKey));
+        return lookups.isEmpty()
+                ? Optional.empty()
+                : Optional.of(new GsubSubstitution(lookups, lookupsByIndex, features));
+    }
+
+    /**
+     * Returns the tags of the selected features that have any supported lookup, see {@link Substitutions#features()}.
+     * This does not tell which glyphs they affect.
+     */
+    List<String> features() {
+        return List.copyOf(features.keySet());
     }
 
     /**
@@ -97,16 +135,34 @@ final class GsubSubstitution {
      *         {@link #MAX_NESTING}. The run should then be used without any substitutions.
      */
     Optional<List<SubstitutedGlyph>> apply(List<SubstitutedGlyph> glyphs) {
+        return apply(glyphs, _ -> {});
+    }
+
+    /**
+     * Returns the same as {@link #apply(List)}.
+     *
+     * @param trace receives those of the {@link #features()} with a lookup that changed any glyph, each of them once.
+     *              If several features share the lookup, all of them count. Receives nothing if the result is empty.
+     */
+    Optional<List<SubstitutedGlyph>> apply(List<SubstitutedGlyph> glyphs, Consumer<String> trace) {
         Application application = new Application(glyphs);
+        BitSet effective = new BitSet();
         for (Lookup lookup : lookups) {
+            int changes = application.buffer.changes();
             if (!application.apply(lookup)) {
                 return Optional.empty();
             }
+            effective.set(lookup.index, application.buffer.changes() != changes);
         }
+        features.forEach((feature, indexes) -> {
+            if (indexes.intersects(effective)) {
+                trace.accept(feature);
+            }
+        });
         return Optional.of(application.buffer.glyphs());
     }
 
-    private record Lookup(GlyphFilter filter, List<Subtable> subtables) {}
+    private record Lookup(int index, GlyphFilter filter, List<Subtable> subtables) {}
 
     /**
      * What a subtable does with the current glyph and the ones after it that are not skipped.
@@ -235,7 +291,7 @@ final class GsubSubstitution {
         private final LayoutTable gsub;
         private final Optional<GdefTable> gdef;
         private final int numGlyphs;
-        private final LayoutBudget budget = new LayoutBudget("standard substitutions", MAX_SUBTABLES, MAX_BYTES);
+        private final LayoutBudget budget = new LayoutBudget("GSUB selection", MAX_SUBTABLES, MAX_BYTES);
 
         private final Map<Integer, Optional<Header>> headers = new HashMap<>(); // empty for those that are left out
         private final BitSet requested = new BitSet();
@@ -258,7 +314,7 @@ final class GsubSubstitution {
                     List<Subtable> subtables = readSubtables(header.get().subtables);
                     if (!subtables.isEmpty()) {
                         lookups.put(index, new Lookup(
-                                GlyphFilter.create(header.get().lookup, gdef, budget), subtables));
+                                index, GlyphFilter.create(header.get().lookup, gdef, budget), subtables));
                     }
                 }
             }
@@ -281,7 +337,7 @@ final class GsubSubstitution {
             LayoutTable.Lookup lookup = gsub.lookup(index);
             budget.useHeader(lookup);
             Optional<LookupSubtables> subtables = LookupSubtables.open(lookup, EXTENSION, type -> switch (type) {
-                case SINGLE, LIGATURE, CONTEXT, CHAINED_CONTEXT -> true;
+                case SINGLE, ALTERNATE, LIGATURE, CONTEXT, CHAINED_CONTEXT -> true;
                 default -> false;
             }, budget);
             Optional<Header> header = subtables.isEmpty() || hasUnsupportedContext(subtables.get())
@@ -314,6 +370,7 @@ final class GsubSubstitution {
             for (FontReader reader : opened.readers()) {
                 Subtable subtable = switch (opened.type()) {
                     case SINGLE -> SingleSubstitution.read(reader, numGlyphs, budget);
+                    case ALTERNATE -> AlternateSubstitution.read(reader, numGlyphs, budget);
                     case LIGATURE -> LigatureSubstitution.read(reader, numGlyphs, budget);
                     default -> readContext(reader, opened.type() == CHAINED_CONTEXT);
                 };
@@ -493,6 +550,58 @@ final class GsubSubstitution {
             int index = coverage.index(glyphId);
             return index == CoverageTable.NOT_COVERED ? null
                     : Match.replacement(1, substitutes == null ? glyphId + delta & 0xFFFF : substitutes[index]);
+        }
+    }
+
+    /**
+     * Type 3: the first of the alternates for each covered glyph.
+     *
+     * @param substitutes glyphs by coverage index, or {@link #NO_ALTERNATES}
+     */
+    private record AlternateSubstitution(CoverageTable coverage, int[] substitutes) implements Subtable {
+
+        /** Such a glyph is treated as if it was not covered, so later subtables can still match. */
+        private static final int NO_ALTERNATES = -1;
+
+        static AlternateSubstitution read(FontReader table, int numGlyphs, LayoutBudget budget)
+                throws FontFormatException {
+            int format = table.readUInt16();
+            if (format != 1) {
+                throw table.error(0, "unsupported alternate substitution format " + format);
+            }
+            int coverageOffset = table.readUInt16();
+            int count = table.readUInt16();
+            FontReader offsets = table.readSlice(count * 2L, "alternate set offsets");
+            budget.useBytes(table.position());
+            CoverageTable coverage = budget.readCoverage(
+                    LayoutTable.open(table, coverageOffset, table.position(), "coverage"));
+            if (coverage.size() > count) {
+                throw table.error(coverage.size() + " glyphs are covered, but there are only " + count
+                        + " alternate sets");
+            }
+            int[] substitutes = new int[coverage.size()];
+            for (int i = 0; i < substitutes.length; i++) {
+                substitutes[i] = readFirst(
+                        LayoutTable.open(table, offsets.readUInt16(), table.position(), "alternate set " + i),
+                        numGlyphs, budget);
+            }
+            return new AlternateSubstitution(coverage, substitutes);
+        }
+
+        /** The other glyphs of the set are never used, so only their number is checked. */
+        private static int readFirst(FontReader table, int numGlyphs, LayoutBudget budget)
+                throws FontFormatException {
+            int count = table.readUInt16();
+            FontReader glyphs = table.readSlice(count * 2L, "alternate glyphs");
+            budget.useBytes(count == 0 ? 2 : 4);
+            return count == 0 ? NO_ALTERNATES : checkGlyph(glyphs, glyphs.readUInt16(), numGlyphs);
+        }
+
+        @Override
+        public Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            int index = coverage.index(cursor.glyphId());
+            return index == CoverageTable.NOT_COVERED || substitutes[index] == NO_ALTERNATES ? null
+                    : Match.replacement(1, substitutes[index]);
         }
     }
 

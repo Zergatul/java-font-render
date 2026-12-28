@@ -1,9 +1,13 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.Substitutions.FigureSpacing;
+import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.AbstractButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JSpinner;
 import javax.swing.JTextArea;
 import java.awt.Color;
@@ -101,6 +105,65 @@ class ControlPanelTest {
                 panel.settings().withColoring(Coloring.MONOCHROME).substitutions());
         panel.reset();
         assertEquals(Substitutions.NONE, panel.settings().substitutions());
+    }
+
+    @Test
+    void featuresAreIndependentOptionsOfTextLines() {
+        AbstractButton standard = described("Standard ligatures and substitutions");
+        AbstractButton discretionary = described("Discretionary ligatures");
+        JComboBox<?> width = choice("Digit width");
+        JComboBox<?> style = choice("Digit style");
+        List<Component> controls = List.of(standard, discretionary, width, style);
+        assertTrue(controls.stream().noneMatch(this::isShown));
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(controls.stream().allMatch(this::isShown));
+
+        events.clear();
+        discretionary.doClick();
+        assertEquals(Substitutions.NONE.withDiscretionaryLigatures(true), panel.settings().substitutions());
+        width.setSelectedItem(FigureSpacing.TABULAR);
+        style.setSelectedItem(FigureStyle.LINING);
+        assertEquals(List.of("settings", "settings", "settings"), events);
+        assertEquals(List.of("dlig", "tnum", "lnum"), panel.settings().substitutions().features());
+        standard.doClick();
+        discretionary.doClick();
+        width.setSelectedItem(FigureSpacing.PROPORTIONAL); // replaces the other choice
+        assertEquals(List.of("liga", "pnum", "lnum"), panel.settings().substitutions().features());
+
+        Substitutions selected = panel.settings().substitutions();
+        panel.setMode(ViewMode.GLYPH);
+        assertTrue(controls.stream().noneMatch(this::isShown));
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(selected, panel.settings().substitutions());
+        events.clear();
+        panel.reset();
+        assertEquals(Substitutions.NONE, panel.settings().substitutions());
+        assertEquals(List.of("settings", "overlays"), events); // once for all controls together
+        assertEquals(FigureSpacing.DEFAULT, width.getSelectedItem());
+        assertEquals(FigureStyle.DEFAULT, style.getSelectedItem());
+    }
+
+    @Test
+    void featuresCanBeIdentified() {
+        assertTrue(described("Standard ligatures and substitutions").getToolTipText().contains("liga "));
+        assertTrue(described("Discretionary ligatures").getToolTipText().contains("dlig "));
+        assertEquals(List.of("Font default", "Proportional (pnum)", "Tabular (tnum)"), labels(choice("Digit width")));
+        assertEquals(List.of("Font default", "Lining (lnum)", "Old-style (onum)"), labels(choice("Digit style")));
+    }
+
+    private JComboBox<?> choice(String name) {
+        return (JComboBox<?>) findComponent(panel, component -> component instanceof JComboBox<?>
+                && name.equals(component.getAccessibleContext().getAccessibleName()));
+    }
+
+    private static <T> List<String> labels(JComboBox<T> choice) {
+        List<String> labels = new ArrayList<>();
+        for (int i = 0; i < choice.getItemCount(); i++) {
+            Component label = choice.getRenderer().getListCellRendererComponent(
+                    new JList<>(), choice.getItemAt(i), i, false, false);
+            labels.add(((JLabel) label).getText());
+        }
+        return labels;
     }
 
     @Test

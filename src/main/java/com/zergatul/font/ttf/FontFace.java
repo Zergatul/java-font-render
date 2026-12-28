@@ -213,17 +213,29 @@ final class FontFace {
     }
 
     /**
-     * Reads the standard substitutions in {@code GSUB} for a script and language. The result is empty if the font has
+     * Reads the substitutions of {@link Substitutions#STANDARD}, see
+     * {@link #gsubSubstitution(String, String, Substitutions)}.
+     */
+    Optional<GsubSubstitution> gsubSubstitution(String script, String language) {
+        return gsubSubstitution(script, language, Substitutions.STANDARD);
+    }
+
+    /**
+     * Reads the selected substitutions in {@code GSUB} for a script and language. The result is empty if the font has
      * none that are supported, or if they are malformed. They are read again on every call.
+     *
+     * <p>If only some of the selected features are missing, the result has the others, see
+     * {@link GsubSubstitution#features()}.
      *
      * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
      * @param language see {@link LayoutTable#languageSystem}
      * @throws IllegalArgumentException if a tag is not valid
      */
-    Optional<GsubSubstitution> gsubSubstitution(String script, String language) {
+    Optional<GsubSubstitution> gsubSubstitution(String script, String language, Substitutions requested) {
         LayoutTable.parseTag(script); // also without a table
         LayoutTable.parseTag(language);
-        return gsub.flatMap(table -> optional(() -> GsubSubstitution.read(table, gdef, numGlyphs, script, language)))
+        return gsub.flatMap(table -> optional(
+                        () -> GsubSubstitution.read(table, gdef, numGlyphs, script, language, requested)))
                 .flatMap(substitution -> substitution);
     }
 
