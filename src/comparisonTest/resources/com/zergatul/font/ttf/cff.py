@@ -1,6 +1,7 @@
 """Describes the CFF tables of fonts with fontTools, one JSON object per line.
 
-The first argument is the directory with the fontTools package. The standard input has a path per line. Files that end
+The first argument is the directory with the fontTools package. The second one is "tables" for the raw data, or
+"outlines" for the width and the contours of every glyph. The standard input has a path per line. Files that end
 with .cff contain only the table. All others are fonts or collections, whose faces without the table yield null.
 """
 
@@ -15,6 +16,7 @@ sys.path.insert(0, sys.argv[1])
 
 from fontTools import cffLib
 from fontTools.misc.transform import Transform
+from fontTools.pens.basePen import AbstractPen
 from fontTools.ttLib import TTFont
 
 DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0]
@@ -74,6 +76,56 @@ def describe(data):
     return result
 
 
+class Pen(AbstractPen):
+    """Records a letter for each call and its coordinates. S stands for the parts of an accented character."""
+
+    def __init__(self):
+        self.commands = []
+        self.coordinates = []
+
+    def add(self, command, *points):
+        self.commands.append(command)
+        for point in points:
+            self.coordinates.extend(point)
+
+    def moveTo(self, point):
+        self.add("M", point)
+
+    def lineTo(self, point):
+        self.add("L", point)
+
+    def curveTo(self, *points):
+        self.add("C", *points)
+
+    def closePath(self):
+        self.add("Z")
+
+    def addComponent(self, name, transformation):
+        self.add("S")
+
+
+def outlines(data):
+    fonts = cffLib.CFFFontSet()
+    fonts.decompile(io.BytesIO(data), None, isCFF2=False)
+    top = fonts[0]
+    # Glyphs are accessed by their IDs. Their names would take a charset, which the generated tables do not have.
+    file = io.BytesIO(data)
+    file.seek(top.rawDict["CharStrings"])
+    if hasattr(top, "ROS"):
+        charstrings = cffLib.SubrsIndex(file, fonts.GlobalSubrs, None, top.FDSelect, top.FDArray, isCFF2=False)
+    else:
+        charstrings = cffLib.SubrsIndex(file, fonts.GlobalSubrs, top.Private, isCFF2=False)
+    result = []
+    for i in range(len(charstrings)):
+        pen = Pen()
+        charstring = charstrings[i]
+        charstring.draw(pen)
+        result.append(
+            {"width": charstring.width, "commands": "".join(pen.commands), "coordinates": pen.coordinates}
+        )
+    return result
+
+
 def tables(path):
     with open(path, "rb") as file:
         if path.endswith(".cff"):
@@ -88,6 +140,7 @@ def tables(path):
 
 
 logging.disable()
+convert = {"tables": describe, "outlines": outlines}[sys.argv[2]]
 for line in io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8"):
-    faces = [None if table is None else describe(table) for table in tables(line.rstrip("\r\n"))]
+    faces = [None if table is None else convert(table) for table in tables(line.rstrip("\r\n"))]
     print(json.dumps(faces))

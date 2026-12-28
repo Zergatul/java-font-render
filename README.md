@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads the raw outline data of `CFF` version 1, which is not used for rendering yet.
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads `CFF` version 1 and interprets its Type 2 charstrings as cubic outlines, which are not used for rendering yet.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -88,14 +88,28 @@ FontReader charString = cff.charString(glyphId);           // raw Type 2 charstr
 CffFontDict dict = cff.fontDict(glyphId);                  // FontMatrix, defaultWidthX, nominalWidthX
 FontReader local = dict.localSubrs().get(operand);         // adds the bias
 FontReader global = cff.globalSubrs().get(operand);
+CharStringOutline outline = cff.outline(glyphId);          // interprets the charstring
 ```
 
-- Charstrings and subroutines are returned as independent readers, each bounded to its own data. They are not interpreted, so there are no outlines, and widths inside charstrings are not read. `FontFace` still reports CFF outlines as unsupported without an `OutlineProvider`.
+- Charstrings and subroutines are returned as independent readers, each bounded to its own data. `outline` interprets them, as described below. `FontFace` still reports CFF outlines as unsupported without an `OutlineProvider`.
 - CID-keyed fonts have up to 256 font dictionaries with their own matrix, widths and local subroutines, which `FDSelect` assigns to glyphs in format 0 or 3. If both the font and such a dictionary have a `FontMatrix`, the one of the dictionary applies first. If only one of them has it, that one is used, and otherwise the default of 1/1000. The matrix is not compared with `unitsPerEm`.
 - The header and each nonempty INDEX specify an offset size of 1 to 4 bytes independently. The number of charstrings has to match `maxp`. The structures referenced by the dictionaries must follow the global subroutines. Each Private DICT is required but can be empty. Its local subroutine INDEX must follow it.
 - The parser checks the first and last offsets of an INDEX up front. It checks the remaining charstring and subroutine offsets on demand, so a damaged offset only affects entries that use it.
 - Dictionaries of more than 65,535 bytes are rejected, which bounds the work when all of them share the same data. The syntax of a dictionary is checked completely, while unknown operators are ignored. If an operator is repeated, the last one counts.
-- Names, strings, charsets, encodings and hints are not available. Sets of several fonts, synthetic and multiple master fonts, Type 1 charstrings, standalone `.cff` files and CFF2 are not supported.
+- Names, strings, charsets and encodings are not available, and hints are not used. Sets of several fonts, synthetic and multiple master fonts, Type 1 charstrings, standalone `.cff` files and CFF2 are not supported.
+
+`CffTable.outline(glyphId)` runs the Type 2 charstring of a glyph and returns its width and contours. Every request starts from scratch, so glyphs do not affect each other, and a malformed one throws a `FontFormatException` only for itself.
+
+- `CharStringOutline.traceTo` passes closed paths of straight lines and cubic curves to a `CubicPathSink`. Curves are neither converted to quadratic ones nor flattened. `GlyphOutline` and the rasterizer do not accept them yet.
+- Coordinates are in the units of the charstring, with y pointing up. The `fontMatrix()` of `cff.fontDict(glyphId)` is not applied.
+- A contour starts with a moveto operator and ends with the next one or the glyph, so it is always closed. As for `GlyphOutline`, the closing line is not reported unless the charstring draws it. The next contour is relative to the last point that was drawn, not to the start of the closed contour. Contours without segments and segments without length are kept.
+- `width()` is `nominalWidthX` plus the number at the start of the charstring, or `defaultWidthX` if there is none. It is available for comparisons. The advance width of an OpenType font comes from `hmtx`.
+- All operators for lines, curves and flexes are supported. Flexes are always drawn as two curves. Stem hints and hint masks are only read to find where the masks end, and the deprecated `dotsection` is ignored.
+- Local subroutines come from the font dictionary of the glyph. Subroutines share operands, hints and the current point with their callers, and can end the glyph.
+- Operators for arithmetic, conditions, the stack and the transient array are supported. Numbers are calculated with double precision. Results outside the 16.16 range, division by zero and square roots of negative numbers are rejected. Each glyph starts its own repeatable sequence of `random` values in (0, 1] using `initialRandomSeed` from its Private DICT. Unset elements of the transient array are 0.
+- Every operator needs a valid number of operands, a path has to begin with a moveto operator, and charstrings and subroutines have to end with `endchar` or `return`. Other libraries tolerate some of these errors, which the specification does not allow. Data after the end is ignored.
+- The limits are those of the specification, 48 operands, 10 nested subroutines and 96 stem hints, as well as 65,536 points and 1,048,576 operands and operators per glyph. Those of a subroutine count for every call.
+- Accented characters that `endchar` assembles from two other glyphs (also known as `seac`) are rejected, because this deprecated form needs the charset of the font. So are the operators for multiple master fonts, CFF2 and Type 1, and all reserved ones.
 
 `SupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
 
@@ -129,7 +143,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gposKerning(script, language)` reads the supported kerning in `GPOS`, or returns empty if there is none. `gposPositioning(script, language, substitutions)` does the same for the features selected with `Substitutions`, without the kerning. `gpos()` returns the directory of all glyph positioning features.
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
-- The library reads character mappings, metrics and layout tables from CFF and CFF2 faces. It does not decode their outlines or use color layers or legacy kerning with these faces.
+- The library reads character mappings, metrics and layout tables from CFF and CFF2 faces. `FontFace` does not provide their outlines by itself yet or use color layers or legacy kerning with these faces.
 - Applications can supply outlines with `face.withOutlines(provider)`. This returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. The [viewer](#cff-fonts-in-lines) uses AWT for this.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
@@ -692,13 +706,18 @@ The tests leave out the following cases, where HarfBuzz is known to behave diffe
 
 ### Comparison with fontTools
 
-The parser of `CFF` tables is compared with [fontTools](https://github.com/fonttools/fonttools) if you have a checkout of it and `python` is on the path. Nothing is downloaded or installed, and without the property these tests are skipped.
+The parser of `CFF` tables and the interpreter of their charstrings are compared with [fontTools](https://github.com/fonttools/fonttools) if you have a checkout of it and `python` is on the path. Nothing is downloaded or installed, and without the property these tests are skipped.
 
 ```powershell
-.\gradlew.bat comparisonTest --tests "*CffComparisonTest" "-PfontTools=../fontTools"
+.\gradlew.bat comparisonTest --tests "*Cff*" "-PfontTools=../fontTools"
 ```
 
-The tests compare every charstring and subroutine, the assignment of font dictionaries, widths and matrices, without any tolerance except for rounding in combined matrices. They use generated tables, including CID-keyed ones, the installed fonts with a `CFF` table, or those in the directory of `comparisonFonts`, and the test fonts in the checkout.
+`CffComparisonTest` compares every charstring and subroutine, the assignment of font dictionaries, widths and matrices, without any tolerance except for rounding in combined matrices. `CffOutlineComparisonTest` compares the width and all lines, curves and coordinates of every glyph.
+
+- Both use generated tables, including CID-keyed ones, the installed fonts with a `CFF` table, or those in the directory of `comparisonFonts`, and the test fonts in the checkout.
+- The outlines of real fonts have to be identical. A tolerance of 10<sup>-9</sup> units applies to generated ones, which contain rounded quotients.
+- The generated charstrings use all operators for paths, hints and subroutines and all encodings of numbers. Random parts of them are moved to up to 10 levels of nested local and global subroutines, with every possible bias. Of the operators for calculations, fontTools only supports `div`, so only the regular tests cover the others.
+- Accented characters made of two other glyphs have to be rejected. The number of these is part of the output.
 
 ## Source layout
 

@@ -19,6 +19,7 @@ final class CffDict {
     static final int NOMINAL_WIDTH_X = 21;
     static final int CHARSTRING_TYPE = 12 << 8 | 6;
     static final int FONT_MATRIX = 12 << 8 | 7;
+    static final int INITIAL_RANDOM_SEED = 12 << 8 | 19;
     static final int SYNTHETIC_BASE = 12 << 8 | 20;
     static final int MULTIPLE_MASTER = 12 << 8 | 24; // removed from later versions of the specification
     static final int ROS = 12 << 8 | 30;
@@ -75,7 +76,13 @@ final class CffDict {
         return new CffDict(reader, operators);
     }
 
-    private static double readNumber(FontReader reader, int first, int offset) throws FontFormatException {
+    /**
+     * Reads the rest of a number.
+     *
+     * @param first  its first byte
+     * @param offset position of this byte for error messages
+     */
+    static double readNumber(FontReader reader, int first, int offset) throws FontFormatException {
         if (first >= 32 && first <= 246) {
             return first - 139;
         }
@@ -178,6 +185,7 @@ final class CffDict {
             case NOMINAL_WIDTH_X -> "nominalWidthX";
             case CHARSTRING_TYPE -> "CharstringType";
             case FONT_MATRIX -> "FontMatrix";
+            case INITIAL_RANDOM_SEED -> "initialRandomSeed";
             case ROS -> "ROS";
             case FD_ARRAY -> "FDArray";
             case FD_SELECT -> "FDSelect";

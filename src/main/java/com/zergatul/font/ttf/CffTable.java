@@ -5,8 +5,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The parts of a CFF version 1 table that describe outlines. Type 2 charstrings are available as raw data, but are not
- * interpreted. The Name and String INDEXes are skipped. Charset and encoding offsets are not followed.
+ * The parts of a CFF version 1 table that describe outlines. Type 2 charstrings are available as raw data and as
+ * outlines, for which they are interpreted on every request. The Name and String INDEXes are skipped. Charset and
+ * encoding offsets are not followed.
  *
  * <p>{@link FontFace} does not use this table yet, so it also works if the table is malformed.
  */
@@ -96,6 +97,18 @@ final class CffTable {
         return charStrings.get(glyphId);
     }
 
+    /**
+     * Interprets the charstring of a glyph. A problem with it does not affect any others.
+     *
+     * @return the outline in units of the charstring. The matrix of the {@linkplain #fontDict font dictionary} is not
+     *         applied.
+     * @throws FontFormatException       if the charstring or a subroutine that it uses is malformed or not supported
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    CharStringOutline outline(int glyphId) throws FontFormatException {
+        return CharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId));
+    }
+
     CffSubrs globalSubrs() {
         return globalSubrs;
     }
@@ -168,7 +181,7 @@ final class CffTable {
             int size = dict.integer(CffDict.PRIVATE, 0, 2);
             int offset = dict.integer(CffDict.PRIVATE, 1, 2);
             if (size == 0) { // The font has only default values, and the offset has no meaning.
-                return new CffFontDict(matrix, 0, 0, CffSubrs.NONE);
+                return new CffFontDict(matrix, 0, 0, 0, CffSubrs.NONE);
             }
             checkOffset(offset, "Private");
             CffDict values = CffDict.read(table.slice(offset, size, "Private DICT"));
@@ -183,7 +196,7 @@ final class CffTable {
                         table.sliceFrom((long) offset + subrsOffset, "local subroutines"), "Local Subr INDEX"));
             }
             return new CffFontDict(matrix, values.number(CffDict.DEFAULT_WIDTH_X, 0),
-                    values.number(CffDict.NOMINAL_WIDTH_X, 0), localSubrs);
+                    values.number(CffDict.NOMINAL_WIDTH_X, 0), values.number(CffDict.INITIAL_RANDOM_SEED, 0), localSubrs);
         }
 
         /** Returns the index of the font dictionary for every glyph. */

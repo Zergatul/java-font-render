@@ -1,6 +1,5 @@
 package com.zergatul.font.ttf;
 
-import com.google.gson.Gson;
 import com.zergatul.font.ttf.CffBuilder.Font;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -8,27 +7,19 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
-import java.util.Optional;
 import java.util.Random;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Compares the raw data in CFF tables with the parser of fontTools. This takes Python and the Gradle property
- * {@code fontTools}, which is the directory of a fontTools checkout.
- */
+/** Compares the raw data in CFF tables with the parser of fontTools, see {@link FontTools}. */
 class CffComparisonTest {
 
     /** Output of the script. Charstrings and subroutines are represented by their SHA-256. */
@@ -43,7 +34,7 @@ class CffComparisonTest {
 
     @Test
     void generatedTables() throws IOException {
-        Path fontTools = fontTools();
+        FontTools.checkout();
         Random random = new Random(1);
         List<Path> files = new ArrayList<>();
         List<Integer> glyphCounts = new ArrayList<>();
@@ -52,25 +43,17 @@ class CffComparisonTest {
             files.add(Files.write(directory.resolve(i + ".cff"), builder.build()));
             glyphCounts.add(builder.glyphCount());
         }
-        List<Table[]> expected = describe(fontTools, files);
+        List<Table[]> expected = describe(files);
         for (int i = 0; i < files.size(); i++) {
             CffTable actual = CffTable.read(FontReader.open(files.get(i)), new MaxpTable(glyphCounts.get(i)));
             assertTable(expected.get(i)[0], actual, "table " + i);
         }
     }
 
-    /**
-     * Compares the faces of all installed OpenType fonts and collections, or of those in a custom directory, and the
-     * ones that belong to the tests of fontTools.
-     */
     @Test
     void realFonts() throws IOException {
-        Path fontTools = fontTools();
-        Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
-        String custom = System.getProperty("comparisonFonts");
-        List<Path> files = new ArrayList<>(fonts(custom == null ? windows : Path.of(custom), 1));
-        files.addAll(fonts(fontTools.resolve("Tests"), Integer.MAX_VALUE));
-        List<Table[]> expected = describe(fontTools, files);
+        List<Path> files = FontTools.fonts();
+        List<Table[]> expected = describe(files);
         int compared = 0;
         for (int i = 0; i < files.size(); i++) {
             FontFile file = new FontFile(FontReader.open(files.get(i)));
@@ -87,40 +70,8 @@ class CffComparisonTest {
         System.out.println("Compared " + compared + " CFF faces with fontTools");
     }
 
-    /** Returns the files that can have CFF outlines. */
-    private static List<Path> fonts(Path directory, int depth) throws IOException {
-        if (!Files.isDirectory(directory)) {
-            return List.of();
-        }
-        try (Stream<Path> files = Files.walk(directory, depth)) {
-            return files.filter(Files::isRegularFile)
-                    .filter(file -> file.toString().toLowerCase(Locale.ROOT).matches(".*\\.(otf|otc|ttc)"))
-                    .sorted().toList();
-        }
-    }
-
-    private static Path fontTools() {
-        String path = System.getProperty("fontTools");
-        Assumptions.assumeTrue(path != null, "The Gradle property fontTools is not set");
-        Path checkout = Path.of(path);
-        assertTrue(Files.isRegularFile(checkout.resolve("Lib/fontTools/__init__.py")),
-                "Expected a fontTools checkout at " + checkout);
-        return checkout;
-    }
-
-    private List<Table[]> describe(Path fontTools, List<Path> files) throws IOException {
-        Path script = directory.resolve("cff.py");
-        try (InputStream source = getClass().getResourceAsStream("cff.py")) {
-            Files.copy(source, script);
-        }
-        // Isolated from other packages, and without writing compiled files into the checkout.
-        String output = ExternalProcess.run(
-                List.of("python", "-I", "-B", script.toString(), fontTools.resolve("Lib").toString()),
-                String.join("\n", files.stream().map(Path::toString).toList()), directory, Duration.ofMinutes(5));
-        Gson gson = new Gson();
-        List<Table[]> tables = output.lines().map(line -> gson.fromJson(line, Table[].class)).toList();
-        assertEquals(files.size(), tables.size());
-        return tables;
+    private List<Table[]> describe(List<Path> files) throws IOException {
+        return FontTools.describe("tables", Table[].class, files, directory);
     }
 
     private static void assertTable(Table expected, CffTable actual, String name) throws FontFormatException {

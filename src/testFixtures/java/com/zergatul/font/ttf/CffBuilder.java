@@ -20,6 +20,7 @@ final class CffBuilder {
     static final int NOMINAL_WIDTH_X = 21;
     static final int CHARSTRING_TYPE = 0x0C06;
     static final int FONT_MATRIX = 0x0C07;
+    static final int INITIAL_RANDOM_SEED = 0x0C13;
     static final int ROS = 0x0C1E;
     static final int FD_ARRAY = 0x0C24;
     static final int FD_SELECT = 0x0C25;
