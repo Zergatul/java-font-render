@@ -23,6 +23,7 @@ import javax.swing.JToggleButton;
 import javax.swing.Scrollable;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
+import javax.swing.text.DefaultCaret;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -955,6 +956,10 @@ final class ControlPanel extends JPanel implements Scrollable {
         JTextArea note = new JTextArea(rows, 1);
         note.setEditable(false);
         note.setFocusable(false);
+        // Updating a read-only note must not scroll the side panel to its invisible caret.
+        if (note.getCaret() instanceof DefaultCaret caret) {
+            caret.setUpdatePolicy(DefaultCaret.NEVER_UPDATE);
+        }
         note.setOpaque(false);
         note.setLineWrap(true);
         note.setWrapStyleWord(true);

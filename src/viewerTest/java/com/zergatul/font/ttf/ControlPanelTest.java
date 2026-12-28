@@ -8,11 +8,15 @@ import javax.swing.AbstractButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.JTextArea;
+import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Point;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +30,24 @@ class ControlPanelTest {
 
     private final List<String> events = new ArrayList<>();
     private final ControlPanel panel = new ControlPanel(new Listener());
+
+    @Test
+    void refreshingANoteAboveTheVisibleControlsDoesNotScrollItIntoView() throws Exception {
+        JViewport viewport = new JViewport();
+        SwingUtilities.invokeAndWait(() -> {
+            JTextArea note = ControlPanel.note(2);
+            note.setBounds(0, 0, 300, 60);
+            JPanel controls = new JPanel(null);
+            controls.setSize(300, 800);
+            controls.add(note);
+            viewport.setSize(300, 400);
+            viewport.setView(controls);
+            viewport.setViewPosition(new Point(0, 300));
+            note.setText("Click a glyph in the line to inspect it.");
+        });
+        // Swing schedules the caret's scroll request on the event queue after the text changes.
+        SwingUtilities.invokeAndWait(() -> assertEquals(300, viewport.getViewPosition().y));
+    }
 
     @Test
     void startsWithASingleGlyph() {
