@@ -22,7 +22,7 @@ record GlyphShape(Path2D path, int pointCount, Optional<OutlineBounds> bounds, i
     /** Steps for blending one pixel of a layer. */
     private static final int BLENDING_WORKLOAD = 8;
 
-    static GlyphShape of(GlyphOutline outline, double scale, int samplesPerAxis) {
+    static GlyphShape of(FaceOutline outline, double scale, int samplesPerAxis) {
         Optional<OutlineBounds> bounds = outline.bounds().filter(OutlineBounds::hasArea);
         return new GlyphShape(
                 GlyphRender.path(outline), outline.pointCount(), bounds, ColorGlyph.complexity(outline),
@@ -42,7 +42,7 @@ record GlyphShape(Path2D path, int pointCount, Optional<OutlineBounds> bounds, i
             private int complexity;
             private double workload;
 
-            private void add(GlyphOutline outline) {
+            private void add(FaceOutline outline) {
                 GlyphShape layer = of(outline, scale, samplesPerAxis);
                 path.append(layer.path, false);
                 pointCount += layer.pointCount;

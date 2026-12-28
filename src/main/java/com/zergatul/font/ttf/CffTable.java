@@ -9,7 +9,8 @@ import java.util.Optional;
  * outlines, for which they are interpreted on every request. The Name and String INDEXes are skipped. Charset and
  * encoding offsets are not followed.
  *
- * <p>{@link FontFace} does not use this table yet, so it also works if the table is malformed.
+ * <p>Everything here is in the units of the charstrings. {@link FontFace} returns outlines in font units instead, see
+ * {@link CffGlyphOutline}.
  */
 final class CffTable {
 
@@ -196,7 +197,8 @@ final class CffTable {
                         table.sliceFrom((long) offset + subrsOffset, "local subroutines"), "Local Subr INDEX"));
             }
             return new CffFontDict(matrix, values.number(CffDict.DEFAULT_WIDTH_X, 0),
-                    values.number(CffDict.NOMINAL_WIDTH_X, 0), values.number(CffDict.INITIAL_RANDOM_SEED, 0), localSubrs);
+                    values.number(CffDict.NOMINAL_WIDTH_X, 0), values.number(CffDict.INITIAL_RANDOM_SEED, 0),
+                    localSubrs);
         }
 
         /** Returns the index of the font dictionary for every glyph. */

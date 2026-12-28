@@ -100,7 +100,7 @@ final class TextLine {
      *                     is none
      */
     record LineGlyph(
-            Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, GlyphOutline outline,
+            Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, FaceOutline outline,
             long x, int advanceWidth, int kerning, int xPlacement, int yPlacement, ValueRecord positioning,
             boolean isZeroWidthMark, Optional<MarkAttachment> attachment) {
 
@@ -404,7 +404,7 @@ final class TextLine {
             runs.add(run);
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
-                GlyphOutline outline = face.outline(glyphIds[i]);
+                FaceOutline outline = face.outline(glyphIds[i]);
                 int advanceWidth = face.metrics(outline)
                         .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
                         .advanceWidth();

@@ -6,17 +6,25 @@ import java.util.Optional;
 /**
  * Parsed glyph with everything the viewer shows about it. Coordinates are in font units.
  *
- * @param declaredBounds bounds from the glyph header, or empty if the glyph has no data
+ * @param declaredBounds bounds from the glyph header, or empty if the glyph has no data. Only TrueType glyphs have one.
  * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones
  */
 record GlyphData(
-        int glyphId, String kind, GlyphOutline outline, Optional<OutlineBounds> bounds,
-        Optional<GlyphBounds> declaredBounds, Optional<GlyphMetrics> metrics, ImpliedPoints impliedPoints) {
+        int glyphId, String kind, FaceOutline outline, Optional<OutlineBounds> bounds,
+        Optional<GlyphBounds> declaredBounds, Optional<GlyphMetrics> metrics, GlyphPoints points,
+        ImpliedPoints impliedPoints) {
 
-    /** On-curve points that the font leaves out between consecutive off-curve points. */
+    /** On-curve points that a TrueType font leaves out between consecutive off-curve points. */
     record ImpliedPoints(double[] xs, double[] ys) {
 
-        static ImpliedPoints of(GlyphOutline outline) {
+        static ImpliedPoints of(FaceOutline outline) {
+            return switch (outline) {
+                case GlyphOutline trueType -> between(trueType);
+                case CffGlyphOutline _ -> new ImpliedPoints(new double[0], new double[0]);
+            };
+        }
+
+        private static ImpliedPoints between(GlyphOutline outline) {
             double[] xs = new double[outline.pointCount()];
             double[] ys = new double[outline.pointCount()];
             int count = 0;
@@ -41,15 +49,19 @@ record GlyphData(
         }
     }
 
-    /** Reads a glyph of a face whose outlines are available, which are TrueType ones or come from AWT. */
+    /** Reads a glyph of a face whose outlines are available. Those of CFF2 come from AWT. */
     static GlyphData read(FontFace face, int glyphId) throws FontFormatException {
-        if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE) {
-            GlyphOutline outline = face.outline(glyphId);
-            return new GlyphData(glyphId, face.outlineFormat() + " (AWT → quadratic)", outline, outline.bounds(),
-                    Optional.empty(), face.metrics(outline), ImpliedPoints.of(outline));
-        }
+        FaceOutline outline = face.outline(glyphId);
+        return switch (face.outlineFormat()) {
+            case TRUETYPE -> readTrueType(face, glyphId, outline);
+            case CFF -> create(face, glyphId, "CFF (cubic)", outline, Optional.empty());
+            case CFF2 -> create(face, glyphId, "CFF2 (AWT → quadratic)", outline, Optional.empty());
+        };
+    }
+
+    private static GlyphData readTrueType(FontFace face, int glyphId, FaceOutline outline)
+            throws FontFormatException {
         Glyph glyph = face.glyph(glyphId);
-        GlyphOutline outline = face.outline(glyphId);
         String kind = switch (glyph) {
             case Glyph.Empty _ -> "empty";
             case SimpleGlyph _ -> "simple";
@@ -60,8 +72,12 @@ record GlyphData(
             case SimpleGlyph simple -> Optional.of(simple.bounds());
             case CompositeGlyph composite -> Optional.of(composite.bounds());
         };
-        return new GlyphData(
-                glyphId, kind, outline, outline.bounds(), declaredBounds,
-                face.metrics(outline), ImpliedPoints.of(outline));
+        return create(face, glyphId, kind, outline, declaredBounds);
+    }
+
+    private static GlyphData create(
+            FontFace face, int glyphId, String kind, FaceOutline outline, Optional<GlyphBounds> declaredBounds) {
+        return new GlyphData(glyphId, kind, outline, outline.bounds(), declaredBounds, face.metrics(outline),
+                GlyphPoints.of(outline), ImpliedPoints.of(outline));
     }
 }

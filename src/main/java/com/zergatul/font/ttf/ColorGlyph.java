@@ -30,13 +30,13 @@ final class ColorGlyph {
     private final FontFace face;
     private final boolean colored;
     private final List<ColorLayer> layers;
-    private final GlyphOutline ownOutline; // null if it is not known yet, or not used
+    private final FaceOutline ownOutline; // null if it is not known yet, or not used
 
     /**
      * @param layers     color layers, or an empty list if the glyph has none or should not use them
      * @param ownOutline outline of the glyph itself if it has already been read, or null
      */
-    ColorGlyph(FontFace face, int glyphId, List<ColorLayer> layers, GlyphOutline ownOutline) {
+    ColorGlyph(FontFace face, int glyphId, List<ColorLayer> layers, FaceOutline ownOutline) {
         this.face = face;
         colored = !layers.isEmpty();
         this.layers = colored ? layers : List.of(new ColorLayer(glyphId, ColorLayer.FOREGROUND));
@@ -77,8 +77,9 @@ final class ColorGlyph {
     }
 
     /** Estimates the effort of reading an outline, which does not only depend on the points that are left in it. */
-    static int complexity(GlyphOutline outline) {
-        return 1 + outline.pointCount() + outline.componentCount();
+    static int complexity(FaceOutline outline) {
+        int components = outline instanceof GlyphOutline glyph ? glyph.componentCount() : 0;
+        return 1 + outline.pointCount() + components;
     }
 
     /**
@@ -87,7 +88,7 @@ final class ColorGlyph {
      * @throws FontFormatException if a layer is malformed, or if the layers exceed {@link #MAX_LAYERS} or
      *                             {@link #MAX_COMPLEXITY}
      */
-    void readOutlines(BiConsumer<ColorLayer, GlyphOutline> target) throws FontFormatException {
+    void readOutlines(BiConsumer<ColorLayer, FaceOutline> target) throws FontFormatException {
         if (ownOutline != null) {
             target.accept(layers.getFirst(), ownOutline);
             return;
@@ -97,7 +98,7 @@ final class ColorGlyph {
         }
         long complexity = 0;
         for (ColorLayer layer : layers) {
-            GlyphOutline outline = face.outline(layer.glyphId());
+            FaceOutline outline = face.outline(layer.glyphId());
             complexity += complexity(outline);
             if (complexity > MAX_COMPLEXITY) {
                 throw new FontFormatException("layers of color glyph are too complex");

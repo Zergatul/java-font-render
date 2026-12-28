@@ -58,7 +58,7 @@ record ScaledFont(FontFace face, double pixelsPerEm) {
     }
 
     /** Returns the scaled metrics that apply to an outline of the face, or empty if the font has no usable ones. */
-    Optional<ScaledGlyphMetrics> metrics(GlyphOutline outline) {
+    Optional<ScaledGlyphMetrics> metrics(FaceOutline outline) {
         return face.metrics(outline).map(this::scale);
     }
 

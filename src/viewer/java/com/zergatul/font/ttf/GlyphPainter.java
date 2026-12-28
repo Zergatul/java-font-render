@@ -127,14 +127,14 @@ final class GlyphPainter extends CanvasPainter {
     // Points
 
     private void paintPoints(Set<Overlay> overlays) {
-        GlyphOutline outline = render.glyph().outline();
+        GlyphPoints points = render.glyph().points();
         GlyphData.ImpliedPoints implied = render.glyph().impliedPoints();
         boolean showPoints = overlays.contains(Overlay.POINTS);
         boolean showIndices = overlays.contains(Overlay.POINT_INDICES);
         List<Integer> visible = new ArrayList<>();
         if (showPoints || showIndices) {
-            for (int i = 0; i < outline.pointCount(); i++) {
-                if (isVisible(outline.x(i), outline.y(i))) {
+            for (int i = 0; i < points.count(); i++) {
+                if (isVisible(points.xs()[i], points.ys()[i])) {
                     visible.add(i);
                 }
             }
@@ -152,36 +152,66 @@ final class GlyphPainter extends CanvasPainter {
             hiddenDetails.add("points");
             return;
         }
+        if (showPoints) {
+            paintHandles(points);
+        }
         for (int i : visibleImplied) {
             paintMarker(Marker.IMPLIED, screenX(implied.xs()[i]), screenY(implied.ys()[i]), graphics);
         }
         if (showPoints) {
             for (int i : visible) {
-                Marker marker = outline.onCurve(i) ? Marker.ON_CURVE : Marker.OFF_CURVE;
-                paintMarker(marker, screenX(outline.x(i)), screenY(outline.y(i)), graphics);
+                Marker marker = points.onCurve()[i] ? Marker.ON_CURVE : Marker.OFF_CURVE;
+                paintMarker(marker, screenX(points.xs()[i]), screenY(points.ys()[i]), graphics);
             }
         }
         if (showIndices) {
             if (visible.size() > MAX_VISIBLE_INDICES) {
                 hiddenDetails.add("point indices");
             } else {
-                paintIndices(outline, visible);
+                paintIndices(points, visible);
             }
         }
     }
 
+    /**
+     * Connects the control points of cubic curves to the ends that they belong to. Handles can cross the canvas even if
+     * neither of their points is on it.
+     */
+    private void paintHandles(GlyphPoints points) {
+        List<Line2D> handles = new ArrayList<>();
+        for (int i = 0; i < points.count(); i++) {
+            int anchor = points.anchors()[i];
+            if (anchor < 0) {
+                continue;
+            }
+            Line2D handle = new Line2D.Double(screenX(points.xs()[i]), screenY(points.ys()[i]),
+                    screenX(points.xs()[anchor]), screenY(points.ys()[anchor]));
+            if (handle.intersects(-1, -1, width + 2, height + 2)) {
+                handles.add(handle);
+            }
+        }
+        if (handles.size() > MAX_VISIBLE_POINTS) {
+            hiddenDetails.add("curve handles");
+            return;
+        }
+        handles.forEach(this::paintHalo);
+        for (Line2D handle : handles) {
+            paintStroke(handle, Overlay.OFF_CURVE, new BasicStroke(1));
+        }
+    }
+
     /** Puts each index next to its point where it does not cover another one. */
-    private void paintIndices(GlyphOutline outline, List<Integer> points) {
+    private void paintIndices(GlyphPoints points, List<Integer> visible) {
         graphics.setFont(Theme.font(Font.PLAIN, 0.9f));
         FontMetrics metrics = graphics.getFontMetrics();
         int labelHeight = metrics.getAscent() + 2;
         List<Rectangle> occupied = new ArrayList<>();
         boolean omitted = false;
-        for (int point : points) {
+        for (int point : visible) {
             String text = Integer.toString(point);
             int labelWidth = metrics.stringWidth(text) + 6;
-            int x = (int) Math.round(screenX(outline.x(point)));
-            int y = (int) Math.round(screenY(outline.y(point)));
+            int x = (int) Math.round(screenX(points.xs()[point]));
+            int y = (int) Math.round(screenY(points.ys()[point]));
             Rectangle[] candidates = {
                     new Rectangle(x + 6, y - 4 - labelHeight, labelWidth, labelHeight),
                     new Rectangle(x + 6, y + 4, labelWidth, labelHeight),

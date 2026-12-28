@@ -8,13 +8,12 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
-import java.util.stream.Collectors;
 
 /**
  * A single face opened in the viewer.
  *
  * <p>Without a supported character mapping glyphs can still be selected by ID, and without metrics they are shown
- * without an advance. CFF outlines, which {@link FontFace} does not support, come from AWT, see {@link ViewerFile}.
+ * without an advance. CFF2 outlines, which {@link FontFace} does not support, come from AWT, see {@link ViewerFile}.
  */
 final class ViewerFont {
 
@@ -119,10 +118,8 @@ final class ViewerFont {
 
     /** Tells which outlines of these faces come from AWT, or returns empty if there are none. */
     static Optional<String> outlineSource(Collection<FontFace> faces) {
-        String formats = faces.stream().map(FontFace::outlineFormat)
-                .filter(format -> format != FontFace.OutlineFormat.TRUETYPE)
-                .distinct().sorted().map(Enum::name).collect(Collectors.joining(" and "));
-        return formats.isEmpty() ? Optional.empty() : Optional.of(formats + " outlines from AWT");
+        return faces.stream().anyMatch(face -> face.outlineFormat() == FontFace.OutlineFormat.CFF2)
+                ? Optional.of("CFF2 outlines from AWT") : Optional.empty();
     }
 
     /** Lays out and draws a line without a fallback font. */

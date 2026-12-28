@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 /**
  * Generates CFF tables with valid charstrings. They use everything that fontTools can interpret, so {@code div} is the
@@ -54,7 +55,8 @@ final class RandomCharStrings {
         this.random = random;
     }
 
-    CffBuilder table() {
+    /** @param matrices supplies the matrices of the font and its dictionaries, or null for those without one */
+    CffBuilder table(Supplier<Number[]> matrices) {
         boolean cid = random.nextBoolean();
         Subrs global = subrs("callgsubr");
         Subrs[] local = new Subrs[cid ? 1 + random.nextInt(4) : 1];
@@ -73,7 +75,20 @@ final class RandomCharStrings {
                 .value(CffBuilder.DEFAULT_WIDTH_X, random.nextInt(2000))
                 .value(CffBuilder.NOMINAL_WIDTH_X, random.nextInt(-500, 2000)).subrs(local[i].data));
         CffBuilder builder = new CffBuilder(glyphs).offsetSize(3).globalSubrs(global.data);
-        return cid ? builder.cid(selection, fonts) : builder.font(fonts[0]);
+        Number[] matrix = matrices.get();
+        if (matrix != null) {
+            builder.top(CffBuilder.FONT_MATRIX, matrix);
+        }
+        if (!cid) {
+            return builder.font(fonts[0]);
+        }
+        for (Font font : fonts) {
+            Number[] own = matrices.get();
+            if (own != null) {
+                font.dict(CffBuilder.FONT_MATRIX, own);
+            }
+        }
+        return builder.cid(selection, fonts);
     }
 
     private Subrs subrs(String operator) {

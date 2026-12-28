@@ -149,7 +149,7 @@ class FontFallbackTest {
     }
 
     @Test
-    void primaryFontWithoutOutlinesCanStillUseTheFallback() throws FontFormatException {
+    void primaryFontWithMalformedOutlinesCanStillUseTheFallback() throws FontFormatException {
         ScaledFont cff = scaled(face(FontFaceTest.cff("CFF ")));
         assertEquals(1.5, TextLine.layOut(cff, FontFallback.of(SMALL), "h", Kerning.NONE).advanceWidth());
         assertThrows(FontFormatException.class,

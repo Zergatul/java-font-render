@@ -17,7 +17,7 @@ import java.util.OptionalInt;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Lines of fonts with CFF outlines, which come from AWT. Everything else has to be the same as for TrueType outlines
+ * Lines of fonts with CFF outlines, which come from AWT for CFF2. The rest has to be the same as for TrueType outlines
  * with the same shapes.
  */
 class CffTextTest {
@@ -52,8 +52,8 @@ class CffTextTest {
             TextRender cff = actual.renderText(text, settings(FallbackStrategy.CHARACTER));
             assertSameLine(trueType, cff);
             assertEquals(Optional.empty(), trueType.outlineSource());
-            assertEquals(text.isEmpty() ? Optional.empty() : Optional.of(tag.strip() + " outlines from AWT"),
-                    cff.outlineSource());
+            assertEquals(text.isEmpty() || tag.equals("CFF ") ? Optional.empty()
+                    : Optional.of("CFF2 outlines from AWT"), cff.outlineSource());
         }
         TextRender render = actual.renderText("spss", settings(FallbackStrategy.CHARACTER));
         assertEquals(1, render.adjustedPairs().size());
@@ -105,9 +105,9 @@ class CffTextTest {
             boolean keepsMarks = strategy == FallbackStrategy.COMBINING_SEQUENCE;
             assertEquals(keepsMarks, both.isFallback(both.glyphs().get(2)));
             assertEquals(keepsMarks, both.glyphs().get(3).glyph().attachment().isPresent());
-            assertEquals(Optional.of("CFF and CFF2 outlines from AWT"), both.outlineSource());
-            assertEquals(Optional.of("CFF outlines from AWT"), cffPrimary.outlineSource());
-            assertEquals(Optional.of("CFF outlines from AWT"), cffFallback.outlineSource());
+            assertEquals(Optional.of("CFF2 outlines from AWT"), both.outlineSource());
+            assertEquals(Optional.empty(), cffPrimary.outlineSource());
+            assertEquals(Optional.empty(), cffFallback.outlineSource());
         }
     }
 
@@ -127,8 +127,8 @@ class CffTextTest {
         ViewerFile file = ViewerFileTest.collection(withoutMetrics.bytes(), suitable);
         assertEquals(1, file.firstFallbackFace().faceIndex());
         assertEquals(0, file.firstReadableFace().faceIndex());
-        // The first suitable face wins, regardless of its outlines. AWT needs the names of all faces.
-        byte[] trueType = primary().named().bytes();
+        // The first suitable face wins, regardless of its outlines.
+        byte[] trueType = primary().bytes();
         assertEquals(0, ViewerFileTest.collection(suitable, trueType).firstFallbackFace().faceIndex());
         assertEquals(0, ViewerFileTest.collection(trueType, suitable).firstFallbackFace().faceIndex());
 
@@ -136,8 +136,10 @@ class CffTextTest {
         TestFont other = new TestFont().map('p', 'p', 3, 's', 's', 1).cff("CFF ");
         ViewerFile faces = ViewerFileTest.collection(suitable, other.bytes());
         RenderSettings settings = settings(FallbackStrategy.CHARACTER);
-        assertEquals(4, faces.openFace(0).renderText("p", settings).glyphs().getFirst().glyph().outline().pointCount());
-        assertTrue(faces.openFace(1).renderText("p", settings).glyphs().getFirst().glyph().outline().pointCount() > 4);
+        FaceOutline box = faces.openFace(0).renderText("p", settings).glyphs().getFirst().glyph().outline();
+        assertEquals(new OutlineBounds(100, -200, 600, 300), box.bounds().orElseThrow());
+        FaceOutline curve = faces.openFace(1).renderText("p", settings).glyphs().getFirst().glyph().outline();
+        assertEquals(new OutlineBounds(0, 0, 600, 450), curve.bounds().orElseThrow());
     }
 
     @Test
@@ -155,7 +157,7 @@ class CffTextTest {
     /** AWT would silently show the glyphs of a system font instead. */
     @Test
     void rejectsFontsThatAwtReplaces() throws IOException, java.awt.FontFormatException {
-        TestFont bad = new TestFont().cff("CFF ");
+        TestFont bad = new TestFont().cff("CFF2");
         // Give the face the same glyph count as the replacement on this system. Counts alone cannot detect it.
         Font font = Font.createFonts(new ByteArrayInputStream(bad.bytes()))[0];
         font.getMissingGlyphCode();
@@ -168,16 +170,18 @@ class CffTextTest {
     }
 
     @Test
-    void singleGlyphsAreMarkedAsConverted() throws FontFormatException {
+    void singleGlyphsTellWhereTheyComeFrom() throws FontFormatException {
         for (String tag : List.of("CFF ", "CFF2")) {
+            boolean isConverted = tag.equals("CFF2");
             ViewerFont font = primary().cff(tag).open();
             GlyphData glyph = font.glyph(2);
-            assertEquals(tag.strip() + " (AWT → quadratic)", glyph.kind());
+            assertEquals(isConverted ? "CFF2 (AWT → quadratic)" : "CFF (cubic)", glyph.kind());
             assertEquals(Optional.of(new OutlineBounds(100, -200, 600, 300)), glyph.bounds());
             assertEquals(Optional.empty(), glyph.declaredBounds());
             assertEquals(Optional.of(new GlyphMetrics(600, 0)), glyph.metrics());
             assertEquals(new GlyphSelection(2, OptionalInt.of('p')), font.initialSelection());
-            assertEquals(Optional.of(tag.strip() + " outlines from AWT"), font.outlineSource());
+            assertEquals(isConverted ? Optional.of("CFF2 outlines from AWT") : Optional.empty(),
+                    font.outlineSource());
             // The font itself has not changed.
             assertThrows(FontFormatException.class, () -> font.face().glyph(2));
         }

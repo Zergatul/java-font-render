@@ -102,7 +102,7 @@ record GlyphRender(
     }
 
     /** Converts contours to a path in font units with y pointing up. */
-    static Path2D path(GlyphOutline outline) {
+    static Path2D path(Outline outline) {
         PathBuilder path = new PathBuilder();
         outline.traceTo(path);
         return path.path;
@@ -125,7 +125,7 @@ record GlyphRender(
     }
 
     /** Estimates the number of steps for visiting all samples and all intersections of the outline with their rows. */
-    static double workload(GlyphOutline outline, OutlineBounds bounds, double scale, int samplesPerAxis) {
+    static double workload(Outline outline, OutlineBounds bounds, double scale, int samplesPerAxis) {
         double width = scale * (bounds.xMax() - bounds.xMin()) + 2;
         double height = scale * (bounds.yMax() - bounds.yMin()) + 2;
         TravelSink travel = new TravelSink();
@@ -190,7 +190,7 @@ record GlyphRender(
         return new OutlineBounds(xMin - 1, yMin - 1, xMax + 1, yMax + 1);
     }
 
-    private static final class PathBuilder implements QuadraticPathSink {
+    private static final class PathBuilder implements PathSink {
 
         private final Path2D.Double path = new Path2D.Double(Path2D.WIND_NON_ZERO);
 
@@ -210,13 +210,24 @@ record GlyphRender(
         }
 
         @Override
+        public void cubicTo(double control1X, double control1Y, double control2X, double control2Y, double x,
+                            double y) {
+            path.curveTo(control1X, control1Y, control2X, control2Y, x, y);
+        }
+
+        @Override
         public void closePath() {
             path.closePath();
         }
     }
 
-    /** Sums up vertical distances along the control points, which is at least the distance along the curves. */
-    private static final class TravelSink implements QuadraticPathSink {
+    /**
+     * Sums up vertical distances along the control points, which is at least the distance along the curves. Cubic
+     * curves count several times, because finding a crossing takes several steps.
+     */
+    private static final class TravelSink implements PathSink {
+
+        private static final int CUBIC_WORKLOAD = 4;
 
         private double distance;
         private double startY;
@@ -237,6 +248,14 @@ record GlyphRender(
         @Override
         public void quadTo(double controlX, double controlY, double x, double y) {
             distance += Math.abs(controlY - this.y) + Math.abs(y - controlY);
+            this.y = y;
+        }
+
+        @Override
+        public void cubicTo(double control1X, double control1Y, double control2X, double control2Y, double x,
+                            double y) {
+            distance += CUBIC_WORKLOAD
+                    * (Math.abs(control1Y - this.y) + Math.abs(control2Y - control1Y) + Math.abs(y - control2Y));
             this.y = y;
         }
 

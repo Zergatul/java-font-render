@@ -312,39 +312,52 @@ final class TestFont {
 
     /**
      * Replaces the outlines by CFF ones of the same shape, except that glyph 3 is a curve. All other tables stay the
-     * same. AWT does not load a font without names, so it gets one.
+     * same.
      *
      * @param tag {@code "CFF "} or {@code "CFF2"}
      */
     TestFont cff(String tag) {
+        if (tag.equals("CFF2")) {
+            return cff2();
+        }
+        return charStrings("0 0 rmoveto 500 vlineto 500 hlineto -500 vlineto endchar", "endchar",
+                "100 -200 rmoveto 500 vlineto 500 hlineto -500 vlineto endchar",
+                "0 0 rmoveto 0 600 600 0 0 -600 rrcurveto endchar");
+    }
+
+    /** Replaces the outlines by the given charstrings, see {@link CharStrings#encode}. */
+    TestFont charStrings(String... charStrings) {
+        return cff(new CffBuilder(Arrays.stream(charStrings).map(CharStrings::encode).toArray(byte[][]::new)));
+    }
+
+    /** Replaces the outlines by a complete table. */
+    TestFont cff(CffBuilder table) {
+        return withoutTrueType("CFF ", table.glyphCount(), table.build());
+    }
+
+    private TestFont withoutTrueType(String tag, int numGlyphs, byte[] table) {
         tables.remove("glyf");
         tables.remove("loca");
-        tables.put("maxp", ByteBuffer.allocate(6).putInt(0, 0x00005000).putShort(4, (short) NUM_GLYPHS));
-        named();
-
-        boolean isCff2 = tag.equals("CFF2");
-        byte[] end = isCff2 ? new byte[0] : new byte[] { 14 }; // endchar only exists in CFF
-        byte[] glyphs = index(isCff2,
-                join(charString(21, 0, 0), charString(7, 500, 500, -500), end), // rmoveto, vlineto
-                end,
-                join(charString(21, 100, -200), charString(7, 500, 500, -500), end),
-                join(charString(21, 0, 0), charString(8, 0, 600, 600, 0, 0, -600), end)); // rrcurveto
-        byte[] noSubroutines = new byte[isCff2 ? 4 : 2];
-        if (isCff2) {
-            int start = 5 + 13 + noSubroutines.length; // header, top dictionary
-            byte[] top = join(dictionaryInt(start), new byte[] { 17 },
-                    dictionaryInt(start + glyphs.length), new byte[] { 12, 36 }); // CharStrings, FDArray
-            tables.put(tag, ByteBuffer.wrap(join(new byte[] { 2, 0, 5, 0, (byte) top.length }, top, noSubroutines,
-                    glyphs, index(true, join(dictionaryInt(0), dictionaryInt(0), new byte[] { 18 }))))); // Private
-        } else {
-            byte[] fontName = index(false, new byte[] { 'T' });
-            byte[] noStrings = new byte[2];
-            int topLength = index(false, new byte[6]).length;
-            int start = 4 + fontName.length + topLength + noStrings.length + noSubroutines.length;
-            tables.put(tag, ByteBuffer.wrap(join(new byte[] { 1, 0, 4, 1 }, fontName,
-                    index(false, join(dictionaryInt(start), new byte[] { 17 })), noStrings, noSubroutines, glyphs)));
-        }
+        tables.put("maxp", ByteBuffer.allocate(6).putInt(0, 0x00005000).putShort(4, (short) numGlyphs));
+        tables.put(tag, ByteBuffer.wrap(table));
         return this;
+    }
+
+    /** AWT does not load a font without names, so it gets one. */
+    private TestFont cff2() {
+        named();
+        byte[] glyphs = index(
+                join(charString(21, 0, 0), charString(7, 500, 500, -500)), // rmoveto, vlineto
+                new byte[0],
+                join(charString(21, 100, -200), charString(7, 500, 500, -500)),
+                join(charString(21, 0, 0), charString(8, 0, 600, 600, 0, 0, -600))); // rrcurveto
+        byte[] noSubroutines = new byte[4];
+        int start = 5 + 13 + noSubroutines.length; // header, top dictionary
+        byte[] top = join(dictionaryInt(start), new byte[] { 17 },
+                dictionaryInt(start + glyphs.length), new byte[] { 12, 36 }); // CharStrings, FDArray
+        return withoutTrueType("CFF2", NUM_GLYPHS, join(
+                new byte[] { 2, 0, 5, 0, (byte) top.length }, top, noSubroutines, glyphs,
+                index(join(dictionaryInt(0), dictionaryInt(0), new byte[] { 18 })))); // Private
     }
 
     /** Adds "Test CFF" as the name of the font and its family. */
@@ -369,14 +382,10 @@ final class TestFont {
         return ByteBuffer.allocate(5).put((byte) 29).putInt(value).array();
     }
 
-    private static byte[] index(boolean isCff2, byte[]... items) {
-        ByteBuffer header = ByteBuffer.allocate((isCff2 ? 5 : 3) + 2 * (items.length + 1));
-        if (isCff2) {
-            header.putInt(items.length);
-        } else {
-            header.putShort((short) items.length);
-        }
-        header.put((byte) 2); // size of an offset
+    /** Creates an INDEX of CFF2. */
+    private static byte[] index(byte[]... items) {
+        ByteBuffer header = ByteBuffer.allocate(5 + 2 * (items.length + 1));
+        header.putInt(items.length).put((byte) 2); // size of an offset
         int offset = 1;
         header.putShort((short) offset);
         for (byte[] item : items) {

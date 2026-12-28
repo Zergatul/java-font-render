@@ -11,6 +11,7 @@ import java.util.OptionalInt;
 import static com.zergatul.font.ttf.RenderSettings.UNRESTRICTED;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GlyphRenderTest {
@@ -29,7 +30,7 @@ class GlyphRenderTest {
     private static GlyphData glyph(boolean[] onCurve, double[] xs, double[] ys) {
         GlyphOutline outline = new GlyphOutline(new int[] { xs.length - 1 }, onCurve, xs, ys, false, 0);
         return new GlyphData(5, "simple", outline, outline.bounds(), Optional.empty(),
-                Optional.of(new GlyphMetrics(3, 0)), GlyphData.ImpliedPoints.of(outline));
+                Optional.of(new GlyphMetrics(3, 0)), GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
     }
 
     @Test
@@ -99,7 +100,7 @@ class GlyphRenderTest {
         GlyphOutline outline = new GlyphOutline(
                 new int[0], new boolean[0], new double[0], new double[0], false, 0);
         GlyphData empty = new GlyphData(1, "empty", outline, outline.bounds(), Optional.empty(), Optional.empty(),
-                GlyphData.ImpliedPoints.of(outline));
+                GlyphPoints.of(outline), GlyphData.ImpliedPoints.of(outline));
         GlyphRender render = render(empty, new RenderSettings(16, 8, 4, 1, 0, 0));
         assertEquals(Optional.empty(), render.problem());
         assertEquals(OptionalInt.of(0), render.coverageAt(0, 0));
@@ -126,7 +127,7 @@ class GlyphRenderTest {
 
         // Tracing visits every on-curve point, original or implied. The first one comes twice, to close the curve.
         List<Double> visited = new ArrayList<>();
-        glyph.outline().traceTo(new QuadraticPathSink() {
+        assertInstanceOf(GlyphOutline.class, glyph.outline()).traceTo(new QuadraticPathSink() {
             @Override
             public void moveTo(double x, double y) {}
 

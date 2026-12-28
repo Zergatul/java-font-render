@@ -6,8 +6,8 @@ import java.util.Arrays;
  * Contours of a glyph in a {@code CFF} table, with the lines and cubic curves of its charstring.
  *
  * <p>Coordinates and the width are unhinted and in the units of the charstring. The matrix of the
- * {@linkplain CffTable#fontDict font dictionary} is not applied. Each moveto starts a contour, even if no segment
- * follows it.
+ * {@linkplain CffTable#fontDict font dictionary} is not applied, see {@link CffGlyphOutline} for that. Each moveto
+ * starts a contour, even if no segment follows it.
  */
 final class CharStringOutline implements Outline {
 

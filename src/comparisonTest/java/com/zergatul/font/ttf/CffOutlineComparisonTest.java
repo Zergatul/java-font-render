@@ -16,24 +16,37 @@ import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Compares the contours of charstrings, their bounds and the widths with fontTools, see {@link FontTools}. */
+/**
+ * Compares the contours of charstrings, their bounds and the widths with fontTools, see {@link FontTools}. Contours and
+ * bounds are also compared in font units, after applying the matrix of the font.
+ */
 @Execution(ExecutionMode.CONCURRENT)
 class CffOutlineComparisonTest {
 
     /** Allowed difference of the bounds in units, because fontTools calculates turning points in another way. */
     private static final double BOUNDS_TOLERANCE = 1e-9;
 
+    /** Allowed difference in font units, because the matrices are multiplied in another order. */
+    private static final double SCALED_TOLERANCE = 1e-6;
+
     /**
      * Output of the script. The letters M, L, C and Z stand for calls, and S for a part of an accented character. The
-     * bounds are missing if there are no contours.
+     * bounds are missing if there are no contours. The scaled values are in font units.
      */
-    private record ExpectedOutline(double width, String commands, double[] coordinates, double[] bounds) {}
+    private record ExpectedOutline(double width, String commands, double[] coordinates, double[] bounds,
+                                   double[] scaledCoordinates, double[] scaledBounds) {}
+
+    /** Reads a glyph in font units. */
+    private interface FaceOutlines {
+        FaceOutline outline(int glyphId) throws FontFormatException;
+    }
 
     /** What was compared, and in how many outlines curves extend beyond all points on the contours. */
     private static final class Counts {
         int glyphs;
         int accented;
         int extrema;
+        int unusualMatrices;
     }
 
     @TempDir
@@ -43,10 +56,11 @@ class CffOutlineComparisonTest {
     void generatedCharStrings() throws IOException {
         FontTools.checkout();
         RandomCharStrings generator = new RandomCharStrings(new Random(32));
+        Random random = new Random(35);
         List<Path> files = new ArrayList<>();
         List<Integer> glyphCounts = new ArrayList<>();
         for (int i = 0; i < 1000; i++) {
-            CffBuilder builder = generator.table();
+            CffBuilder builder = generator.table(() -> randomMatrix(random));
             files.add(Files.write(directory.resolve(i + ".cff"), builder.build()));
             glyphCounts.add(builder.glyphCount());
         }
@@ -59,8 +73,10 @@ class CffOutlineComparisonTest {
         for (int i = 0; i < files.size(); i++) {
             CffTable table = CffTable.read(FontReader.open(files.get(i)), new MaxpTable(glyphCounts.get(i)));
             // Quotients are rounded, and both sides add up the coordinates of flexes in a different order.
-            assertOutlines(expected.get(i)[0], table, 1e-9, "table " + i, counts);
+            assertOutlines(expected.get(i)[0], table, glyphId -> CffGlyphOutline.read(table, glyphId, 2048), 1e-9,
+                    "table " + i, counts);
         }
+        assertTrue(counts.unusualMatrices > 1000, counts.unusualMatrices + " do not have the default matrix");
         assertTrue(counts.extrema > 1000, counts.extrema + " have curves beyond their points");
     }
 
@@ -77,7 +93,8 @@ class CffOutlineComparisonTest {
                 ExpectedOutline[] outlines = expected.get(i)[face];
                 if (outlines != null) {
                     CffTable table = CffTable.read(file.directory(face));
-                    assertOutlines(outlines, table, 0, files.get(i) + ", face " + face, counts);
+                    assertOutlines(outlines, table, file.face(face)::outline, 0, files.get(i) + ", face " + face,
+                            counts);
                     faces++;
                 }
             }
@@ -85,7 +102,22 @@ class CffOutlineComparisonTest {
         Assumptions.assumeTrue(faces > 0, "There are no fonts with a CFF table");
         System.out.println("Compared the outlines of " + counts.glyphs + " glyphs in " + faces
                 + " CFF faces with fontTools, " + counts.accented + " of them are unsupported accented characters and "
-                + counts.extrema + " have curves beyond their points");
+                + counts.extrema + " have curves beyond their points. The matrix of " + counts.unusualMatrices
+                + " is not the default one.");
+    }
+
+    /** Returns a matrix that scales, skews, rotates or mirrors, with or without a translation, or no matrix. */
+    private static Number[] randomMatrix(Random random) {
+        if (random.nextInt(3) == 0) {
+            return null;
+        }
+        Number[] matrix = { 0.001, 0, 0, 0.001, 0, 0 };
+        for (int i = 0; i < 6; i++) {
+            if (random.nextInt(3) == 0) {
+                matrix[i] = random.nextInt(-3000, 3000) / (i < 4 ? 1e6 : 1e4);
+            }
+        }
+        return matrix;
     }
 
     private List<ExpectedOutline[][]> describe(List<Path> files) throws IOException {
@@ -93,8 +125,8 @@ class CffOutlineComparisonTest {
     }
 
     /** Accented characters made of two others have to be rejected. */
-    private static void assertOutlines(ExpectedOutline[] expected, CffTable table, double tolerance, String name,
-                                       Counts counts) throws FontFormatException {
+    private static void assertOutlines(ExpectedOutline[] expected, CffTable table, FaceOutlines face, double tolerance,
+                                       String name, Counts counts) throws FontFormatException {
         assertEquals(expected.length, table.numGlyphs(), name);
         counts.glyphs += expected.length;
         for (int glyphId = 0; glyphId < expected.length; glyphId++) {
@@ -103,22 +135,43 @@ class CffOutlineComparisonTest {
             if (outline.commands.contains("S")) {
                 int id = glyphId;
                 assertThrows(FontFormatException.class, () -> table.outline(id), message);
+                assertThrows(FontFormatException.class, () -> face.outline(id), message);
                 counts.accented++;
                 continue;
             }
             CharStringOutline actual = table.outline(glyphId);
-            CharStrings.Path path = CharStrings.Path.of(actual);
-            assertEquals(outline.commands, path.commands(), message);
-            double[] coordinates = path.coordinates().stream().mapToDouble(Double::doubleValue).toArray();
-            assertArrayEquals(outline.coordinates, coordinates, tolerance, message);
+            assertPath(outline.commands, outline.coordinates, outline.bounds, actual, tolerance, BOUNDS_TOLERANCE,
+                    message);
             assertEquals(outline.width, actual.width(), tolerance, message);
-
-            Optional<OutlineBounds> bounds = actual.bounds();
-            assertEquals(outline.bounds != null, bounds.isPresent(), message);
-            if (bounds.isPresent()) {
-                assertArrayEquals(outline.bounds, toArray(bounds.get()), BOUNDS_TOLERANCE, message);
-                counts.extrema += bounds.get().equals(boundsOfPoints(actual)) ? 0 : 1;
+            if (outline.bounds != null) {
+                counts.extrema += actual.bounds().orElseThrow().equals(boundsOfPoints(actual)) ? 0 : 1;
             }
+
+            // Both sides multiply in a different order. Singular matrices are rejected.
+            CffMatrix matrix = table.fontDict(glyphId).fontMatrix();
+            counts.unusualMatrices += matrix.equals(CffMatrix.DEFAULT) ? 0 : 1;
+            if (matrix.isInvertible()) {
+                FaceOutline scaled = face.outline(glyphId);
+                assertEquals(glyphId, scaled.metricsGlyphId());
+                assertPath(outline.commands, outline.scaledCoordinates, outline.scaledBounds, scaled,
+                        SCALED_TOLERANCE, SCALED_TOLERANCE, message + " in font units");
+            } else {
+                int id = glyphId;
+                assertThrows(FontFormatException.class, () -> face.outline(id), message);
+            }
+        }
+    }
+
+    private static void assertPath(String commands, double[] coordinates, double[] bounds, Outline actual,
+                                   double tolerance, double boundsTolerance, String message) {
+        CharStrings.Path path = CharStrings.Path.of(actual);
+        assertEquals(commands, path.commands(), message);
+        assertArrayEquals(coordinates, path.coordinates().stream().mapToDouble(Double::doubleValue).toArray(),
+                tolerance, message);
+        Optional<OutlineBounds> actualBounds = actual.bounds();
+        assertEquals(bounds != null, actualBounds.isPresent(), message);
+        if (bounds != null) {
+            assertArrayEquals(bounds, toArray(actualBounds.get()), boundsTolerance, message);
         }
     }
 

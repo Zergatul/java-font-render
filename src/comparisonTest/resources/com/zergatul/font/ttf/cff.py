@@ -1,9 +1,9 @@
 """Describes the CFF tables of fonts with fontTools, one JSON object per line.
 
 The first argument is the directory with the fontTools package. The second one is "tables" for the raw data, or
-"outlines" for the width, the contours and their bounds of every glyph. The standard input has a path per line. Files
-that end with .cff contain only the table. All others are fonts or collections, whose faces without the table yield
-null.
+"outlines" for the width, the contours and their bounds of every glyph, both in units of the charstring and in font
+units. The standard input has a path per line. Files that end with .cff contain only the table and have 2048 units per
+em. All others are fonts or collections, whose faces without the table yield null.
 """
 
 import hashlib
@@ -19,6 +19,7 @@ from fontTools import cffLib
 from fontTools.misc.transform import Transform
 from fontTools.pens.basePen import AbstractPen
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
 DEFAULT_MATRIX = [0.001, 0, 0, 0.001, 0, 0]
@@ -57,7 +58,7 @@ def font_dict(data, font, top=None):
     }
 
 
-def describe(data):
+def describe(data, _):
     fonts = cffLib.CFFFontSet()
     fonts.decompile(io.BytesIO(data), None, isCFF2=False)
     top = fonts[0]
@@ -114,7 +115,7 @@ class Pen(AbstractPen):
         self.add("S")
 
 
-def outlines(data):
+def outlines(data, units_per_em):
     fonts = cffLib.CFFFontSet()
     fonts.decompile(io.BytesIO(data), None, isCFF2=False)
     top = fonts[0]
@@ -123,19 +124,27 @@ def outlines(data):
     file.seek(top.rawDict["CharStrings"])
     if hasattr(top, "ROS"):
         charstrings = cffLib.SubrsIndex(file, fonts.GlobalSubrs, None, top.FDSelect, top.FDArray, isCFF2=False)
+        matrices = [matrix(font, top) for font in top.FDArray]
     else:
         charstrings = cffLib.SubrsIndex(file, fonts.GlobalSubrs, top.Private, isCFF2=False)
+        matrices = [matrix(top)]
     result = []
     for i in range(len(charstrings)):
         pen = Pen()
         charstring = charstrings[i]
         charstring.draw(pen)
+        # The outer transformation is the one that applies last.
+        values = matrices[top.FDSelect[i] if hasattr(top, "ROS") else 0]
+        scaled = Pen()
+        charstring.draw(TransformPen(scaled, Transform().scale(units_per_em).transform(values)))
         result.append(
             {
                 "width": charstring.width,
                 "commands": "".join(pen.commands),
                 "coordinates": pen.coordinates,
                 "bounds": pen.bounds.bounds,
+                "scaledCoordinates": scaled.coordinates,
+                "scaledBounds": scaled.bounds.bounds,
             }
         )
     return result
@@ -144,18 +153,19 @@ def outlines(data):
 def tables(path):
     with open(path, "rb") as file:
         if path.endswith(".cff"):
-            yield file.read()
+            yield file.read(), 2048
             return
         header = file.read(12)
         count = struct.unpack(">L", header[8:])[0] if header[:4] == b"ttcf" else 1
         for i in range(count):
             file.seek(0)
             font = TTFont(file, fontNumber=i, lazy=True)
-            yield font.reader["CFF "] if font.sfntVersion == "OTTO" and "CFF " in font else None
+            has_table = font.sfntVersion == "OTTO" and "CFF " in font
+            yield (font.reader["CFF "], struct.unpack(">H", font.reader["head"][18:20])[0]) if has_table else None
 
 
 logging.disable()
 convert = {"tables": describe, "outlines": outlines}[sys.argv[2]]
 for line in io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8"):
-    faces = [None if table is None else convert(table) for table in tables(line.rstrip("\r\n"))]
+    faces = [None if table is None else convert(*table) for table in tables(line.rstrip("\r\n"))]
     print(json.dumps(faces))

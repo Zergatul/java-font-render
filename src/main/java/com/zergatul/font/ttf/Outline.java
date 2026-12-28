@@ -4,7 +4,7 @@ import java.util.Optional;
 
 /**
  * Contours of a glyph, regardless of the format in which the font describes them. The implementations keep their own
- * points and units.
+ * points and units. Those that a face returns are in font units, see {@link FaceOutline}.
  */
 interface Outline {
 

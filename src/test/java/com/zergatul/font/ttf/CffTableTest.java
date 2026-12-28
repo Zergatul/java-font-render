@@ -336,7 +336,7 @@ class CffTableTest {
     }
 
     @Test
-    void facesDoNotDependOnThisTable() throws FontFormatException {
+    void malformedTablesDoNotAffectOtherData() throws FontFormatException {
         FontFile file = FontFaceTest.file(FontFaceTest.cff("CFF ")); // The table has only zeros.
         assertThrows(FontFormatException.class, () -> CffTable.read(file.directory(0)));
         FontFace face = file.face(0);

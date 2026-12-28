@@ -14,7 +14,7 @@ final class ViewerFile {
     private final byte[] bytes;
     private final FontFile file;
     private final List<String> faces;
-    private Font[] awtFonts;
+    private Font[] awtFonts; // only loaded for CFF2 outlines
 
     ViewerFile(Path path, byte[] bytes) throws FontFormatException {
         this.path = path;
@@ -89,19 +89,25 @@ final class ViewerFile {
         return new ViewerFont(this, index, face(index));
     }
 
-    /** Reads a face. The library reads everything except CFF outlines, which come from AWT. */
+    /**
+     * Reads a face, which always has outlines. The library reads everything except those of CFF2, which come from AWT.
+     * If it cannot read the outlines of any other font, this is an error. AWT never replaces them.
+     */
     private FontFace face(int index) throws FontFormatException {
         FontFace face = file.face(index);
-        return face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE ? face
-                : face.withOutlines(CffOutline.provider(cffFont(index, face.numGlyphs(), face.unitsPerEm())));
+        if (face.outlineFormat() == FontFace.OutlineFormat.CFF2) {
+            return face.withOutlines(CffOutline.provider(cff2Font(index, face.numGlyphs(), face.unitsPerEm())));
+        }
+        face.checkOutlines();
+        return face;
     }
 
-    private Font cffFont(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {
+    private Font cff2Font(int index, int numGlyphs, int unitsPerEm) throws FontFormatException {
         if (awtFonts == null) {
             try {
                 awtFonts = Font.createFonts(new ByteArrayInputStream(bytes));
             } catch (java.awt.FontFormatException | IOException e) {
-                throw new FontFormatException("AWT could not load CFF outlines: " + e.getMessage());
+                throw new FontFormatException("AWT could not load CFF2 outlines: " + e.getMessage());
             }
         }
         if (awtFonts.length != file.faceCount()) {

@@ -1,13 +1,13 @@
 package com.zergatul.font.ttf;
 
 /**
- * Contours of a glyph with all of its components combined.
+ * Contours of a TrueType glyph with all of its components combined.
  *
  * <p>Coordinates are unhinted and in font units. They can be fractional if a component is transformed.
  * Points keep their order from the font, and on-curve points implied between consecutive off-curve points
  * are not included. A glyph that draws nothing has no contours.
  */
-final class GlyphOutline implements Outline {
+final class GlyphOutline implements FaceOutline {
 
     private final int[] contourEnds;
     private final boolean[] onCurve;
@@ -77,7 +77,8 @@ final class GlyphOutline implements Outline {
      * component provides the metrics, and is the innermost such component if they are nested. Its metrics apply
      * as they are, regardless of how the component is transformed or moved.
      */
-    int metricsGlyphId() {
+    @Override
+    public int metricsGlyphId() {
         return metricsGlyphId;
     }
 

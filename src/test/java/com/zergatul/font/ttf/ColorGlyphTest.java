@@ -214,7 +214,7 @@ class ColorGlyphTest {
         tables.put("COLR", ColrTableTest.table(0, new int[][] { { 2, 0, count }, { 3, 0, count + 1 } }, layers));
         tables.put("CPAL", CPAL);
         FontFace face = FontFaceTest.face(tables);
-        assertEquals(components, face.outline(1).componentCount());
+        assertEquals(components, assertInstanceOf(GlyphOutline.class, face.outline(1)).componentCount());
         assertEquals(Optional.empty(), face.colorGlyph(2).bounds());
         assertThrows(FontFormatException.class, () -> face.colorGlyph(3).bounds());
     }

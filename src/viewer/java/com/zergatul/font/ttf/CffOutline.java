@@ -8,7 +8,10 @@ import java.awt.geom.PathIterator;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Viewer-only bridge from AWT's CFF paths to the quadratic outlines used by the renderer. */
+/**
+ * Viewer-only bridge from AWT's paths to quadratic outlines. It is only used for CFF2, since the library reads the
+ * cubic curves of CFF itself.
+ */
 final class CffOutline {
 
     private static final FontRenderContext CONTEXT = new FontRenderContext(null, true, true);

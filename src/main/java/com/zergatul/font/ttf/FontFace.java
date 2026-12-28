@@ -12,8 +12,10 @@ import java.util.function.ObjIntConsumer;
  * only make their own data unavailable. Glyphs are parsed on every request, so a malformed one does not affect the
  * others.
  *
- * <p>CFF outlines are not supported yet, but such faces still provide everything else. An application that can read
- * them in another way can supply them, see {@link #withOutlines}. Variable fonts are used at their default settings.
+ * <p>Outlines come from {@code glyf} or version 1 of {@code CFF} by default. CFF2 is not
+ * supported yet. If its outlines, or those of a malformed {@code CFF} table, are not available, the face still provides
+ * everything else, see {@link #checkOutlines}. An application that can read them in another way can supply them, see
+ * {@link #withOutlines}. Variable fonts are used at their default settings.
  */
 final class FontFace {
 
@@ -22,8 +24,10 @@ final class FontFace {
     private final int unitsPerEm;
     private final int numGlyphs;
     private final OutlineFormat outlineFormat;
-    private final Optional<GlyfTable> glyf; // empty for CFF outlines
-    private final Optional<OutlineProvider> provider; // only for CFF outlines, empty unless the application has one
+    private final Optional<GlyfTable> glyf; // only for TrueType outlines
+    private final Optional<CffTable> cff; // only for CFF outlines, empty if the table is malformed or not supported
+    private final Optional<String> outlineProblem; // why the font itself cannot supply outlines
+    private final Optional<OutlineProvider> provider; // never for TrueType outlines, replaces those of the font
     private final Optional<CmapTable> cmap;
     private final Optional<HmtxTable> hmtx;
     private final Optional<KernTable> kern;
@@ -42,15 +46,32 @@ final class FontFace {
         unitsPerEm = head.unitsPerEm();
         numGlyphs = maxp.numGlyphs();
         if (directory.isCff()) {
-            boolean isCff2 = directory.find("CFF2").isPresent();
-            directory.open(isCff2 ? "CFF2" : "CFF "); // only checks that the table is there
-            outlineFormat = isCff2 ? OutlineFormat.CFF2 : OutlineFormat.CFF;
             glyf = Optional.empty();
+            if (directory.find("CFF2").isPresent()) {
+                directory.open("CFF2"); // Check the required table's extent even without an interpreter.
+                outlineFormat = OutlineFormat.CFF2;
+                cff = Optional.empty();
+                outlineProblem = Optional.of("CFF2 outlines are not supported");
+            } else {
+                FontReader table = directory.open(CffTable.TAG);
+                CffTable parsed = null;
+                String problem = null;
+                try {
+                    parsed = CffTable.read(table, maxp);
+                } catch (FontFormatException e) {
+                    problem = e.getMessage(); // An application can still have its own outlines.
+                }
+                outlineFormat = OutlineFormat.CFF;
+                cff = Optional.ofNullable(parsed);
+                outlineProblem = Optional.ofNullable(problem);
+            }
         } else {
             FontReader glyfReader = directory.open(GlyfTable.TAG);
             LocaTable loca = LocaTable.read(directory.open(LocaTable.TAG), head, maxp, glyfReader.length());
             outlineFormat = OutlineFormat.TRUETYPE;
             glyf = Optional.of(new GlyfTable(glyfReader, loca));
+            cff = Optional.empty();
+            outlineProblem = Optional.empty();
         }
         provider = Optional.empty();
         cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
@@ -79,6 +100,8 @@ final class FontFace {
         numGlyphs = face.numGlyphs;
         outlineFormat = face.outlineFormat;
         glyf = face.glyf;
+        cff = face.cff;
+        outlineProblem = face.outlineProblem;
         this.provider = Optional.of(provider);
         cmap = face.cmap;
         hmtx = face.hmtx;
@@ -97,8 +120,11 @@ final class FontFace {
     }
 
     /**
-     * Returns a face with the same tables that takes its CFF outlines from the application. This one stays as it is,
-     * and both count as different fonts. Use the same instance everywhere to keep characters in one run.
+     * Returns a face with the same tables that takes its CFF or CFF2 outlines from the application. This one stays as
+     * it is, and both count as different fonts. Use the same instance everywhere to keep characters in one run.
+     *
+     * <p>For CFF, this is not necessary, but allows an application to handle fonts that the library does not support.
+     * It replaces all outlines of the font. If the provider fails for a glyph, the one of the font is not used either.
      *
      * <p>With them, the face supports everything that only takes outlines and metrics, such as lines of text. It still
      * has neither {@link #glyph descriptions} of glyphs, nor color layers or legacy kerning.
@@ -153,26 +179,31 @@ final class FontFace {
      * Returns a glyph description as stored in the font, without resolving its components. Only TrueType outlines have
      * one.
      *
-     * @throws FontFormatException       if the glyph is malformed or its outline format is not supported
+     * @throws FontFormatException       if the glyph is malformed, or if the face does not have TrueType outlines
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     Glyph glyph(int glyphId) throws FontFormatException {
         Objects.checkIndex(glyphId, numGlyphs);
-        return requireGlyf().glyph(glyphId);
+        return glyf.orElseThrow(() -> new FontFormatException(
+                "glyphs with " + outlineFormat + " outlines have no TrueType description")).glyph(glyphId);
     }
 
     /**
-     * Returns the outline of a glyph with all of its components combined.
+     * Returns the outline of a glyph in font units. This is a {@link GlyphOutline} with all components combined for
+     * TrueType outlines and for those of a {@link #withOutlines provider}, and a {@link CffGlyphOutline} with the
+     * original cubic curves for others.
      *
-     * @throws FontFormatException       if the glyph is malformed, or if its outline format is not supported and there
-     *                                   is no {@link #withOutlines provider}
+     * @throws FontFormatException       if the glyph is malformed, or for the same reasons as {@link #checkOutlines}
      * @throws IndexOutOfBoundsException if the font has no such glyph
      * @throws IllegalStateException     if the provider returns the outline of another glyph
      */
-    GlyphOutline outline(int glyphId) throws FontFormatException {
+    FaceOutline outline(int glyphId) throws FontFormatException {
         Objects.checkIndex(glyphId, numGlyphs);
+        checkOutlines();
         if (provider.isEmpty()) {
-            return requireGlyf().outline(glyphId);
+            return glyf.isPresent()
+                    ? glyf.get().outline(glyphId)
+                    : CffGlyphOutline.read(cff.orElseThrow(), glyphId, unitsPerEm);
         }
         GlyphOutline outline = provider.get().outline(glyphId);
         if (outline.metricsGlyphId() != glyphId) { // CFF glyphs always have their own metrics.
@@ -186,9 +217,10 @@ final class FontFace {
      * Returns the horizontal metrics of a glyph, or empty if the font has no usable ones. A component of a composite
      * glyph can provide them, see {@link GlyphOutline#metricsGlyphId()}.
      *
-     * <p>This resolves the outline to find that component. Use {@link #metrics(GlyphOutline)} if it is already known.
+     * <p>This resolves a TrueType outline to find that component. Use {@link #metrics(FaceOutline)} if it is already
+     * known. CFF outlines are not read, because their widths do not count.
      *
-     * @throws FontFormatException       if the font has metrics, but the glyph is malformed
+     * @throws FontFormatException       if the font has metrics, but the TrueType glyph is malformed
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     Optional<GlyphMetrics> metrics(int glyphId) throws FontFormatException {
@@ -202,16 +234,33 @@ final class FontFace {
     }
 
     /** Returns the metrics that apply to an outline of this face, or empty if the font has no usable ones. */
-    Optional<GlyphMetrics> metrics(GlyphOutline outline) {
+    Optional<GlyphMetrics> metrics(FaceOutline outline) {
         return hmtx.map(table -> table.metrics(outline.metricsGlyphId()));
     }
 
     /**
-     * Tells whether lines can be laid out with this face, which takes horizontal metrics, and either TrueType outlines
-     * or a {@link #withOutlines provider}. Single glyphs can still be malformed.
+     * Checks that the face has outlines, which come from the font or from a {@link #withOutlines provider}. Without
+     * them, only {@link #outline} and everything that needs it fail. Single glyphs can be malformed in any case.
+     *
+     * @throws FontFormatException with the reason, if the outline format is not supported, or if the {@code CFF} table
+     *                             is malformed or not supported
+     */
+    void checkOutlines() throws FontFormatException {
+        if (!hasOutlines()) {
+            throw new FontFormatException(outlineProblem.orElseThrow());
+        }
+    }
+
+    private boolean hasOutlines() {
+        return outlineProblem.isEmpty() || provider.isPresent();
+    }
+
+    /**
+     * Tells whether lines can be laid out with this face, which takes horizontal metrics and
+     * {@linkplain #checkOutlines outlines}. Single glyphs can still be malformed.
      */
     boolean supportsTextLines() {
-        return (glyf.isPresent() || provider.isPresent()) && hmtx.isPresent();
+        return hasOutlines() && hmtx.isPresent();
     }
 
     /**
@@ -368,7 +417,7 @@ final class FontFace {
     }
 
     /** Returns the same as {@link #colorGlyph(int)}, given the outline of the glyph itself if it is already known. */
-    ColorGlyph colorGlyph(int glyphId, GlyphOutline outline) {
+    ColorGlyph colorGlyph(int glyphId, FaceOutline outline) {
         Objects.checkIndex(glyphId, numGlyphs);
         List<ColorLayer> layers = colr.map(table -> table.layers(glyphId)).orElse(List.of());
         return new ColorGlyph(this, glyphId, layers, outline);
@@ -381,7 +430,7 @@ final class FontFace {
      * @param outline outline of the glyph if it is already known, or null
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
-    ColorGlyph textGlyph(int glyphId, GlyphOutline outline) {
+    ColorGlyph textGlyph(int glyphId, FaceOutline outline) {
         Objects.checkIndex(glyphId, numGlyphs);
         return new ColorGlyph(this, glyphId, List.of(), outline);
     }
@@ -394,10 +443,6 @@ final class FontFace {
     /** Returns the default line metrics. They are always available, see {@link LineMetrics} for their source. */
     LineMetrics lineMetrics() {
         return lineMetrics;
-    }
-
-    private GlyfTable requireGlyf() throws FontFormatException {
-        return glyf.orElseThrow(() -> new FontFormatException(outlineFormat + " outlines are not supported"));
     }
 
     private static <T> Optional<T> optional(TableParser<T> parser) {
