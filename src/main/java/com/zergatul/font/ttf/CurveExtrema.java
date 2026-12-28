@@ -48,6 +48,9 @@ final class CurveExtrema {
         // Leave room for differences and distances even when the input spans the entire double range.
         double magnitude = Math.max(Math.max(Math.abs(from), Math.abs(to)),
                 Math.max(Math.abs(control1), Math.abs(control2)));
+        if (!Double.isFinite(magnitude)) {
+            throw new IllegalArgumentException("Cubic coordinates must be finite");
+        }
         if (magnitude > Double.MAX_VALUE / 2) {
             return cubic(from / 4, control1 / 4, control2 / 4, to / 4).stream()
                     .map(turn -> new Turn(turn.t, Math.clamp(turn.value * 4, -magnitude, magnitude))).toList();

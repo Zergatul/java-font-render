@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads `CFF` version 1 and interprets its Type 2 charstrings as cubic outlines with tight bounds, which are not used for rendering yet.
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads `CFF` version 1 and interprets its Type 2 charstrings as cubic outlines with tight bounds. The rasterizer can render them, but faces and text lines do not use them yet.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -100,7 +100,7 @@ CharStringOutline outline = cff.outline(glyphId);          // interprets the cha
 
 `CffTable.outline(glyphId)` runs the Type 2 charstring of a glyph and returns its width and contours. Every request starts from scratch, so glyphs do not affect each other, and a malformed one throws a `FontFormatException` only for itself.
 
-- `CharStringOutline.traceTo` passes closed paths of straight lines and cubic curves to a `CubicPathSink`. Curves are neither converted to quadratic ones nor flattened. The rasterizer does not accept them yet. See [Outlines and paths](#outlines-and-paths).
+- `CharStringOutline.traceTo` passes closed paths of straight lines and cubic curves to a `CubicPathSink`. Neither this nor the [rasterizer](#reference-rasterizer) flattens curves or converts them to quadratic ones. See also [Outlines and paths](#outlines-and-paths).
 - Coordinates are in the units of the charstring, with y pointing up. The `fontMatrix()` of `cff.fontDict(glyphId)` is not applied.
 - A contour starts with a moveto operator and ends with the next one or the glyph, so it is always closed. As for `GlyphOutline`, the closing line is not reported unless the charstring draws it. The next contour is relative to the last point that was drawn, not to the start of the closed contour. Contours without segments and segments without length are kept.
 - `width()` is `nominalWidthX` plus the number at the start of the charstring, or `defaultWidthX` if there is none. It is available for comparisons. The advance width of an OpenType font comes from `hmtx`.
@@ -131,19 +131,32 @@ A sink declares the curves that it can handle, and the compiler rejects outlines
 
 - `bounds()` includes curves as far as they reach and not their control points. Single points and other contours without area count too. An outline without contours returns `Optional.empty()`. The bounds are computed on every call. Pixel rounding, hinting and antialiasing are outside their scope.
 - `CurveExtrema.cubic` finds up to two points per axis at which a cubic curve turns back, with their positions on the curve. Between them, the coordinate only increases or only decreases, up to rounding. It measures from the ends of the curve without subtracting numbers of similar size, so curves that barely pass an end, those of a lower degree and those with repeated points need no tolerance. The opposite direction yields exactly the same bounds.
-- `Rasterizer` takes a `GlyphOutline`, so cubic outlines cannot be rendered yet. The matrix of a `CFF` font is not applied to outlines or their bounds.
+- `Rasterizer` accepts every `Outline`. The matrix of a `CFF` font is not applied to outlines, their bounds or their masks, so the caller has to choose a scale for the units of the charstring.
 
 ## Reference rasterizer
 
 `ReferenceSupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
 
-- The scale is in pixels per font unit. In masks and on the canvas, y points down.
+```java
+CoverageMask mask = new ReferenceSupersamplingRasterizer(8).rasterize(outline, scale, fractionX, fractionY);
+```
+
+- It accepts every [`Outline`](#outlines-and-paths), including those that combine lines, quadratic and cubic curves.
+- The scale is in pixels per unit of the outline, which is a font unit for `GlyphOutline`. In masks and on the canvas, y points down.
 - It is given only the position of the glyph origin within a pixel, as fractions from 0 up to but not including 1.
 - The mask covers the outline bounds extended to whole pixels, including overhangs. It is not trimmed, so it can have rows or columns without coverage. Its integer offsets are relative to the pixel that contains the glyph origin. Outlines without contours or with zero-area bounds yield an empty mask.
 - Every pixel has N×N evenly spaced, centered samples, with N from 1 to 64. Coverage is the share of samples inside the shape, rounded to the nearest of 255 steps, with halves rounded up. There is no gamma correction.
 - The non-zero winding rule applies to all contours together, regardless of the overlap flag. Overlapping contours merge, while opposite directions cancel out.
 - A sample exactly on an edge belongs to the area to the right of it, or below a horizontal one. Coordinates are `double`, so rounding can decide which side of a slanted or curved edge such a sample is on. The result does not depend on the direction in which the edge is drawn.
-- Curves are intersected with each row of samples directly and are not flattened.
+- Curves are intersected with each row of samples directly. They are not flattened, and cubic curves are not converted to quadratic ones.
+
+Cubic curves are divided where they turn back vertically, so every part crosses a row at most once. The crossing is found with Newton's method, limited to the interval that contains it. If a step would leave the interval, or after 32 steps, the interval is halved instead, so the search always ends after at most 86 steps.
+
+- Vertices and turning points on a row of samples are exact. A row through a vertex counts once if the path continues in the same vertical direction. If the path turns back there, the crossings cancel out.
+- Curves are calculated in a fixed direction, even if they end where they start. The same curve in the opposite direction therefore cancels out completely.
+- Cubic curves whose four points are on one line are treated as the line between their ends. This is the only case in which a curve is replaced, and does not change the shape. It is decided with the original coordinates, before scaling can round them off the line.
+- If the crossing is at a simple fraction such as the midpoint, the solver prefers that fraction when it evaluates to the sample row. At an exact horizontal inflection on the row, the rasterizer can calculate the crossing directly from the control points. Rounding can still affect the result, especially where a curve is almost horizontal.
+- Two different curves with the same shape, such as a curve and its two halves, can have slightly different crossings. They only cancel out up to rounding.
 
 Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. Large masks with many samples are slow, and total work is not limited.
 
@@ -743,6 +756,8 @@ The parser of `CFF` tables and the interpreter of their charstrings are compared
 - The generated charstrings use all operators for paths, hints and subroutines and all encodings of numbers. Random parts of them are moved to up to 10 levels of nested local and global subroutines, with every possible bias. Of the operators for calculations, fontTools only supports `div`, so only the regular tests cover the others.
 - Accented characters made of two other glyphs have to be rejected. The number of these is part of the output.
 
+`CffRasterizerComparisonTest` renders the same fonts twice with this library, once with the original cubic curves and once with the quadratic ones that the viewer would convert them to. It uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves as a part of `viewerTest`.
+
 ## Source layout
 
 All Java sources currently use `com.zergatul.font.ttf`.
@@ -756,7 +771,7 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
 | `src/comparisonTest/java` | Reference renderer and shaper adapters, and differential tests |
 
-Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
+Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
 
 ## Investigating a mismatch
 

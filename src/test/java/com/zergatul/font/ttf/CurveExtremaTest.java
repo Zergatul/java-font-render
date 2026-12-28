@@ -210,7 +210,7 @@ class CurveExtremaTest {
     }
 
     /** Returns the position and coordinate of all turning points, using the derivative in powers of t. */
-    private static List<BigDecimal[]> exactTurns(double p0, double p1, double p2, double p3) {
+    static List<BigDecimal[]> exactTurns(double p0, double p1, double p2, double p3) {
         BigDecimal from = new BigDecimal(p0);
         BigDecimal a = new BigDecimal(p1).subtract(from);
         BigDecimal b = new BigDecimal(p2).subtract(new BigDecimal(p1));

@@ -8,8 +8,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
+import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 
 import static com.zergatul.font.ttf.CompositeGlyphTest.*;
 import static com.zergatul.font.ttf.GlyphOutlineTest.*;
@@ -163,16 +166,22 @@ class ReferenceSupersamplingRasterizerTest {
     @Test
     void matchesWindingOfFinelySampledPaths() {
         Random random = new Random(11);
-        int inside = 0;
-        int outside = 0;
-        for (int i = 0; i < 60; i++) {
+        assertMatchesFinelySampledPaths(() -> {
             List<Point> contour = new ArrayList<>();
             for (int j = 0; j < 7; j++) {
                 double x = random.nextDouble(-10, 10);
                 double y = random.nextDouble(-10, 10);
                 contour.add(random.nextInt(3) == 0 ? on(x, y) : off(x, y));
             }
-            GlyphOutline outline = outline(contour);
+            return outline(contour);
+        });
+    }
+
+    private static void assertMatchesFinelySampledPaths(Supplier<Outline> outlines) {
+        int inside = 0;
+        int outside = 0;
+        for (int i = 0; i < 60; i++) {
+            Outline outline = outlines.get();
             CoverageMask mask = rasterize(outline, 1, 0, 0, 1).mask();
             List<double[]> lines = flatten(outline);
             for (int row = 0; row < mask.height(); row++) {
@@ -364,6 +373,252 @@ class ReferenceSupersamplingRasterizerTest {
                 "0 191", "191 255");
     }
 
+    // Cubic curves
+
+    @Test
+    void cubicCurveWithExactCrossings() {
+        // x = 48t^2(3 - 2t) and y = 24t(1 - t). The samples at y = 4.5 cross it at t = 1/4 and 3/4, where x is 7.5
+        // and 40.5. The first one is inside, and the last one is not.
+        CoverageMask mask = rasterize(path("M 0 0 C 0 8 48 8 48 0 Z"), 1, 0, 0, 1).mask();
+        assertEquals(6, mask.height());
+        for (int column = 0; column < 48; column++) {
+            assertEquals(column >= 7 && column < 40 ? 255 : 0, coverage(mask, column, 1), "column " + column);
+        }
+    }
+
+    @Test
+    void cubicCurveCanCrossARowThreeTimes() {
+        // x = 48t - 11.5 and y = 96(t - 1/4)(t - 1/2)(t - 3/4) + 10.5, which crosses the row at 0.5, 12.5 and 24.5.
+        String curve = "C 4.5 23.5 20.5 -2.5 36.5 19.5";
+        CoverageMask below = rasterize(path("M -11.5 1.5 " + curve + " L 36.5 -9.5 L -11.5 -9.5 Z"), 1, 0, 0, 1).mask();
+        CoverageMask above = rasterize(path("M -11.5 1.5 " + curve + " L 36.5 29.5 L -11.5 29.5 Z"), 1, 0, 0, 1).mask();
+        int row = -11 - below.top();
+        assertEquals(-12, below.left());
+        for (int column = 0; column < 48; column++) {
+            boolean inside = column >= 12 && column < 24 || column >= 36;
+            assertEquals(inside ? 255 : 0, coverage(below, column, row), "column " + column);
+            assertEquals(inside ? 0 : 255, coverage(above, column, -11 - above.top()), "column " + column);
+        }
+    }
+
+    @Test
+    void cubicCurvesTouchingSampleRowsLeaveNoStreaks() {
+        // They turn exactly on the row of samples at y = 1.5, as in the test of quadratic curves.
+        assertMask(rasterize(path("M 0 0 C 0 2 4 2 4 0 Z"), 1, 0, 0, 1), 0, -2, "0 0 0 0", "255 255 255 255");
+        assertMask(rasterize(path("M 0 3 C 0 1 4 1 4 3 Z"), 1, 0, 0, 1), 0, -3, "255 255 255 255", "0 0 0 0");
+        assertMask(rasterize(path("M 0 0 C 0 2 4 2 4 0 L 6 0 L 6 3 L 0 3 Z"), 1, 0, 0, 1), 0, -3,
+                "255 255 255 255 255 255", "255 255 255 255 255 255", "0 0 0 0 255 255");
+    }
+
+    @Test
+    void cubicCurveStoppingOnASample() {
+        // It is horizontal at 2.5, 2.5 without turning back. This sample is to its right. In the rows next to it, the
+        // curve is at x = 4.76 and 0.24.
+        String curve = "C 0 5 5 0 5 5";
+        assertMask(rasterize(path("M 0 0 " + curve + " L 0 5 Z"), 1, 0, 0, 1), 0, -5,
+                "255 255 255 255 255", "255 255 255 255 255", "255 255 0 0 0", "0 0 0 0 0", "0 0 0 0 0");
+        assertMask(rasterize(path("M 0 0 " + curve + " L 5 0 Z"), 1, 0, 0, 1), 0, -5,
+                "0 0 0 0 0", "0 0 0 0 0", "0 0 255 255 255", "255 255 255 255 255", "255 255 255 255 255");
+    }
+
+    @Test
+    void cubicVerticesOnSampleRowsCountOnce() {
+        // The outermost points on all four sides are on samples. Only the left one is inside.
+        assertMask(rasterize(path("M 0.5 2.5 C 0.5 1.5 1.5 0.5 2.5 0.5 C 3.5 0.5 4.5 1.5 4.5 2.5 "
+                        + "C 4.5 3.5 3.5 4.5 2.5 4.5 C 1.5 4.5 0.5 3.5 0.5 2.5 Z"), 1, 0, 0, 1), 0, -5,
+                "0 0 0 0 0", "0 255 255 255 0", "255 255 255 255 0", "0 255 255 255 0", "0 0 0 0 0");
+        // A curve and a line meet at the sample in the top left pixel.
+        assertMask(rasterize(path("M 0.5 0.5 C 3.5 -1 3.5 -2 0.5 -2.5 Z"), 1, 0, 0, 1), 0, -1,
+                "0 0 0", "255 255 0", "255 255 255", "0 0 0");
+    }
+
+    @Test
+    void cubicCurvesMatchWindingOfFinelySampledPaths() {
+        Random random = new Random(12);
+        assertMatchesFinelySampledPaths(() -> {
+            CharStringOutline.Builder builder = new CharStringOutline.Builder();
+            for (int i = 0; i < 2; i++) {
+                double[] c = random.doubles(14, -10, 10).toArray();
+                builder.moveTo(c[0], c[1]);
+                builder.cubicTo(c[2], c[3], c[4], c[5], c[6], c[7]);
+                builder.cubicTo(c[8], c[9], c[10], c[11], c[12], c[13]);
+            }
+            return builder.build(0);
+        });
+    }
+
+    @Test
+    void cubicCoverageApproachesTheExactArea() {
+        // An ellipse, a loop that ends where it starts, and a curve with two vertical turning points
+        assertArea("M 1000 0 C 1000 331 776 600 500 600 C 224 600 0 331 0 0 C 0 -331 224 -600 500 -600 "
+                + "C 776 -600 1000 -331 1000 0 Z");
+        assertArea("M 0 0 C 1200 1500 -1200 1500 0 0 Z");
+        assertArea("M 0 0 C 300 1500 600 -900 900 600 L 900 -900 L 0 -900 Z");
+    }
+
+    /** The outline must not overlap itself. */
+    private static void assertArea(String text) {
+        double expected = 0;
+        for (double[] line : flatten(path(text))) {
+            expected += (line[0] * line[3] - line[2] * line[1]) / 2;
+        }
+        double sum = 0;
+        for (byte value : rasterize(path(text), 0.05, 0.3, 0.7, 16).mask().coverage()) {
+            sum += Byte.toUnsignedInt(value) / 255.0;
+        }
+        assertEquals(Math.abs(expected) * 0.05 * 0.05, sum, 0.5);
+    }
+
+    @Test
+    void cubicCoverageDoesNotDependOnDirectionOrStartOfContour() {
+        Random random = new Random(13);
+        for (int i = 0; i < 500; i++) {
+            double[] curves = randomCurves(random);
+            byte[] expected = rasterize(cubics(curves), 0.37, 0.1, 0.2, 3).mask().coverage();
+            assertArrayEquals(expected, rasterize(cubics(reversed(curves)), 0.37, 0.1, 0.2, 3).mask().coverage());
+            // Start with the second curve.
+            double[] rotated = new double[curves.length];
+            System.arraycopy(curves, 6, rotated, 0, curves.length - 6);
+            System.arraycopy(curves, 0, rotated, curves.length - 6, 6);
+            assertArrayEquals(expected, rasterize(cubics(rotated), 0.37, 0.1, 0.2, 3).mask().coverage());
+        }
+    }
+
+    @Test
+    void identicalCubicContoursInOppositeDirectionsCancelCompletely() {
+        Random random = new Random(14);
+        for (int i = 0; i < 500; i++) {
+            double[] curves = randomCurves(random);
+            for (double scale : new double[] { 1, 0.37 }) {
+                assertNoCoverage(rasterize(cubics(curves, reversed(curves)), scale, 0.1, 0.2, 3));
+                // A curve that ends where it starts
+                double[] loop = { curves[0], curves[1], curves[2], curves[3], curves[4], curves[5] };
+                assertNoCoverage(rasterize(cubics(loop, reversed(loop)), scale, 0.5, 0.5, 1));
+            }
+        }
+    }
+
+    @Test
+    void closedCubicCurveEnclosesAnArea() {
+        // At y = 2.5, 1.5 and 0.5, it extends from x = 2 to either side by 2.04, 2.12 and 0.91.
+        for (String loop : List.of("M 2 0 C 10 4 -6 4 2 0 Z", "M 2 0 C -6 4 10 4 2 0 Z")) {
+            assertMask(rasterize(path(loop), 1, 0, 0, 1), -1, -3,
+                    "0 255 255 255 255 0", "0 255 255 255 255 0", "0 0 255 255 0 0");
+        }
+    }
+
+    @Test
+    void adjacentCubicShapesShareNoSamples() {
+        // Small whole coordinates make samples exactly on the curves likely. The curves only go up, so that they
+        // divide the area between the lines on both sides.
+        Random random = new Random(15);
+        for (int i = 0; i < 500; i++) {
+            int[] x = random.ints(7, 0, 9).toArray();
+            int[] y = random.ints(4, 0, 5).toArray();
+            String curves = "M %d 0 C %d %d %d %d %d 4 C %d %d %d %d %d 8".formatted(
+                    x[0], x[1], Math.min(y[0], y[1]), x[2], Math.max(y[0], y[1]), x[3],
+                    x[4], 4 + Math.min(y[2], y[3]), x[5], 4 + Math.max(y[2], y[3]), x[6]);
+            PlacedMask left = rasterize(path(curves + " L -1 8 L -1 0 Z"), 2, 0.5, 0.5, 1);
+            PlacedMask right = rasterize(path(curves + " L 9 8 L 9 0 Z"), 2, 0.5, 0.5, 1);
+            // Samples are at multiples of a half, from the top edge at 8 and the left edge at -1.
+            for (int row = -16; row < 0; row++) {
+                for (int column = -2; column < 18; column++) {
+                    assertEquals(255, coverageAt(left, column, row) + coverageAt(right, column, row),
+                            curves + " at " + column + "," + row);
+                }
+            }
+        }
+    }
+
+    @Test
+    void straightCubicCurveAndClosingLineCancelAtSamples() {
+        for (double scale : new double[] { 1, 0.1, 0.5, 0.7 }) {
+            for (int[] control : new int[][] { { 10, 20 }, { 20, 10 }, { 0, 0 }, { 30, 30 }, { -10, 40 }, { 40, -10 } }) {
+                CharStringOutline.Builder builder = new CharStringOutline.Builder();
+                builder.moveTo(0, 0);
+                builder.cubicTo(control[0], control[0], control[1], control[1], 30, 30);
+                assertNoCoverage(rasterize(builder.build(0), scale, 0, 0, 1));
+            }
+        }
+        // This one returns to its start.
+        assertNoCoverage(rasterize(path("M 0 0 C 3 6 3 6 0 0 Z"), 1, 0, 0, 1));
+    }
+
+    @Test
+    void degenerateCubicCurves() {
+        assertSame(CoverageMask.EMPTY, rasterize(path("M 3 4 C 3 4 3 4 3 4 Z"), 1, 0, 0, 1).mask());
+        assertSame(CoverageMask.EMPTY, rasterize(path("M 0 1.5 C 9 1.5 -5 1.5 4 1.5 Z"), 1, 0, 0, 1).mask());
+        assertSame(CoverageMask.EMPTY, rasterize(path("M 1.5 0 C 1.5 9 1.5 -5 1.5 4 Z"), 1, 0, 0, 1).mask());
+        assertSame(CoverageMask.EMPTY, rasterize(new CharStringOutline.Builder().build(0), 1, 0, 0, 1).mask());
+        // A square with lines as curves and points as curves
+        assertMask(rasterize(path("M 0 0 C 0 0 0 0 0 0 C 0 0 2 0 2 0 C 2 1 2 1 2 2 L 2 2 C 2 2 2 2 2 2 C 1 2 1 2 0 2 "
+                + "C 0 2 0 2 0 2 Z"), 1, 0, 0, 8), 0, -2, "255 255", "255 255");
+    }
+
+    @Test
+    void sameShapeAsQuadraticAndCubicCurve() {
+        Random random = new Random(16);
+        for (int i = 0; i < 300; i++) {
+            // Multiples of 3 keep the control points of the cubic curve exact.
+            int[] q = random.ints(6, -10, 11).map(n -> 3 * n).toArray();
+            Outline quadratic = path("M %d %d Q %d %d %d %d Z".formatted(q[0], q[1], q[2], q[3], q[4], q[5]));
+            Outline cubic = path("M %d %d C %d %d %d %d %d %d Z".formatted(q[0], q[1],
+                    (q[0] + 2 * q[2]) / 3, (q[1] + 2 * q[3]) / 3, (q[4] + 2 * q[2]) / 3, (q[5] + 2 * q[3]) / 3,
+                    q[4], q[5]));
+            // The position avoids samples on the curve.
+            assertArrayEquals(rasterize(quadratic, 0.71, 0.123, 0.456, 4).mask().coverage(),
+                    rasterize(cubic, 0.71, 0.123, 0.456, 4).mask().coverage());
+        }
+    }
+
+    @Test
+    void outlineCanCombineAllTypesOfSegments() {
+        // The quadratic and cubic curve have the same shape in opposite directions, at the top and at the bottom.
+        Outline outline = path("M 0 0 C 2 4 4 4 6 0 L 6 9 Q 3 15 0 9 Z");
+        assertMask(rasterize(outline, 1, 0, 0, 1), 0, -12,
+                "0 0 255 255 0 0", "0 255 255 255 255 0", "255 255 255 255 255 255", "255 255 255 255 255 255",
+                "255 255 255 255 255 255", "255 255 255 255 255 255", "255 255 255 255 255 255",
+                "255 255 255 255 255 255", "255 255 255 255 255 255", "255 255 0 0 255 255", "255 0 0 0 0 255",
+                "0 0 0 0 0 0");
+    }
+
+    @Test
+    void scaleIsInPixelsPerUnitOfTheOutline() {
+        PlacedMask expected = rasterize(path("M 0 0 C 0 8 16 8 16 0 Z"), 1, 0.25, 0.5, 4);
+        PlacedMask large = rasterize(path("M 0 0 C 0 2048 4096 2048 4096 0 Z"), 1 / 256.0, 0.25, 0.5, 4);
+        PlacedMask small = rasterize(path("M 0 0 C 0 0.0078125 0.015625 0.0078125 0.015625 0 Z"), 1024, 0.25, 0.5, 4);
+        for (PlacedMask actual : List.of(large, small)) {
+            assertEquals(expected.top(), actual.top());
+            assertArrayEquals(expected.mask().coverage(), actual.mask().coverage());
+        }
+        for (int exponent : new int[] { -1000, 1000 }) {
+            CharStringOutline.Builder builder = new CharStringOutline.Builder();
+            double unit = Math.scalb(1.0, exponent);
+            builder.moveTo(0, 0);
+            builder.cubicTo(0, 8 * unit, 16 * unit, 8 * unit, 16 * unit, 0);
+            assertArrayEquals(expected.mask().coverage(),
+                    rasterize(builder.build(0), 1 / unit, 0.25, 0.5, 4).mask().coverage());
+        }
+    }
+
+    @Test
+    void rejectsNonFiniteCubicControls() {
+        for (double value : new double[] { Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN }) {
+            CharStringOutline.Builder builder = new CharStringOutline.Builder();
+            builder.moveTo(0, 0);
+            builder.cubicTo(0, value, 1, 2, 3, 4);
+            assertRejected(builder.build(0), 1, 0, 0, 8);
+        }
+    }
+
+    @Test
+    void limitsApplyToTheExtentOfCubicCurves() {
+        // The control points are too far away, but the curve is not.
+        assertEquals(MAX_SIZE, rasterize(path("M 0 0 C 0 10922 1 10922 1 0 Z"), 1, 0, 0, 1).mask().height());
+        assertRejected(path("M 0 0 C 0 10924 1 10924 1 0 Z"), 1, 0, 0, 1);
+        assertRejected(path("M 0 0 C 0 1e300 1 1e300 1 0 Z"), 1, 0, 0, 1);
+    }
+
     // Invalid arguments and limits
 
     @ParameterizedTest
@@ -421,12 +676,12 @@ class ReferenceSupersamplingRasterizerTest {
         assertRejected(outline(rectangle(0, 0, 10, 10)), Double.MAX_VALUE, 0, 0, 1);
     }
 
-    private static void assertRejected(GlyphOutline outline, double scale, double x, double y, int samples) {
+    private static void assertRejected(Outline outline, double scale, double x, double y, int samples) {
         assertThrows(IllegalArgumentException.class, () -> rasterize(outline, scale, x, y, samples));
     }
 
     /** Renders at an unrestricted position on the canvas. */
-    private static PlacedMask rasterize(GlyphOutline outline, double scale, double x, double baselineY, int samples) {
+    private static PlacedMask rasterize(Outline outline, double scale, double x, double baselineY, int samples) {
         GlyphPosition position = GlyphPosition.unrestricted(x, baselineY);
         Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(samples);
         return rasterizer.rasterizeAt(outline, scale, position);
@@ -469,6 +724,82 @@ class ReferenceSupersamplingRasterizerTest {
         return contour.reversed();
     }
 
+    private static int coverageAt(PlacedMask placed, int x, int y) {
+        int column = x - placed.left();
+        int row = y - placed.top();
+        CoverageMask mask = placed.mask();
+        return column >= 0 && row >= 0 && column < mask.width() && row < mask.height()
+                ? coverage(mask, column, row) : 0;
+    }
+
+    private static void assertNoCoverage(PlacedMask placed) {
+        CoverageMask mask = placed.mask();
+        assertArrayEquals(new byte[mask.width() * mask.height()], mask.coverage());
+    }
+
+    /** Returns an outline of the kind that {@link CharStrings.Path} describes, with any types of segments. */
+    private static Outline path(String text) {
+        List<String> tokens = List.of(text.split(" "));
+        return new Outline() {
+            @Override
+            public int contourCount() {
+                return (int) tokens.stream().filter("M"::equals).count();
+            }
+
+            @Override
+            public int pointCount() {
+                return (int) tokens.stream().filter(token -> !token.matches("[A-Z]")).count() / 2;
+            }
+
+            @Override
+            public void traceTo(PathSink sink) {
+                Iterator<String> iterator = tokens.iterator();
+                DoubleSupplier next = () -> Double.parseDouble(iterator.next());
+                while (iterator.hasNext()) {
+                    switch (iterator.next()) {
+                        case "M" -> sink.moveTo(next.getAsDouble(), next.getAsDouble());
+                        case "L" -> sink.lineTo(next.getAsDouble(), next.getAsDouble());
+                        case "Q" -> sink.quadTo(next.getAsDouble(), next.getAsDouble(), next.getAsDouble(),
+                                next.getAsDouble());
+                        case "C" -> sink.cubicTo(next.getAsDouble(), next.getAsDouble(), next.getAsDouble(),
+                                next.getAsDouble(), next.getAsDouble(), next.getAsDouble());
+                        default -> sink.closePath();
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * Returns an outline with contours that consist of curves only. Each curve has the coordinates of its start and
+     * both control points, and ends where the next one starts.
+     */
+    private static Outline cubics(double[]... contours) {
+        CharStringOutline.Builder builder = new CharStringOutline.Builder();
+        for (double[] c : contours) {
+            builder.moveTo(c[0], c[1]);
+            for (int i = 0; i < c.length; i += 6) {
+                int end = (i + 6) % c.length;
+                builder.cubicTo(c[i + 2], c[i + 3], c[i + 4], c[i + 5], c[end], c[end + 1]);
+            }
+        }
+        return builder.build(0);
+    }
+
+    private static double[] randomCurves(Random random) {
+        return random.ints(6 * random.nextInt(2, 4), -20, 20).asDoubleStream().toArray();
+    }
+
+    /** Returns the same contour of curves in the opposite direction, but with the same start. */
+    private static double[] reversed(double[] curves) {
+        double[] result = curves.clone();
+        for (int i = 2; i < curves.length; i += 2) {
+            result[i] = curves[curves.length - i];
+            result[i + 1] = curves[curves.length - i + 1];
+        }
+        return result;
+    }
+
     private static List<Point> randomContour(Random random) {
         List<Point> contour = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
@@ -479,9 +810,9 @@ class ReferenceSupersamplingRasterizerTest {
     }
 
     /** Converts paths to lines short enough that no point of a path is more than 0.05 away from the start of one. */
-    private static List<double[]> flatten(GlyphOutline outline) {
+    private static List<double[]> flatten(Outline outline) {
         List<double[]> lines = new ArrayList<>();
-        outline.traceTo(new QuadraticPathSink() {
+        outline.traceTo(new PathSink() {
             private double startX;
             private double startY;
             private double currentX;
@@ -500,14 +831,23 @@ class ReferenceSupersamplingRasterizerTest {
 
             @Override
             public void quadTo(double controlX, double controlY, double x, double y) {
+                cubicTo((currentX + 2 * controlX) / 3, (currentY + 2 * controlY) / 3,
+                        (x + 2 * controlX) / 3, (y + 2 * controlY) / 3, x, y);
+            }
+
+            @Override
+            public void cubicTo(double control1X, double control1Y, double control2X, double control2Y, double x,
+                                double y) {
                 double fromX = currentX;
                 double fromY = currentY;
                 int steps = 1000;
                 for (int i = 1; i <= steps; i++) {
                     double t = (double) i / steps;
                     double s = 1 - t;
-                    double nextX = s * s * fromX + 2 * s * t * controlX + t * t * x;
-                    double nextY = s * s * fromY + 2 * s * t * controlY + t * t * y;
+                    double nextX = s * s * s * fromX + 3 * s * s * t * control1X + 3 * s * t * t * control2X
+                            + t * t * t * x;
+                    double nextY = s * s * s * fromY + 3 * s * s * t * control1Y + 3 * s * t * t * control2Y
+                            + t * t * t * y;
                     lines.add(new double[] { currentX, currentY, nextX, nextY });
                     currentX = nextX;
                     currentY = nextY;

@@ -115,6 +115,7 @@ testing {
             dependencies {
                 implementation(project())
                 implementation(testFixtures(project()))
+                implementation(viewer.output) // only for its conversion of cubic curves
                 implementation("com.google.code.gson:gson:2.13.2")
             }
 
@@ -164,6 +165,7 @@ testing {
         register<JvmTestSuite>("viewerTest") {
             dependencies {
                 implementation(project())
+                implementation(testFixtures(project()))
                 implementation(viewer.output)
             }
 

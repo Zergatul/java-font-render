@@ -15,7 +15,8 @@ import java.util.Optional;
  * right of that edge, or below it if the edge is horizontal. Floating-point rounding can affect the classification
  * of samples on slanted or curved edges.
  *
- * <p>Curves are intersected with sample rows directly, without converting them to lines.
+ * <p>Quadratic and cubic curves are intersected with sample rows directly, without converting them to lines or to each
+ * other.
  *
  * @param samplesPerAxis number of sample rows and columns in each pixel, evenly spaced and centered
  */
@@ -40,7 +41,7 @@ record ReferenceSupersamplingRasterizer(int samplesPerAxis) implements Rasterize
      * without coverage are not trimmed. The mask is empty if the bounds have no area.
      */
     @Override
-    public CoverageMask rasterize(GlyphOutline outline, double scale, double fractionX, double fractionY) {
+    public CoverageMask rasterize(Outline outline, double scale, double fractionX, double fractionY) {
         if (!(scale > 0 && scale < Double.POSITIVE_INFINITY)) {
             throw new IllegalArgumentException("Scale must be positive and finite: " + scale);
         }

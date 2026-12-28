@@ -15,7 +15,7 @@ interface Outline {
 
     /**
      * Passes every contour to the sink as one closed path, in the original order and direction. Curves keep their type
-     * and control points. Contours that enclose no area are passed on as well.
+     * and control points. Contours that enclose no area are passed on as well. All coordinates are finite.
      */
     void traceTo(PathSink sink);
 

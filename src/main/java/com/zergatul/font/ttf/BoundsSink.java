@@ -52,13 +52,13 @@ final class BoundsSink implements PathSink {
         double fromY = currentY;
         addEnd(x, y);
         // In the same way, the curve can only leave the bounds if one of its control points does.
-        if (Math.min(control1X, control2X) < xMin || Math.max(control1X, control2X) > xMax) {
+        if (!(Math.min(control1X, control2X) >= xMin && Math.max(control1X, control2X) <= xMax)) {
             for (CurveExtrema.Turn turn : CurveExtrema.cubic(fromX, control1X, control2X, x)) {
                 xMin = Math.min(xMin, turn.value());
                 xMax = Math.max(xMax, turn.value());
             }
         }
-        if (Math.min(control1Y, control2Y) < yMin || Math.max(control1Y, control2Y) > yMax) {
+        if (!(Math.min(control1Y, control2Y) >= yMin && Math.max(control1Y, control2Y) <= yMax)) {
             for (CurveExtrema.Turn turn : CurveExtrema.cubic(fromY, control1Y, control2Y, y)) {
                 yMin = Math.min(yMin, turn.value());
                 yMax = Math.max(yMax, turn.value());
