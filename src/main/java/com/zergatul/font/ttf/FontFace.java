@@ -15,7 +15,7 @@ import java.util.function.ObjIntConsumer;
  * <p>Outlines come from {@code glyf}, {@code CFF} or {@code CFF2}. If one of the latter two is malformed or not
  * supported, the face still provides everything else, see {@link #checkOutlines}. An application that can read the
  * outlines in another way can supply them, see {@link #withOutlines}. Variable fonts are used at their default
- * settings.
+ * settings, although {@link #variations} describes the others.
  */
 final class FontFace {
 
@@ -38,6 +38,7 @@ final class FontFace {
     private final Optional<ColrTable> colr; // only if it has layers that can be drawn
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
+    private final Optional<FontVariations> variations;
 
     private FontFace(TableDirectory directory) throws FontFormatException {
         HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
@@ -86,7 +87,9 @@ final class FontFace {
                 .filter(table -> !table.isEmpty());
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
-        fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
+        Optional<NameTable> names = optional(() -> NameTable.read(directory.open(NameTable.TAG)));
+        fullName = names.flatMap(NameTable::fullName);
+        variations = optional(() -> FontVariations.read(directory, names));
     }
 
     private FontFace(FontFace face, OutlineProvider provider) {
@@ -107,6 +110,7 @@ final class FontFace {
         colr = face.colr;
         lineMetrics = face.lineMetrics;
         fullName = face.fullName;
+        variations = face.variations;
     }
 
     static FontFace read(TableDirectory directory) throws FontFormatException {
@@ -149,6 +153,14 @@ final class FontFace {
     /** Returns the preferred full name, or empty if the font has no usable one. */
     Optional<String> fullName() {
         return fullName;
+    }
+
+    /**
+     * Returns the axes and named instances of a variable font, or empty if the font is not variable or has no usable
+     * {@code fvar} table. So far, they do not affect anything else, and the face always uses the default instance.
+     */
+    Optional<FontVariations> variations() {
+        return variations;
     }
 
     /** Tells whether the font has a supported Unicode mapping. Without one, every character maps to glyph 0. */

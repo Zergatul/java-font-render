@@ -91,7 +91,7 @@ class FontFaceTest {
         for (boolean missing : new boolean[] { true, false }) {
             Map<String, byte[]> tables = trueType();
             for (String tag : new String[] {
-                    "cmap", "GDEF", "GPOS", "GSUB", "hhea", "hmtx", "kern", "name", "OS/2" }) {
+                    "avar", "cmap", "fvar", "GDEF", "GPOS", "GSUB", "hhea", "hmtx", "kern", "name", "OS/2" }) {
                 tables.put(tag, new byte[1]);
                 if (missing) {
                     tables.remove(tag);
@@ -101,6 +101,7 @@ class FontFaceTest {
             assertFalse(face.hasCharacterMap());
             assertEquals(0, face.glyphId('A'));
             assertEquals(Optional.empty(), face.fullName());
+            assertEquals(Optional.empty(), face.variations());
             assertEquals(Optional.empty(), face.metrics(1));
             assertEquals(Optional.empty(), face.metrics(4)); // malformed, but there is nothing to look up
             assertEquals(Optional.empty(), face.metrics(face.outline(3)));

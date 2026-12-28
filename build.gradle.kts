@@ -131,7 +131,7 @@ testing {
                     providers.gradleProperty("comparisonFonts").orNull?.let {
                         systemProperty("comparisonFonts", file(it).path)
                     }
-                    // Checkout of fontTools, whose CFF parser is the reference for the one of this library.
+                    // Checkout of fontTools, the reference for the parsers of CFF and variation tables.
                     providers.gradleProperty("fontTools").orNull?.let {
                         systemProperty("fontTools", file(it).path)
                     }

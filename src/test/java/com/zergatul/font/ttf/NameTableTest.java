@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,6 +69,7 @@ class NameTableTest {
                 .read();
         assertEquals(Optional.of("Legacy"), table.typographicFamily());
         assertEquals(Optional.of("Book"), table.typographicSubfamily());
+        assertEquals(Map.of(1, "Legacy", 2, "Regular", 17, "Book"), table.findAll());
         assertEquals(Optional.of("Regular"), table.legacySubfamily());
     }
 
@@ -103,11 +105,14 @@ class NameTableTest {
             String expected = forward.read().records().getFirst().value();
             assertEquals(Optional.of(expected), forward.read().find(1));
             assertEquals(Optional.of(expected), backward.read().find(1));
+            assertEquals(Map.of(1, expected), forward.read().findAll());
+            assertEquals(Map.of(1, expected), backward.read().findAll());
         }
 
         NameTable tied = new Builder()
                 .utf16(3, 1, GERMAN, 1, "first").utf16(3, 1, JAPANESE, 1, "second").read();
         assertEquals(Optional.of("first"), tied.find(1));
+        assertEquals(Map.of(1, "first"), tied.findAll());
     }
 
     @Test

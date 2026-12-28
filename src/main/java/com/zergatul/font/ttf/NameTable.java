@@ -5,9 +5,12 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.BinaryOperator;
 
 /**
  * Naming table. Keeps every decodable record, including all localized variants.
@@ -111,6 +114,19 @@ final class NameTable {
                 .filter(record -> record.nameId() == nameId && !record.value().isBlank())
                 .min(PREFERENCE)
                 .map(NameRecord::value);
+    }
+
+    /** Returns the preferred string for every name ID that has one, see {@link #find}. */
+    Map<Integer, String> findAll() {
+        Map<Integer, NameRecord> preferred = new HashMap<>();
+        for (NameRecord record : records) {
+            if (!record.value().isBlank()) {
+                preferred.merge(record.nameId(), record, BinaryOperator.minBy(PREFERENCE)); // the first one if equal
+            }
+        }
+        Map<Integer, String> names = new HashMap<>();
+        preferred.forEach((nameId, record) -> names.put(nameId, record.value()));
+        return names;
     }
 
     /** Returns the family that groups all related styles, or the legacy family if it is not stored separately. */

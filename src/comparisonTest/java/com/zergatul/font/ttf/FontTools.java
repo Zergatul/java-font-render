@@ -46,23 +46,32 @@ final class FontTools {
 
     /** Returns the same as {@link #fonts}, but without those of fontTools if there is no checkout. */
     static List<Path> availableFonts() throws IOException {
+        return availableFonts("otf|otc|ttc"); // the files that can have CFF outlines
+    }
+
+    /** Returns the same as {@link #fonts} together with the files that only have TrueType outlines. */
+    static List<Path> allFonts() throws IOException {
+        checkout();
+        return availableFonts("ttf|otf|otc|ttc");
+    }
+
+    private static List<Path> availableFonts(String extensions) throws IOException {
         Path windows = Path.of(Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows"), "Fonts");
         String custom = System.getProperty("comparisonFonts");
-        List<Path> files = new ArrayList<>(fonts(custom == null ? windows : Path.of(custom), 1));
+        List<Path> files = new ArrayList<>(fonts(custom == null ? windows : Path.of(custom), 1, extensions));
         if (System.getProperty("fontTools") != null) {
-            files.addAll(fonts(checkout().resolve("Tests"), Integer.MAX_VALUE));
+            files.addAll(fonts(checkout().resolve("Tests"), Integer.MAX_VALUE, extensions));
         }
         return files;
     }
 
-    /** Returns the files that can have CFF outlines. */
-    private static List<Path> fonts(Path directory, int depth) throws IOException {
+    private static List<Path> fonts(Path directory, int depth, String extensions) throws IOException {
         if (!Files.isDirectory(directory)) {
             return List.of();
         }
         try (Stream<Path> files = Files.walk(directory, depth)) {
             return files.filter(Files::isRegularFile)
-                    .filter(file -> file.toString().toLowerCase(Locale.ROOT).matches(".*\\.(otf|otc|ttc)"))
+                    .filter(file -> file.toString().toLowerCase(Locale.ROOT).matches(".*\\.(" + extensions + ")"))
                     .sorted().toList();
         }
     }
@@ -78,24 +87,31 @@ final class FontTools {
     /**
      * Describes some files with a script.
      *
-     * @param script    {@code cff.py} or {@code cff2.py}
+     * @param script    {@code cff.py}, {@code cff2.py} or {@code variations.py}
      * @param content   what to describe, see the script
      * @param type      type of the description of a file, which is an array with an element for each face
      * @param directory existing directory for temporary files
+     * @param options   further arguments of the script
      */
-    static <T> List<T> describe(String script, String content, Class<T> type, List<Path> files, Path directory)
-            throws IOException {
+    static <T> List<T> describe(String script, String content, Class<T> type, List<Path> files, Path directory,
+                                String... options) throws IOException {
         Gson gson = new Gson();
-        List<T> descriptions = run(script, files, directory, content).lines()
+        List<String> arguments = new ArrayList<>(List.of(content));
+        arguments.addAll(List.of(options));
+        List<T> descriptions = run(script, files, directory, arguments.toArray(String[]::new)).lines()
                 .map(line -> gson.fromJson(line, type)).toList();
         assertEquals(files.size(), descriptions.size());
         return descriptions;
     }
 
-    /** Compiles the {@code CFF2} tables of XML dumps and returns the new files, each of which only has the table. */
-    static List<Path> compile(List<Path> dumps, Path directory) throws IOException {
+    /**
+     * Compiles tables of XML dumps and returns the new files, each of which only has these tables.
+     *
+     * @param script {@code cff2.py} for {@code CFF2}, or {@code variations.py} for {@code fvar}, {@code avar} and names
+     */
+    static List<Path> compile(String script, List<Path> dumps, Path directory) throws IOException {
         Gson gson = new Gson();
-        return run("cff2.py", dumps, directory, "compile", directory.toString()).lines()
+        return run(script, dumps, directory, "compile", directory.toString()).lines()
                 .map(line -> Path.of(gson.fromJson(line, String.class))).toList();
     }
 

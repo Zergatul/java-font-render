@@ -117,7 +117,7 @@ class Cff2ComparisonTest {
     }
 
     private <T> Counts compareReal(String content, Class<T[]> type, Comparison<T> comparison) throws IOException {
-        List<Path> files = new ArrayList<>(FontTools.compile(FontTools.dumps(), directory));
+        List<Path> files = new ArrayList<>(FontTools.compile("cff2.py", FontTools.dumps(), directory));
         int compiled = files.size();
         assertTrue(compiled > 0, "fontTools has no dumps of CFF2 tables");
         files.addAll(FontTools.fonts());
