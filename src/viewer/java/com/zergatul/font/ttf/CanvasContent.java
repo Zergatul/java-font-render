@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import java.awt.Graphics2D;
 import java.awt.Point;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -17,7 +18,12 @@ interface CanvasContent {
 
     PlacedMask placed();
 
-    /** Returns the reason why there is no mask although there should be one. */
+    /** Returns the pixels in color, which replace the mask if they are present. */
+    default Optional<ColorImage> image() {
+        return Optional.empty();
+    }
+
+    /** Returns the reason why there are no pixels although there should be some. */
     Optional<String> problem();
 
     /** Returns the area to show when fitting the view. */
@@ -47,10 +53,16 @@ interface CanvasContent {
                 Math.round((height - area.yMin() - area.yMax()) / 2));
     }
 
-    /** Returns the coverage of any canvas pixel, or empty if the content was not rendered. */
+    /**
+     * Returns the coverage of any canvas pixel, or empty if the content was not rendered. In color, this is the alpha
+     * of all layers together.
+     */
     default OptionalInt coverageAt(int x, int y) {
         if (problem().isPresent()) {
             return OptionalInt.empty();
+        }
+        if (image().isPresent()) {
+            return OptionalInt.of(image().get().colorAt(x, y) >>> 24);
         }
         CoverageMask mask = placed().mask();
         long column = (long) x - placed().left();
@@ -59,5 +71,22 @@ interface CanvasContent {
             return OptionalInt.of(0);
         }
         return OptionalInt.of(Byte.toUnsignedInt(mask.coverage()[(int) (row * mask.width() + column)]));
+    }
+
+    /**
+     * Describes the rendered pixel at any position, by its color or coverage.
+     *
+     * @param brief leaves out everything that is not essential
+     */
+    default String describePixel(int x, int y, boolean brief) {
+        OptionalInt coverage = coverageAt(x, y);
+        if (coverage.isEmpty()) {
+            return brief ? "–" : "not rendered";
+        }
+        if (image().isPresent()) {
+            return coverage.getAsInt() == 0 ? "transparent" : ColorText.format(image().get().colorAt(x, y));
+        }
+        return brief ? coverage.getAsInt() + "/255" : String.format(
+                Locale.US, "%d/255 (%.1f%%)", coverage.getAsInt(), coverage.getAsInt() / 2.55);
     }
 }

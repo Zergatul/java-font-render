@@ -50,7 +50,7 @@ final class OutlineResolver {
                 Arrays.copyOf(resolver.onCurve, resolver.pointCount),
                 Arrays.copyOf(resolver.xs, resolver.pointCount),
                 Arrays.copyOf(resolver.ys, resolver.pointCount),
-                resolver.overlap, metricsGlyphId);
+                resolver.overlap, metricsGlyphId, resolver.componentCount);
     }
 
     /** Appends the outline of a glyph and returns the ID of the glyph that provides its metrics. */

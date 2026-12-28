@@ -3,6 +3,10 @@ package com.zergatul.font.ttf;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.AbstractButton;
+import javax.swing.JLabel;
+import javax.swing.JSpinner;
+import javax.swing.JTextArea;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.util.ArrayList;
@@ -151,6 +155,74 @@ class ControlPanelTest {
         assertTrue(button("Clear").isEnabled()); // cancels it
     }
 
+    @Test
+    void comparesColorAndMonochrome() {
+        assertEquals(new Coloring(true, Theme.INK.getRGB(), 0, 0), panel.settings().coloring());
+        for (ViewMode mode : ViewMode.values()) {
+            panel.setMode(mode);
+            assertTrue(isShown("Color") && isShown("Monochrome"));
+        }
+        events.clear();
+        button("Monochrome").doClick();
+        assertFalse(panel.settings().coloring().usesLayers());
+        described("Foreground color").doClick();
+        assertEquals(List.of("settings", "foreground"), events);
+        panel.setInkColor(Color.RED);
+        assertEquals(List.of("settings", "foreground", "settings"), events);
+        assertEquals(new Coloring(false, 0xFFFF0000, 0, 0), panel.settings().coloring());
+        assertEquals("#FF0000", described("Foreground color").getText());
+        panel.reset();
+        assertEquals(new Coloring(true, Theme.INK.getRGB(), 0, 0), panel.settings().coloring());
+    }
+
+    @Test
+    void offersPalettesOnlyIfThereIsAChoice() {
+        JSpinner palette = spinner("Palette");
+        JSpinner fallback = spinner("Fallback palette");
+        assertFalse(isShown(palette) || isShown(fallback));
+        panel.showPalettes(1, 3);
+        assertFalse(isShown(palette));
+        assertTrue(isShown(fallback));
+        panel.showPalettes(4, 3);
+        events.clear();
+        palette.setValue(3);
+        fallback.setValue(2);
+        assertEquals(List.of("settings", "settings"), events);
+        assertEquals(3, panel.settings().coloring().palette());
+        assertEquals(2, panel.settings().coloring().fallbackPalette());
+
+        // The selection is kept while a font is not shown, and changes only as far as necessary.
+        panel.showPalettes(0, 2);
+        assertFalse(isShown(palette));
+        panel.showPalettes(4, 2);
+        assertEquals(3, panel.settings().coloring().palette());
+        assertEquals(1, panel.settings().coloring().fallbackPalette());
+        panel.resetPalette();
+        assertEquals(0, panel.settings().coloring().palette());
+        assertEquals(1, panel.settings().coloring().fallbackPalette());
+        panel.resetFallbackPalette();
+        assertEquals(0, panel.settings().coloring().fallbackPalette());
+        assertEquals(2, events.size()); // only the user's changes
+    }
+
+    @Test
+    void replacesLayerSwatchesWhenTheSelectionChanges() {
+        Predicate<Component> swatch = component -> component instanceof JLabel label && label.getIcon() != null;
+        Predicate<Component> entry = component -> component instanceof JTextArea area && area.getText().equals("entry 2");
+        panel.showColorNote(new ColorText("Layers", List.of(new ColorText.Layer(0x80804020, "entry 2")), 0));
+        Component text = findComponent(panel, entry);
+        assertNotNull(text);
+        assertTrue(isShown(text));
+        assertNotNull(findComponent(text.getParent(), swatch));
+        panel.showColorNote(ColorText.EMPTY);
+        assertNull(findComponent(panel, entry));
+    }
+
+    private JSpinner spinner(String name) {
+        return (JSpinner) findComponent(panel, component -> component instanceof JSpinner
+                && name.equals(component.getAccessibleContext().getAccessibleName()));
+    }
+
     private boolean isShown(String text) {
         return isShown(button(text));
     }
@@ -173,12 +245,17 @@ class ControlPanelTest {
     }
 
     private static AbstractButton find(Container container, Predicate<AbstractButton> condition) {
+        return (AbstractButton) findComponent(
+                container, component -> component instanceof AbstractButton button && condition.test(button));
+    }
+
+    private static Component findComponent(Container container, Predicate<Component> condition) {
         for (Component component : container.getComponents()) {
-            if (component instanceof AbstractButton button && condition.test(button)) {
-                return button;
+            if (condition.test(component)) {
+                return component;
             }
-            if (component instanceof Container child && find(child, condition) instanceof AbstractButton button) {
-                return button;
+            if (component instanceof Container child && findComponent(child, condition) instanceof Component found) {
+                return found;
             }
         }
         return null;
@@ -226,6 +303,11 @@ class ControlPanelTest {
         @Override
         public void fallbackCleared() {
             events.add("clear fallback");
+        }
+
+        @Override
+        public void foregroundRequested() {
+            events.add("foreground");
         }
 
         @Override

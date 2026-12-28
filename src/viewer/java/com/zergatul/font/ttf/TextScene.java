@@ -35,6 +35,11 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
     }
 
     @Override
+    public Optional<ColorImage> image() {
+        return render.image();
+    }
+
+    @Override
     public Optional<String> problem() {
         return render.problem();
     }

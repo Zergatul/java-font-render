@@ -8,6 +8,7 @@ import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
+import javax.swing.JColorChooser;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
@@ -303,6 +304,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void showMode() {
         modeButtons.get(mode).setSelected(true);
         controls.setMode(mode);
+        showPalettes();
         textInput.setVisible(mode == ViewMode.TEXT);
         measurements.setVisible(mode == ViewMode.TEXT);
         canvasCards.show(canvases, mode.name());
@@ -355,6 +357,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             faces.setModel(new DefaultComboBoxModel<>(labels.toArray(String[]::new)));
         }
         font = opened;
+        controls.resetPalette();
         // Neither canvas should allow inspection of the previous face while the new one renders.
         clearText("Rendering…");
         restoreFaceSelection();
@@ -370,6 +373,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         this.glyphFont = glyphFont;
         this.selection = selection;
         controls.showSelection(glyphFont, selection);
+        showPalettes();
 
         // The header always describes the font that the controls refer to. A line itself belongs to the primary one.
         boolean isFallback = glyphFont != font;
@@ -380,6 +384,19 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         fontDetails.setToolTipText(glyphFont.path().toString());
         faces.setVisible(!isFallback && !font.file().faceLabels().isEmpty());
         setTitle(glyphFont.path().getFileName() + " – Glyph Viewer");
+    }
+
+    /** Offers the palettes of all fonts that the current mode shows. */
+    private void showPalettes() {
+        if (font == null) {
+            controls.showPalettes(0, 0);
+        } else if (mode == ViewMode.TEXT) {
+            controls.showPalettes(font.paletteCount(), fallback == null ? 0 : fallback.paletteCount());
+        } else if (glyphFont == font) {
+            controls.showPalettes(font.paletteCount(), 0);
+        } else {
+            controls.showPalettes(0, glyphFont.paletteCount());
+        }
     }
 
     private void restoreFaceSelection() {
@@ -488,6 +505,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void setFallback(ViewerFont fallback) {
         this.fallback = fallback;
         controls.showFallback(Optional.ofNullable(fallback));
+        controls.resetFallbackPalette();
+        showPalettes();
         if (mode == ViewMode.TEXT) { // A single glyph does not depend on the fallback.
             requestRender();
         }
@@ -633,6 +652,14 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     }
 
     @Override
+    public void foregroundRequested() {
+        Color chosen = JColorChooser.showDialog(this, "Foreground color", controls.inkColor(), false);
+        if (chosen != null) {
+            controls.setInkColor(chosen);
+        }
+    }
+
+    @Override
     public void overlaysChanged() {
         if (controls != null) {
             glyphCanvas.setOverlays(controls.visibleOverlays());
@@ -658,9 +685,11 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private void requestGlyph(RenderSettings settings) {
         ViewerFont font = glyphFont;
         GlyphSelection selection = this.selection;
+        RenderSettings glyphSettings = font == this.font
+                ? settings : settings.withColoring(settings.coloring().forFallback());
         submitRender(
                 () -> glyphFont == font,
-                () -> font.render(selection.glyphId(), settings),
+                () -> font.render(selection.glyphId(), glyphSettings),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
@@ -732,6 +761,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         textCanvas.show(new TextScene(textRender, controls.background(), selected, pair));
         controls.showLineGlyph(textRender, selected);
         controls.showKerningPair(textRender, pair);
+        if (mode == ViewMode.TEXT) { // The note is about the current mode, unlike the rest.
+            controls.showColorNote(ColorText.describe(textRender, selected));
+        }
     }
 
     private void showTextError(Throwable cause) {
@@ -749,10 +781,12 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         measurements.show(null);
         controls.showLineGlyph(null, OptionalInt.empty());
         controls.showKerningPair(null, Optional.empty());
+        controls.showColorNote(ColorText.EMPTY);
     }
 
     private void showRender(GlyphRender render, GlyphSelection selection) {
         glyphCanvas.show(render);
+        controls.showColorNote(ColorText.describe(render));
         if (render.problem().isPresent()) {
             showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (selection.isMissing()) {
@@ -765,21 +799,23 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void showGlyphError(Throwable cause, GlyphSelection selection) {
         glyphCanvas.clear("This glyph cannot be shown");
+        controls.showColorNote(ColorText.EMPTY);
         showStatus("Cannot read glyph " + selection.glyphId() + ": " + describe(cause),
                 Theme.ERROR, Theme.ERROR_BACKGROUND);
     }
 
     private static String describe(GlyphRender render) {
         GlyphData glyph = render.glyph();
-        String shape = glyph.outline().contourCount() == 0
-                ? "no contours"
+        String shape = render.isColored() ? ColorText.layers(render.color().orElseThrow().layers().size())
+                : glyph.outline().contourCount() == 0 ? "no contours"
                 : count(glyph.outline().contourCount(), "contour") + "  ·  "
                         + count(glyph.outline().pointCount(), "point");
         String advance = glyph.metrics()
                 .map(metrics -> String.format(Locale.US, "advance %,d units (%.2f px)",
                         metrics.advanceWidth(), metrics.advanceWidth() * render.scale()))
                 .orElse("no supported metrics");
-        return "Glyph " + glyph.glyphId() + "  ·  " + glyph.kind() + "  ·  " + shape + "  ·  " + advance;
+        return "Glyph " + glyph.glyphId() + (render.isColored() ? "" : "  ·  " + glyph.kind())
+                + "  ·  " + shape + "  ·  " + advance;
     }
 
     private static String count(int count, String noun) {
@@ -812,16 +848,12 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         }
         int x = (int) Math.floor(pointer.getX());
         int y = (int) Math.floor(pointer.getY());
-        OptionalInt coverage = canvas().content().coverageAt(x, y);
-        String coverageText = coverage.isEmpty()
-                ? "not rendered"
-                : String.format(Locale.US, "%d/255 (%.1f%%)",
-                        coverage.getAsInt(), coverage.getAsInt() / 2.55);
-        String detail = canvas().content().describe(pointer.getX(), pointer.getY());
-        String full = String.format(Locale.US, "Pixel %d, %d  ·  %s  ·  %s", x, y, coverageText, detail);
+        CanvasContent content = canvas().content();
+        String detail = content.describe(pointer.getX(), pointer.getY());
+        String full = String.format(Locale.US, "Pixel %d, %d  ·  %s  ·  %s", x, y,
+                content.describePixel(x, y, false), detail);
         if (readout.getFontMetrics(readout.getFont()).stringWidth(full) > readout.getWidth()) {
-            coverageText = coverage.isEmpty() ? "–" : coverage.getAsInt() + "/255";
-            readout.setText(x + ", " + y + "  ·  " + coverageText + "  ·  " + detail);
+            readout.setText(x + ", " + y + "  ·  " + content.describePixel(x, y, true) + "  ·  " + detail);
         } else {
             readout.setText(full);
         }

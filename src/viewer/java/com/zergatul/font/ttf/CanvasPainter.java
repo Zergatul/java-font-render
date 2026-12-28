@@ -13,14 +13,20 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorModel;
 import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferByte;
+import java.awt.image.DataBufferInt;
+import java.awt.image.DirectColorModel;
 import java.awt.image.IndexColorModel;
 import java.awt.image.Raster;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
 
 /**
  * Paints the parts of the canvas that glyphs and lines of text have in common: pixels, grid, samples and tags.
@@ -47,42 +53,36 @@ abstract class CanvasPainter {
     private static final Color SAMPLE_ON_PAPER = new Color(0x44, 0x50, 0x60);
     private static final Color SAMPLE_ON_INK = new Color(0xF2, 0xF5, 0xF8);
 
-    /** Colors of all coverage levels. */
-    protected enum Shades {
+    /** Paper is brighter than this under samples, which are dark there. */
+    private static final int MIN_PAPER_BRIGHTNESS = 150;
 
-        /** Ink blended with paper in advance. */
-        ON_PAPER {
-            @Override
-            Color color(int coverage) {
-                return new Color(
-                        blend(Theme.PAPER.getRed(), Theme.INK.getRed(), coverage),
-                        blend(Theme.PAPER.getGreen(), Theme.INK.getGreen(), coverage),
-                        blend(Theme.PAPER.getBlue(), Theme.INK.getBlue(), coverage));
-            }
-        },
-
-        /** Ink that is blended with whatever is already painted. */
-        TRANSLUCENT {
-            @Override
-            Color color(int coverage) {
-                return new Color(Theme.INK.getRed(), Theme.INK.getGreen(), Theme.INK.getBlue(), coverage);
-            }
-        };
+    /** Colors of all coverage levels for one ink. */
+    protected static final class Shades {
 
         private final Color[] colors = new Color[256];
         private final IndexColorModel model;
 
-        Shades() {
+        private Shades(IntFunction<Color> color) {
             int[] argb = new int[colors.length];
             for (int i = 0; i < colors.length; i++) {
-                colors[i] = color(i);
+                colors[i] = color.apply(i);
                 argb[i] = colors[i].getRGB();
             }
             model = new IndexColorModel(8, argb.length, argb, 0, true, -1, DataBuffer.TYPE_BYTE);
         }
 
-        /** Blends in proportion to the coverage, without gamma correction. */
-        abstract Color color(int coverage);
+        /** Ink blended with paper in advance, in proportion to the coverage and without gamma correction. */
+        static Shades onPaper(Color ink) {
+            return new Shades(coverage -> new Color(
+                    blend(Theme.PAPER.getRed(), ink.getRed(), coverage),
+                    blend(Theme.PAPER.getGreen(), ink.getGreen(), coverage),
+                    blend(Theme.PAPER.getBlue(), ink.getBlue(), coverage)));
+        }
+
+        /** Ink that is blended with whatever is already painted. */
+        static Shades translucent(Color ink) {
+            return new Shades(coverage -> new Color(ink.getRed(), ink.getGreen(), ink.getBlue(), coverage));
+        }
 
         private static int blend(int paper, int ink, int coverage) {
             return paper + Math.round((ink - paper) * coverage / 255f);
@@ -109,17 +109,22 @@ abstract class CanvasPainter {
     /**
      * Paints the pixels and everything that is aligned with them. Changes to the transform are undone.
      *
+     * @param shades  colors for a mask, which do not matter for an image
      * @param hovered pixel to highlight, or null
      */
     protected final void paintPixels(
             CanvasContent content, Shades shades, int samplesPerAxis, Set<Overlay> overlays, Point hovered) {
         graphics.setTransform(new AffineTransform());
-        paintMask(content.placed(), shades);
+        if (content.image().isPresent()) {
+            paintImage(content.image().get());
+        } else {
+            paintMask(content.placed(), shades);
+        }
         if (overlays.contains(Overlay.PIXEL_GRID)) {
             paintGrid();
         }
         if (overlays.contains(Overlay.SAMPLES)) {
-            paintSamples(content, samplesPerAxis);
+            paintSamples(content, shades, samplesPerAxis);
         }
         if (hovered != null && viewport.zoom() >= MIN_RECTANGLE_ZOOM) {
             paintHoveredPixel(hovered);
@@ -132,37 +137,65 @@ abstract class CanvasPainter {
         if (mask.width() == 0) {
             return;
         }
-        int left = placed.left();
-        int top = placed.top();
-        double zoom = viewport.zoom() * screen.getScaleX();
-        if (zoom < MIN_RECTANGLE_ZOOM) {
-            AffineTransform transform = new AffineTransform(screen);
-            transform.translate(viewport.toScreenX(left), viewport.toScreenY(top));
-            transform.scale(viewport.zoom(), viewport.zoom());
-            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, zoom < 1
-                    ? RenderingHints.VALUE_INTERPOLATION_BILINEAR
-                    : RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-            graphics.drawImage(image(mask, shades), transform, null);
+        if (isSmall()) {
+            paintSmall(image(mask, shades), placed.left(), placed.top());
+        } else {
+            paintRuns(placed.left(), placed.top(), mask.width(), mask.height(),
+                    index -> Byte.toUnsignedInt(mask.coverage()[index]), coverage -> shades.colors[coverage]);
+        }
+    }
+
+    private void paintImage(ColorImage image) {
+        if (image.pixels().length == 0) {
             return;
         }
+        if (isSmall()) {
+            paintSmall(image(image), image.left(), image.top());
+        } else {
+            paintRuns(image.left(), image.top(), image.width(), image.height(),
+                    index -> image.pixels()[index], color -> new Color(color, true));
+        }
+    }
 
+    private boolean isSmall() {
+        return viewport.zoom() * screen.getScaleX() < MIN_RECTANGLE_ZOOM;
+    }
+
+    private void paintSmall(BufferedImage image, int left, int top) {
+        AffineTransform transform = new AffineTransform(screen);
+        transform.translate(viewport.toScreenX(left), viewport.toScreenY(top));
+        transform.scale(viewport.zoom(), viewport.zoom());
+        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, viewport.zoom() * screen.getScaleX() < 1
+                ? RenderingHints.VALUE_INTERPOLATION_BILINEAR
+                : RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+        graphics.drawImage(image, transform, null);
+    }
+
+    /**
+     * Fills a rectangle for each group of equal pixels in a row.
+     *
+     * @param pixels returns the value of a pixel, where 0 means that there is nothing to paint
+     * @param colors returns the color for any other value
+     */
+    private void paintRuns(
+            int left, int top, int columns, int rows, IntUnaryOperator pixels, IntFunction<Color> colors) {
         int firstColumn = Math.max(firstVisibleColumn() - left, 0);
-        int endColumn = Math.min(endVisibleColumn() - left, mask.width());
+        int endColumn = Math.min(endVisibleColumn() - left, columns);
         int firstRow = Math.max(firstVisibleRow() - top, 0);
-        int endRow = Math.min(endVisibleRow() - top, mask.height());
+        int endRow = Math.min(endVisibleRow() - top, rows);
         for (int row = firstRow; row < endRow; row++) {
             int y = deviceY(top + row);
             int rowHeight = deviceY(top + row + 1) - y;
             int column = firstColumn;
             while (column < endColumn) {
-                byte coverage = mask.coverage()[row * mask.width() + column];
+                int pixel = pixels.applyAsInt(row * columns + column);
                 int start = column++;
-                while (column < endColumn && mask.coverage()[row * mask.width() + column] == coverage) {
+                while (column < endColumn && pixels.applyAsInt(row * columns + column) == pixel) {
                     column++;
                 }
-                if (coverage != 0) {
+                if (pixel != 0) {
                     int x = deviceX(left + start);
-                    graphics.setColor(shades.colors[Byte.toUnsignedInt(coverage)]);
+                    graphics.setColor(colors.apply(pixel));
                     graphics.fillRect(x, y, deviceX(left + column) - x, rowHeight);
                 }
             }
@@ -187,24 +220,27 @@ abstract class CanvasPainter {
         }
     }
 
-    private void paintSamples(CanvasContent content, int samples) {
+    private void paintSamples(CanvasContent content, Shades shades, int samples) {
         double minZoom = samples * MIN_SAMPLE_SPACING;
         if (viewport.zoom() < minZoom) {
             hiddenDetails.add("samples (" + percent(minZoom) + ")");
             return;
         }
+        Optional<ColorImage> image = content.image();
         CoverageMask mask = content.placed().mask();
-        int left = content.placed().left();
-        int top = content.placed().top();
+        int left = image.map(ColorImage::left).orElse(content.placed().left());
+        int top = image.map(ColorImage::top).orElse(content.placed().top());
         int firstColumn = Math.max(firstVisibleColumn(), left);
-        int endColumn = Math.min(endVisibleColumn(), left + mask.width());
+        int endColumn = Math.min(endVisibleColumn(), left + image.map(ColorImage::width).orElse(mask.width()));
         int firstRow = Math.max(firstVisibleRow(), top);
-        int endRow = Math.min(endVisibleRow(), top + mask.height());
+        int endRow = Math.min(endVisibleRow(), top + image.map(ColorImage::height).orElse(mask.height()));
         int size = Math.max(2, (int) Math.round(2 * screen.getScaleX()));
         for (int y = firstRow; y < endRow; y++) {
             for (int x = firstColumn; x < endColumn; x++) {
                 int coverage = content.coverageAt(x, y).orElse(0);
-                graphics.setColor(coverage < 128 ? SAMPLE_ON_PAPER : SAMPLE_ON_INK);
+                Color color = image.isPresent()
+                        ? new Color(image.get().colorAt(x, y), true) : shades.colors[coverage];
+                graphics.setColor(brightnessOnPaper(color) > MIN_PAPER_BRIGHTNESS ? SAMPLE_ON_PAPER : SAMPLE_ON_INK);
                 for (int i = 0; i < samples; i++) {
                     int sampleY = centered(screenToDevice(
                             viewport.toScreenY(y + (i + 0.5) / samples), screen.getScaleY(), screen.getTranslateY()),
@@ -218,6 +254,12 @@ abstract class CanvasPainter {
                 }
             }
         }
+    }
+
+    /** Returns how bright a color looks when it is painted on paper, from 0 to 255. */
+    private static double brightnessOnPaper(Color color) {
+        double brightness = 0.3 * color.getRed() + 0.59 * color.getGreen() + 0.11 * color.getBlue();
+        return 255 + (brightness - 255) * color.getAlpha() / 255; // The paper is white.
     }
 
     private void paintHoveredPixel(Point pixel) {
@@ -306,6 +348,15 @@ abstract class CanvasPainter {
         var raster = Raster.createInterleavedRaster(
                 buffer, mask.width(), mask.height(), mask.width(), 1, new int[] { 0 }, null);
         return new BufferedImage(shades.model, raster, false, null);
+    }
+
+    /** Wraps the pixels without copying them. */
+    private static BufferedImage image(ColorImage image) {
+        var buffer = new DataBufferInt(image.pixels(), image.pixels().length);
+        var model = (DirectColorModel) ColorModel.getRGBdefault();
+        var raster = Raster.createPackedRaster(
+                buffer, image.width(), image.height(), image.width(), model.getMasks(), null);
+        return new BufferedImage(model, raster, false, null);
     }
 
     // Coordinates

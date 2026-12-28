@@ -1,0 +1,146 @@
+package com.zergatul.font.ttf;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+/**
+ * Glyph as it appears in color. If the font has color layers for it, they replace its own outline, which can have a
+ * completely different shape. Any other glyph consists of a single layer with its own outline in the foreground color.
+ *
+ * <p>Layers are drawn at the origin of the glyph. The metrics always come from the glyph itself and never from its
+ * layers, so colors do not affect the layout.
+ *
+ * <p>Outlines of layers are read on every request, one at a time. If one of them is malformed, or if all of them
+ * together are too complex, the request fails after the target has already received the ones below it. The glyph is
+ * still available without colors from {@link FontFace#outline}.
+ */
+final class ColorGlyph {
+
+    /** Largest number of layers that can be drawn. The most complex emoji of common fonts have about 100. */
+    static final int MAX_LAYERS = 1024;
+
+    /**
+     * Limit on the sum of {@link #complexity} for all layers. Layers can refer to the same outlines, so a small file
+     * could otherwise require a lot of work.
+     */
+    static final int MAX_COMPLEXITY = 1 << 20;
+
+    private final FontFace face;
+    private final boolean colored;
+    private final List<ColorLayer> layers;
+    private final GlyphOutline ownOutline; // null if it is not known yet, or not used
+
+    /**
+     * @param layers     color layers, or an empty list if the glyph has none
+     * @param ownOutline outline of the glyph itself if it has already been read, or null
+     */
+    ColorGlyph(FontFace face, int glyphId, List<ColorLayer> layers, GlyphOutline ownOutline) {
+        this.face = face;
+        colored = !layers.isEmpty();
+        this.layers = colored ? layers : List.of(new ColorLayer(glyphId, ColorLayer.FOREGROUND));
+        this.ownOutline = colored ? null : ownOutline;
+    }
+
+    /** Returns the font of the glyph and its layers. */
+    FontFace face() {
+        return face;
+    }
+
+    /** Tells whether the font has color layers for the glyph. All of them can still use the foreground color. */
+    boolean isColored() {
+        return colored;
+    }
+
+    /** Returns the layers from bottom to top. There is always at least one. The list is unmodifiable. */
+    List<ColorLayer> layers() {
+        return layers;
+    }
+
+    /**
+     * Resolves the color of a layer.
+     *
+     * @throws IllegalArgumentException if the selected palette does not exist
+     */
+    int color(ColorLayer layer, GlyphColors colors) {
+        if (layer.usesForeground()) {
+            return colors.foreground();
+        }
+        CpalTable palettes = face.palettes().orElseThrow(); // Without them, there are no such layers.
+        int palette = colors.palettes().paletteIndex(face);
+        if (palette < 0 || palette >= palettes.paletteCount()) {
+            throw new IllegalArgumentException(
+                    "Palette " + palette + " does not exist, the font has " + palettes.paletteCount());
+        }
+        return palettes.color(palette, layer.paletteIndex());
+    }
+
+    /** Estimates the effort of reading an outline, which does not only depend on the points that are left in it. */
+    static int complexity(GlyphOutline outline) {
+        return 1 + outline.pointCount() + outline.componentCount();
+    }
+
+    /**
+     * Reads the outlines of all layers and passes them to the target from bottom to top, including empty ones.
+     *
+     * @throws FontFormatException if a layer is malformed, or if the layers exceed {@link #MAX_LAYERS} or
+     *                             {@link #MAX_COMPLEXITY}
+     */
+    void readOutlines(BiConsumer<ColorLayer, GlyphOutline> target) throws FontFormatException {
+        if (ownOutline != null) {
+            target.accept(layers.getFirst(), ownOutline);
+            return;
+        }
+        if (layers.size() > MAX_LAYERS) {
+            throw new FontFormatException("color glyph has more than " + MAX_LAYERS + " layers");
+        }
+        long complexity = 0;
+        for (ColorLayer layer : layers) {
+            GlyphOutline outline = face.outline(layer.glyphId());
+            complexity += complexity(outline);
+            if (complexity > MAX_COMPLEXITY) {
+                throw new FontFormatException("layers of color glyph are too complex");
+            }
+            target.accept(layer, outline);
+        }
+    }
+
+    /**
+     * Calculates the smallest box around the outlines of all layers in font units, regardless of their colors. Layers
+     * whose own bounds have no area are ignored, and the result is empty if there are no others.
+     *
+     * @throws FontFormatException see {@link #readOutlines}
+     */
+    Optional<OutlineBounds> bounds() throws FontFormatException {
+        double[] box = {
+                Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY };
+        readOutlines((_, outline) -> outline.bounds().filter(OutlineBounds::hasArea).ifPresent(bounds -> {
+            box[0] = Math.min(box[0], bounds.xMin());
+            box[1] = Math.min(box[1], bounds.yMin());
+            box[2] = Math.max(box[2], bounds.xMax());
+            box[3] = Math.max(box[3], bounds.yMax());
+        }));
+        return box[0] > box[2] ? Optional.empty() : Optional.of(new OutlineBounds(box[0], box[1], box[2], box[3]));
+    }
+
+    /**
+     * Renders the layers from bottom to top and passes each mask to the target. Layers with an empty mask are skipped,
+     * but not those with a transparent color. Only one mask is created at a time.
+     *
+     * @param scale    pixels per font unit
+     * @param position origin of the glyph, which all layers share
+     * @throws FontFormatException      see {@link #readOutlines}
+     * @throws IllegalArgumentException if the rasterizer rejects a layer, or if the selected palette does not exist
+     */
+    void draw(Rasterizer rasterizer, double scale, GlyphPosition position, GlyphColors colors,
+            Consumer<LayerMask> target) throws FontFormatException {
+        readOutlines((layer, outline) -> {
+            PlacedMask placed = rasterizer.rasterizeAt(outline, scale, position);
+            if (placed.mask().coverage().length > 0) {
+                target.accept(new LayerMask(layer, placed, color(layer, colors)));
+            }
+        });
+    }
+}

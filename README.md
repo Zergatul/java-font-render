@@ -1,8 +1,8 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), and the glyph classes it relies on (`GDEF`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), pair kerning from the glyph positioning table (`GPOS`), the glyph classes it relies on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
 
-Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. The public API, hinting and advanced layout are still to come.
+Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
@@ -25,6 +25,12 @@ The OpenType Layout parser reads the scripts, language systems, features and loo
 - Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables and variations are skipped without being read, so variable fonts use their default kerning.
 - Lookup flags that skip base glyphs, ligatures or marks are respected, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without usable ones, nothing is skipped, and they are not derived from Unicode.
 - All data is checked when it is read, except for skipped lookups. If any used part is malformed, the font counts as having no `GPOS` kerning for this script and language, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts.
+
+The `COLR` parser reads the layers of version 0, which are outlines of other glyphs filled with one color. Many fonts with version 1, such as Segoe UI Emoji, have them as well for compatibility. The paint graphs of version 1 with gradients and transforms are not read, so glyphs that have nothing else stay monochrome. The `CPAL` parser reads the palettes of versions 0 and 1, but ignores their types and labels.
+
+- All records are checked when a face is opened: the ascending order of base glyphs, the ranges of layers and palettes, and that all glyphs and palette entries exist. If anything is wrong, the font counts as having no color layers. The same applies without a usable `CPAL` table, as the specification requires, even if all layers use the foreground color.
+- Layers and palettes that overlap in the file are stored only once.
+- A base glyph with zero layers is an ordinary glyph.
 
 The `glyf` parser reads one glyph at a time and returns its original numbered points in font units, without adding implied points. Empty, simple and composite glyphs have distinct types. Flag bit 7, which marks cubic curves in newer `glyf` proposals, is reserved in the supported table format, so glyphs that use it are rejected.
 
@@ -64,7 +70,8 @@ double lineHeight = font.lineMetrics().lineHeight();
 - Glyph metrics come from the component that a composite glyph selects with USE_MY_METRICS, if there is one.
 - `hasLegacyKerning()` tells whether the `kern` table has usable pairs, and `legacyKerning(left, right)` returns an adjustment in font units. Pairs refer to the glyphs themselves, even if a component provides the metrics.
 - `gposKerning(script, language)` reads the supported pair kerning in `GPOS`, or returns empty if there is none. `gpos()` returns the directory of all glyph positioning features.
-- CFF and CFF2 faces provide everything except outlines and legacy kerning, which OpenType allows only with TrueType outlines.
+- `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
+- CFF and CFF2 faces provide everything except outlines, color layers and legacy kerning, which OpenType allows only with TrueType outlines.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
 Line metrics are always available. The first usable entry in the following list supplies all three values. `LineMetrics.source()` reports which one was chosen.
@@ -213,9 +220,45 @@ final class DirectoryFallback implements FontFallback {
 - All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
 - `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
 - Line metrics and logical bounds come only from the primary font, so lines keep their height. Taller fallback glyphs extend `inkBounds()`, which covers the ink of all fonts.
-- Every code point is resolved separately. A combining mark, variation selector or part of an emoji sequence can therefore come from another font than its base character. There is no color.
+- Every code point is resolved separately. A combining mark, variation selector or part of an emoji sequence can therefore come from another font than its base character.
+
+### Color glyphs
+
+`PlacedTextLine` can be drawn in two ways. `draw(rasterizer, target)` ignores color layers and passes one mask for each glyph. With `GlyphColors`, it passes each layer with its color instead. The layout, including advances, kerning, origins and logical bounds, is the same for both.
+
+```java
+GlyphColors colors = new GlyphColors(0xFF202020); // opaque, as 0xAARRGGBB
+
+Optional<PixelBounds> ink = placed.colorInkBounds();
+if (ink.isPresent()) {
+    ColorImage image = ColorImage.covering(ink.get()); // transparent
+    placed.draw(rasterizer, colors, (glyph, layer) -> image.draw(layer));
+    // image.pixels() has the layout of BufferedImage.TYPE_INT_ARGB, starting at image.left(), image.top()
+}
+
+// A single glyph
+face.colorGlyph(glyphId).draw(rasterizer, font.scale(), position, colors, layer -> blend(layer));
+```
+
+Some glyphs have the color of the text and others their own, even within the same emoji font:
+
+| Glyph or layer | Color |
+| --- | --- |
+| Glyph without color layers, such as a letter | Foreground of `GlyphColors` |
+| Layer with palette entry `0xFFFF` (`ColorLayer.FOREGROUND`) | Foreground of `GlyphColors` |
+| Any other layer | Entry of the selected palette, regardless of the foreground |
+
+- Layers replace the outline of the glyph, which can have an unrelated shape or none at all. They share its origin and scale. Their own advance widths are ignored, and so are any color layers that the glyph of a layer has itself.
+- Glyphs come in the order of the text, and the layers of each one from bottom to top. A `LayerMask` contains the layer, its placed mask and the resolved color. The coverage does not include the alpha of the color.
+- To composite on your own, multiply the alpha of the color by the coverage and put the result over the pixels so far. All colors, including those in `ColorImage`, are sRGB with straight alpha, which means that red, green and blue are not multiplied by it. `ColorImage` blends sRGB values directly, without gamma correction. `fill` sets a background first, and anything outside of the image is clipped.
+- `colorInkBounds()` covers all layers, while `inkBounds()` covers the outlines of the glyphs themselves. Transparent layers count too, so the bounds do not depend on the colors.
+- Palettes have different meanings in each font, so they are selected by face: `new GlyphColors(foreground, face -> face == emoji ? 1 : 0)`. Every font uses its default palette 0 otherwise. A palette that does not exist causes an `IllegalArgumentException`.
+- Outlines of layers are only read when they are measured or drawn. A malformed one causes a `FontFormatException`, but does not affect the layout or drawing without colors. If `colorInkBounds()` succeeds, all layers of the line can be read. Otherwise, everything below the malformed layer has already been drawn when `draw` fails.
+- The same exception limits a glyph to 1,024 layers, and to 1,048,576 points, components and layers in total. Only one layer is kept in memory at a time.
 
 ### Limitations
+
+Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Sequences of several code points, such as flags, skin tones and families, are not combined into one emoji.
 
 There is no shaping, bidirectional reordering or line wrapping. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics, and invisible format characters are looked up like any others, so they can appear as `.notdef`. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -253,6 +296,16 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The status line above the canvas tells when a character is missing and `.notdef` is shown instead, or when a glyph or font cannot be read. Fonts without a supported Unicode mapping, such as Wingdings, can be browsed by glyph ID.
 - Sizes go up to 1024 pixels per em. Combinations of size and samples that would take too long are not rendered, but their overlays remain visible.
 
+### Colors in the viewer
+
+`Color` draws glyphs from their color layers if the font has any, and `Monochrome` draws all of them from their own outlines. Both use `Foreground` for everything without a color of its own, so other glyphs look the same. This applies to single glyphs and lines, including glyphs from the fallback font.
+
+- The side panel lists the first 12 layers from bottom to top. Each swatch shows the resolved color, with a checkerboard behind translucent colors. The label identifies the palette entry or the foreground color. For a line, the panel counts glyphs with layers and lists the layers of the selected glyph.
+- `Palette` and `Fallback` appear if a font with color layers has several palettes. They start with 0, the default. Opening another font resets them.
+- For a glyph in color, the outline, computed bounds and ink bounds are those of its layers. The points, point indices and declared bounds describe the outline of the glyph itself, so they are only shown in monochrome.
+- The line below the canvas shows the color of a pixel, with its alpha before it is painted on the paper.
+- The limits on size and work include every layer. If a layer is malformed, the status line suggests to use `Monochrome`. If the layers are very complex, their outlines are not drawn on top.
+
 ### Lines in the viewer
 
 `Text line` shows an editable line that `TextLine` lays out and `PlacedTextLine` measures and draws. It starts with a sample that has overhangs, an accent and descenders. The text stays the same when you change the font or face or switch modes. Size, samples, steps and offsets are shared with the single glyph, while each mode has its own zoom and position.
@@ -266,7 +319,7 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - `Fallback font` in the side panel selects one additional font for characters that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
-- Overlapping masks are combined as if the glyphs were painted one after another in the same color.
+- Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
 
 #### Kerning pairs
 
@@ -281,7 +334,7 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 
 Text lines need TrueType outlines and horizontal metrics. For CFF and CFF2 faces the viewer explains this instead, and the single glyph preview still works. Neither can be a fallback font. Shaping is missing, as described in [Limitations](#limitations).
 
-The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
+The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout, and lines whose different color glyphs have more than that many points, components and layers. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 
 ## Running tests
 

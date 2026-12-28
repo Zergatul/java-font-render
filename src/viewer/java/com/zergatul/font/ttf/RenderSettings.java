@@ -10,17 +10,30 @@ package com.zergatul.font.ttf;
  * @param originX        requested horizontal position of the glyph origin, or the start of the line, in pixels
  * @param originY        requested position of the baseline in pixels, pointing down
  * @param kerning        kerning of a line, which does not affect a single glyph
+ * @param coloring       colors, and whether color layers are used
  */
 record RenderSettings(
         int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
-        Kerning kerning) {
+        Kerning kerning, Coloring coloring) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
 
-    /** Creates parameters without kerning. */
+    /** Creates parameters without kerning and color layers. */
     RenderSettings(int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY) {
         this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, Kerning.NONE);
+    }
+
+    /** Creates parameters without color layers. */
+    RenderSettings(
+            int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+            Kerning kerning) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, Coloring.MONOCHROME);
+    }
+
+    RenderSettings withColoring(Coloring coloring) {
+        return new RenderSettings(
+                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, coloring);
     }
 
     /** Resolves the requested origin. */

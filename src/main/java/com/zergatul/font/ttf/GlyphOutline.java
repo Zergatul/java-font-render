@@ -17,16 +17,25 @@ final class GlyphOutline {
     private final double[] ys;
     private final boolean overlap;
     private final int metricsGlyphId;
+    private final int componentCount;
 
     /** Wraps the arrays without copying them. */
     GlyphOutline(
             int[] contourEnds, boolean[] onCurve, double[] xs, double[] ys, boolean overlap, int metricsGlyphId) {
+        this(contourEnds, onCurve, xs, ys, overlap, metricsGlyphId, 0);
+    }
+
+    /** Wraps the arrays without copying them. */
+    GlyphOutline(
+            int[] contourEnds, boolean[] onCurve, double[] xs, double[] ys, boolean overlap, int metricsGlyphId,
+            int componentCount) {
         this.contourEnds = contourEnds;
         this.onCurve = onCurve;
         this.xs = xs;
         this.ys = ys;
         this.overlap = overlap;
         this.metricsGlyphId = metricsGlyphId;
+        this.componentCount = componentCount;
     }
 
     int contourCount() {
@@ -70,6 +79,11 @@ final class GlyphOutline {
      */
     int metricsGlyphId() {
         return metricsGlyphId;
+    }
+
+    /** Returns the number of components that were combined at all levels, including those without any points. */
+    int componentCount() {
+        return componentCount;
     }
 
     /**

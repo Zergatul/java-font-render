@@ -8,18 +8,23 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Rasterized glyph and the exact geometry it was made from, ready to be painted.
+ * Rasterized glyph and the exact geometry it was made from, ready to be painted. It is either a mask of its own
+ * outline, or an image of its color layers.
  *
  * <p>All positions are in canvas pixels, the coordinate system of {@link PlacedMask}. The overlays use the same scale
  * and resolved origin as the rasterizer, so they stay aligned with the mask.
  *
+ * @param color   color layers of the glyph if the font has any, even if they are not used
  * @param scale   pixels per font unit
- * @param path    contours in font units with y pointing up
- * @param problem reason why there is no mask although the glyph can have one
+ * @param placed  mask of the outline, empty for an image
+ * @param image   color layers on a transparent background, only present if they are used
+ * @param shape   geometry of what is drawn, which are all layers in case of an image
+ * @param problem reason why nothing is drawn although the glyph can be
  */
 record GlyphRender(
-        GlyphData glyph, RenderSettings settings, double scale, GlyphPosition position, PlacedMask placed,
-        Path2D path, Optional<String> problem) implements CanvasContent {
+        GlyphData glyph, Optional<ColorGlyph> color, RenderSettings settings, double scale, GlyphPosition position,
+        PlacedMask placed, Optional<ColorImage> image, GlyphShape shape, Optional<String> problem)
+        implements CanvasContent {
 
     /**
      * Limit on {@link #workload}, which keeps rendering well below a second. The rasterizer cannot be interrupted.
@@ -29,10 +34,46 @@ record GlyphRender(
     /** Largest number of pixels in a mask. The rasterizer itself allows more than is useful on a screen. */
     static final int MAX_PIXELS = 1 << 24;
 
+    /** Renders the outline of a glyph that has no color layers. */
     static GlyphRender createAtScale(GlyphData glyph, double scale, RenderSettings settings) {
+        return createMonochrome(glyph, Optional.empty(), scale, settings);
+    }
+
+    /**
+     * Renders a glyph from its color layers if it has any and the settings ask for them, or else from its outline.
+     *
+     * @throws FontFormatException if the layers are needed, but malformed
+     */
+    static GlyphRender createAtScale(GlyphData glyph, ColorGlyph color, double scale, RenderSettings settings)
+            throws FontFormatException {
+        Optional<ColorGlyph> layers = Optional.of(color).filter(ColorGlyph::isColored);
+        if (layers.isEmpty() || !settings.coloring().usesLayers()) {
+            return createMonochrome(glyph, layers, scale, settings);
+        }
+        GlyphPosition position = settings.position();
+        GlyphShape shape = GlyphShape.ofLayers(color, scale, settings.samplesPerAxis());
+        ColorImage image = new ColorImage(0, 0, 0, 0);
+        Optional<String> problem = checkWorkload(shape, scale);
+        if (shape.bounds().isPresent() && problem.isEmpty()) {
+            try {
+                image = ColorImage.covering(position.place(shape.bounds().get(), scale));
+                color.draw(new SupersamplingRasterizer(settings.samplesPerAxis()), scale, position,
+                        settings.coloring().colors(color.face()), image::draw);
+            } catch (IllegalArgumentException e) {
+                image = new ColorImage(0, 0, 0, 0);
+                problem = Optional.of(e.getMessage() + ".");
+            }
+        }
+        return new GlyphRender(glyph, layers, settings, scale, position, position.place(CoverageMask.EMPTY),
+                Optional.of(image), shape, problem);
+    }
+
+    private static GlyphRender createMonochrome(
+            GlyphData glyph, Optional<ColorGlyph> color, double scale, RenderSettings settings) {
         GlyphPosition position = settings.position();
         PlacedMask placed = position.place(CoverageMask.EMPTY);
-        Optional<String> problem = checkWorkload(glyph, scale, settings.samplesPerAxis());
+        GlyphShape shape = GlyphShape.of(glyph.outline(), scale, settings.samplesPerAxis());
+        Optional<String> problem = checkWorkload(shape, scale);
         if (problem.isEmpty()) {
             try {
                 Rasterizer rasterizer = new SupersamplingRasterizer(settings.samplesPerAxis());
@@ -41,7 +82,23 @@ record GlyphRender(
                 problem = Optional.of(e.getMessage() + ".");
             }
         }
-        return new GlyphRender(glyph, settings, scale, position, placed, path(glyph.outline()), problem);
+        return new GlyphRender(
+                glyph, color, settings, scale, position, placed, Optional.empty(), shape, problem);
+    }
+
+    /** Tells whether color layers are drawn instead of the outline of the glyph. */
+    boolean isColored() {
+        return image.isPresent();
+    }
+
+    /** Returns the contours of what is drawn in font units with y pointing up. */
+    Path2D path() {
+        return shape.path();
+    }
+
+    /** Returns the smallest box around what is drawn in font units. */
+    Optional<OutlineBounds> bounds() {
+        return isColored() ? shape.bounds() : glyph.bounds(); // An outline without area has bounds as well.
     }
 
     /** Converts contours to a path in font units with y pointing up. */
@@ -51,17 +108,17 @@ record GlyphRender(
         return path.path;
     }
 
-    private static Optional<String> checkWorkload(GlyphData glyph, double scale, int samplesPerAxis) {
-        if (glyph.bounds().isEmpty()) {
+    private static Optional<String> checkWorkload(GlyphShape shape, double scale) {
+        if (shape.bounds().isEmpty()) {
             return Optional.empty();
         }
-        OutlineBounds bounds = glyph.bounds().get();
+        OutlineBounds bounds = shape.bounds().get();
         double width = scale * (bounds.xMax() - bounds.xMin()) + 2;
         double height = scale * (bounds.yMax() - bounds.yMin()) + 2;
         if (width * height > MAX_PIXELS) {
             return Optional.of("The glyph covers too many pixels. Reduce the size.");
         }
-        if (workload(glyph.outline(), bounds, scale, samplesPerAxis) > MAX_WORKLOAD) {
+        if (shape.workload() > MAX_WORKLOAD) {
             return Optional.of("Rendering would take too long. Reduce the size or the samples.");
         }
         return Optional.empty();
@@ -120,8 +177,8 @@ record GlyphRender(
         double xMax = advance;
         double yMin = 0;
         double yMax = 0;
-        if (glyph.bounds().isPresent()) {
-            OutlineBounds bounds = glyph.bounds().get();
+        if (bounds().isPresent()) {
+            OutlineBounds bounds = bounds().get();
             xMin = Math.min(xMin, scale * bounds.xMin());
             xMax = Math.max(xMax, scale * bounds.xMax());
             yMin = Math.min(yMin, -scale * bounds.yMax());

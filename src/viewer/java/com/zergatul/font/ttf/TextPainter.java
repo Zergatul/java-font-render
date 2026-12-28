@@ -22,8 +22,8 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 /**
- * Paints one frame of the canvas with a line of text. The glyphs come only from the combined mask, and all positions
- * from the layout.
+ * Paints one frame of the canvas with a line of text. The glyphs come only from the combined mask or
+ * color image, and all positions from the layout.
  */
 final class TextPainter extends CanvasPainter {
 
@@ -100,7 +100,9 @@ final class TextPainter extends CanvasPainter {
         pair.stream().flatMapToInt(selected -> IntStream.of(selected.left(), selected.right()))
                 .filter(index -> scene.selected().isEmpty() || scene.selected().getAsInt() != index)
                 .forEach(index -> paintCell(index, KERNING, 30));
-        paintPixels(scene, Shades.TRANSLUCENT, render.settings().samplesPerAxis(), overlays, hovered);
+        RenderSettings settings = render.settings();
+        Shades shades = Shades.translucent(new Color(settings.coloring().foreground()));
+        paintPixels(scene, shades, settings.samplesPerAxis(), overlays, hovered);
 
         if (overlays.contains(Overlay.LINE_ADVANCES)) {
             paintAdvances();
@@ -271,7 +273,7 @@ final class TextPainter extends CanvasPainter {
     private void paintOutlines(Set<Overlay> overlays) {
         List<Integer> indices = visible;
         if (!overlays.contains(Overlay.LINE_OUTLINES)) {
-            indices = scene.selected().isPresent() ? List.of(scene.selected().getAsInt()) : List.of();
+            indices = scene.selected().stream().filter(i -> render.shapes().get(i).isPaintable()).boxed().toList();
         } else if (visible.stream().mapToLong(i -> render.shapes().get(i).pointCount()).sum() > MAX_VISIBLE_POINTS) {
             hiddenDetails.add("glyph outlines");
             return;
@@ -349,7 +351,7 @@ final class TextPainter extends CanvasPainter {
                     viewport.toScreenY(glyph.originY() + pixelsPerUnit * value.yPlacement()),
                     viewport.toScreenX(glyph.originX()), viewport.toScreenY(glyph.originY()));
         }
-        if (dx == 0 && value.yPlacement() == 0) {
+        if (dx == 0 && value.yPlacement() == 0 || !render.shapes().get(index).isPaintable()) {
             return;
         }
         // Remove the pair in font units before resolving the origin, just as in PlacedTextLine.

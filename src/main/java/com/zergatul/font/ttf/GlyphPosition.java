@@ -24,6 +24,18 @@ sealed interface GlyphPosition {
         return new PlacedMask(x() + mask.left(), baselineY() + mask.top(), mask);
     }
 
+    /**
+     * Converts bounds in font units to the canvas, without rounding them to pixels.
+     *
+     * @param scale pixels per font unit
+     * @throws IllegalArgumentException if the scaled bounds overflow
+     */
+    default PixelBounds place(OutlineBounds bounds, double scale) {
+        return new PixelBounds(
+                x() + (fractionX() + scale * bounds.xMin()), baselineY() + (fractionY() - scale * bounds.yMax()),
+                x() + (fractionX() + scale * bounds.xMax()), baselineY() + (fractionY() - scale * bounds.yMin()));
+    }
+
     /** Position with arbitrary fractions. */
     record Unrestricted(int x, int baselineY, double fractionX, double fractionY) implements GlyphPosition {}
 

@@ -73,6 +73,11 @@ final class TextLine {
         long originX() {
             return x + xPlacement;
         }
+
+        /** Returns the layers for drawing the glyph in color. */
+        ColorGlyph colorGlyph() {
+            return font().face().colorGlyph(glyphId, outline);
+        }
     }
 
     /** Tag of the Latin script, whose kerning applies unless another script is requested. */

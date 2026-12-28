@@ -90,7 +90,18 @@ final class ViewerFont {
 
     GlyphRender render(int glyphId, RenderSettings settings) throws FontFormatException {
         ScaledFont font = new ScaledFont(face, settings.pixelsPerEm());
-        return GlyphRender.createAtScale(glyph(glyphId), font.scale(), settings);
+        GlyphData glyph = glyph(glyphId);
+        try {
+            return GlyphRender.createAtScale(glyph, face.colorGlyph(glyphId), font.scale(), settings);
+        } catch (FontFormatException e) { // The outline itself has already been read.
+            throw new FontFormatException("its color layers cannot be drawn: " + e.getMessage()
+                    + ". Choose Monochrome to show the glyph without them");
+        }
+    }
+
+    /** Returns the number of palettes that color glyphs can use, or 0 if there are no such glyphs. */
+    int paletteCount() {
+        return face.hasColorGlyphs() ? face.palettes().map(CpalTable::paletteCount).orElse(0) : 0;
     }
 
     /** Tells whether the library can lay out lines with this face. It does not read CFF outlines yet. */

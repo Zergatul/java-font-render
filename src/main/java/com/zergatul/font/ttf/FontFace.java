@@ -1,5 +1,6 @@
 package com.zergatul.font.ttf;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.ObjIntConsumer;
@@ -27,6 +28,8 @@ final class FontFace {
     private final Optional<KernTable> kern;
     private final Optional<LayoutTable> gpos;
     private final Optional<GdefTable> gdef;
+    private final Optional<CpalTable> cpal;
+    private final Optional<ColrTable> colr; // only if it has layers that can be drawn
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
 
@@ -57,6 +60,11 @@ final class FontFace {
                 : optional(() -> KernTable.read(directory.open(KernTable.TAG)));
         gpos = optional(() -> LayoutTable.read(directory.open(LayoutTable.GPOS_TAG)));
         gdef = optional(() -> GdefTable.read(directory.open(GdefTable.TAG)));
+        cpal = optional(() -> CpalTable.read(directory.open(CpalTable.TAG)));
+        // Without palettes, the specification requires that the layers are ignored, even if all use the foreground.
+        colr = directory.isCff() ? Optional.empty() : cpal.flatMap(palettes -> optional(() -> ColrTable.read(
+                directory.open(ColrTable.TAG), maxp.numGlyphs(), palettes.entryCount())))
+                .filter(table -> !table.isEmpty());
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
         fullName = optional(() -> NameTable.read(directory.open(NameTable.TAG))).flatMap(NameTable::fullName);
@@ -199,6 +207,36 @@ final class FontFace {
      */
     Optional<LayoutTable> gpos() {
         return gpos;
+    }
+
+    /**
+     * Tells whether the font has any glyphs with color layers that can be drawn, see {@link ColrTable}. This takes
+     * usable palettes and TrueType outlines.
+     */
+    boolean hasColorGlyphs() {
+        return colr.isPresent();
+    }
+
+    /**
+     * Returns the layers of a glyph for drawing it in color. This works for every glyph, see {@link ColorGlyph}.
+     * Outlines are not read until they are needed.
+     *
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    ColorGlyph colorGlyph(int glyphId) {
+        return colorGlyph(glyphId, null);
+    }
+
+    /** Returns the same as {@link #colorGlyph(int)}, given the outline of the glyph itself if it is already known. */
+    ColorGlyph colorGlyph(int glyphId, GlyphOutline outline) {
+        Objects.checkIndex(glyphId, numGlyphs);
+        List<ColorLayer> layers = colr.map(table -> table.layers(glyphId)).orElse(List.of());
+        return new ColorGlyph(this, glyphId, layers, outline);
+    }
+
+    /** Returns the color palettes, or empty if the font has no usable ones. */
+    Optional<CpalTable> palettes() {
+        return cpal;
     }
 
     /** Returns the default line metrics. They are always available, see {@link LineMetrics} for their source. */

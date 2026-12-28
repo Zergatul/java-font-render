@@ -92,6 +92,40 @@ final class TestFont {
         return this;
     }
 
+    /**
+     * Adds color layers and palettes with two entries each. The records for compatibility are in a table of version 1.
+     *
+     * @param baseGlyphs glyph ID, index of the first layer and number of layers for each
+     * @param layers     glyph ID and palette entry for each
+     * @param colors     ARGB colors of all palettes
+     */
+    TestFont colors(int[][] baseGlyphs, int[][] layers, int... colors) {
+        int layersOffset = 34 + 6 * baseGlyphs.length;
+        ByteBuffer colr = ByteBuffer.allocate(layersOffset + 4 * layers.length);
+        colr.putShort((short) 1).putShort((short) baseGlyphs.length).putInt(34).putInt(layersOffset);
+        colr.putShort((short) layers.length).position(34);
+        for (int[][] records : new int[][][] { baseGlyphs, layers }) {
+            for (int[] record : records) {
+                for (int value : record) {
+                    colr.putShort((short) value);
+                }
+            }
+        }
+        int paletteCount = colors.length / 2;
+        ByteBuffer cpal = ByteBuffer.allocate(12 + 2 * paletteCount + 4 * colors.length);
+        cpal.putShort((short) 0).putShort((short) 2).putShort((short) paletteCount).putShort((short) colors.length);
+        cpal.putInt(12 + 2 * paletteCount);
+        for (int i = 0; i < paletteCount; i++) {
+            cpal.putShort((short) (2 * i));
+        }
+        for (int color : colors) {
+            cpal.putInt(Integer.reverseBytes(color));
+        }
+        tables.put("COLR", colr.flip());
+        tables.put("CPAL", cpal.flip());
+        return this;
+    }
+
     ViewerFont open() throws FontFormatException {
         return new ViewerFile(Path.of("test.ttf"), bytes()).openFace(0);
     }

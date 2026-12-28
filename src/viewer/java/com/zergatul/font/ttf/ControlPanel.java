@@ -6,6 +6,7 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.ButtonGroup;
 import javax.swing.DefaultListCellRenderer;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -13,10 +14,12 @@ import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
+import javax.swing.JSpinner;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.Scrollable;
+import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
@@ -84,6 +87,9 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         void fallbackCleared();
 
+        /** Called when the user wants to choose the foreground color. */
+        void foregroundRequested();
+
         void settingsChanged();
 
         void overlaysChanged();
@@ -98,6 +104,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private static final int DEFAULT_STEPS_X = 4;
     private static final int DEFAULT_STEPS_Y = 1;
     private static final Kerning DEFAULT_KERNING = Kerning.NONE;
+    private static final Color DEFAULT_INK = Theme.INK;
 
     private final Listener listener;
     private boolean resetting;
@@ -117,6 +124,16 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
     private final KerningPairPanel kerningPair;
+    private final JToggleButton color = new JToggleButton("Color");
+    private final JToggleButton monochrome = new JToggleButton("Monochrome");
+    private final JButton foregroundButton = new JButton();
+    private Color ink = DEFAULT_INK; // the foreground of glyphs, not of the panel
+    private final PaletteSpinner palette = new PaletteSpinner("Palette", "Palette of the font for its color layers");
+    private final PaletteSpinner fallbackPalette = new PaletteSpinner(
+            "Fallback palette", "Palette of the fallback font for its color layers");
+    private final JTextArea colorNote = note();
+    private final Box layerList = Box.createVerticalBox();
+    private ColorText shownColors = ColorText.EMPTY;
     private final JComboBox<Integer> stepsX = new JComboBox<>(STEPS);
     private final JComboBox<Integer> stepsY = new JComboBox<>(STEPS);
     private final SliderSpinner offsetX;
@@ -176,11 +193,13 @@ final class ControlPanel extends JPanel implements Scrollable {
         addLineSelection();
         addFallback();
         addRendering();
+        addColors();
         addPositioning();
         addBackgrounds();
         addOverlays();
         showLineGlyph(null, OptionalInt.empty());
         showFallback(Optional.empty());
+        showPalettes(0, 0);
         setMode(ViewMode.GLYPH);
         reset();
     }
@@ -208,7 +227,79 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning());
+                kerning(),
+                new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
+    }
+
+    Color inkColor() {
+        return ink;
+    }
+
+    /** Changes the color of everything that has none from the font. */
+    void setInkColor(Color ink) {
+        this.ink = ink;
+        foregroundButton.setText(ColorText.format(ink.getRGB()));
+        foregroundButton.setIcon(new Swatch(ink));
+        settingsChanged();
+    }
+
+    /**
+     * Shows a choice for each font that has several palettes. The selected ones stay the same if they still exist.
+     *
+     * @param count         number of palettes of the opened font, or 0 if it does not matter
+     * @param fallbackCount number of palettes of the fallback font, or 0 if it does not matter
+     */
+    void showPalettes(int count, int fallbackCount) {
+        silently(() -> {
+            palette.setCount(count);
+            fallbackPalette.setCount(fallbackCount);
+        });
+        revalidate();
+    }
+
+    /** Selects the default palette for another font. An index has a different meaning there. */
+    void resetPalette() {
+        silently(palette::reset);
+    }
+
+    /** Selects the default palette for another fallback font. */
+    void resetFallbackPalette() {
+        silently(fallbackPalette::reset);
+    }
+
+    /** Explains the colors of what is shown, see {@link ColorText}. */
+    void showColorNote(ColorText text) {
+        if (text.equals(shownColors)) {
+            return;
+        }
+        shownColors = text;
+        colorNote.setText(text.summary());
+        layerList.removeAll();
+        for (ColorText.Layer layer : text.layers()) {
+            JPanel row = new JPanel(new BorderLayout(6, 0));
+            row.setAlignmentX(LEFT_ALIGNMENT);
+            row.setOpaque(false);
+            row.add(new JLabel(new Swatch(new Color(layer.color(), true))), BorderLayout.LINE_START);
+            JTextArea label = note(1);
+            label.setForeground(Theme.TEXT);
+            label.setText(layer.label());
+            row.add(label);
+            layerList.add(row);
+        }
+        if (text.remaining() > 0) {
+            layerList.add(Theme.label("… and " + text.remaining() + " more", Theme.MUTED));
+        }
+        layerList.setVisible(!text.layers().isEmpty());
+        revalidate();
+        repaint();
+    }
+
+    /** Changes controls without reporting it as user input. */
+    private void silently(Runnable change) {
+        boolean before = resetting;
+        resetting = true;
+        change.run();
+        resetting = before;
     }
 
     private Kerning kerning() {
@@ -251,6 +342,10 @@ final class ControlPanel extends JPanel implements Scrollable {
         offsetY.setValue(0.0);
         overlays.forEach((overlay, checkBox) -> checkBox.setSelected(overlay.initiallyVisible));
         backgrounds.get(LineBackground.OFF).setSelected(true);
+        color.setSelected(true);
+        setInkColor(DEFAULT_INK);
+        palette.reset();
+        fallbackPalette.reset();
         resetting = false;
         listener.settingsChanged();
         listener.overlaysChanged();
@@ -566,6 +661,37 @@ final class ControlPanel extends JPanel implements Scrollable {
         showOnlyIn(ViewMode.TEXT, first);
     }
 
+    private void addColors() {
+        addHeader("COLOR", null, 18);
+        Theme.describe(color, "Color", "Draw glyphs from their color layers if the font has any");
+        Theme.describe(monochrome, "Monochrome", "Draw every glyph from its own outline in the foreground color");
+        ButtonGroup group = new ButtonGroup();
+        JPanel row = new JPanel(new GridLayout(1, 0, 4, 0));
+        row.setOpaque(false);
+        for (JToggleButton button : List.of(color, monochrome)) {
+            button.setMargin(new Insets(2, 2, 2, 2));
+            button.addActionListener(_ -> settingsChanged());
+            group.add(button);
+            row.add(button);
+        }
+        addWide(row, 6);
+        Theme.describe(foregroundButton, "Foreground color",
+                "Color of the text, for glyphs without color layers and layers that ask for it");
+        foregroundButton.setMargin(new Insets(2, 8, 2, 8));
+        foregroundButton.setHorizontalAlignment(SwingConstants.LEADING);
+        foregroundButton.addActionListener(_ -> listener.foregroundRequested());
+        addRow("Foreground", foregroundButton, 6);
+        for (PaletteSpinner spinner : List.of(palette, fallbackPalette)) {
+            spinner.addChangeListener(_ -> settingsChanged());
+            addRow(spinner == palette ? "Palette" : "Fallback", spinner, 6);
+            spinner.row = (JComponent) getComponent(getComponentCount() - 1);
+        }
+        colorNote.setForeground(Theme.MUTED);
+        addWide(colorNote, 6);
+        layerList.setVisible(false);
+        addWide(layerList, 4);
+    }
+
     private JToggleButton kerningButton(String label, String description) {
         JToggleButton button = Theme.describe(new JToggleButton(label), label + " kerning", description);
         button.setMargin(new Insets(2, 2, 2, 2));
@@ -769,6 +895,68 @@ final class ControlPanel extends JPanel implements Scrollable {
     @Override
     public boolean getScrollableTracksViewportHeight() {
         return getParent() != null && getParent().getHeight() > getPreferredSize().height;
+    }
+
+    /** Index of a palette, starting from the default one with 0. The row is only visible if there is a choice. */
+    private static final class PaletteSpinner extends JSpinner {
+
+        private final SpinnerNumberModel model;
+        private final String description;
+        private JComponent row;
+
+        PaletteSpinner(String name, String description) {
+            super(new SpinnerNumberModel(0, 0, 0, 1));
+            model = (SpinnerNumberModel) getModel();
+            this.description = description;
+            Theme.describe(this, name, description);
+        }
+
+        int value() {
+            return model.getNumber().intValue();
+        }
+
+        void setCount(int count) {
+            int last = Math.max(count - 1, 0);
+            if (count > 0) { // Otherwise, the selection is only hidden for now.
+                model.setValue(Math.min(value(), last));
+                model.setMaximum(last);
+            }
+            setToolTipText(description + ", from 0 to " + last);
+            row.setVisible(count > 1);
+        }
+
+        void reset() {
+            model.setValue(0);
+        }
+    }
+
+    private record Swatch(Color color) implements Icon {
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            if (color.getAlpha() < 255) {
+                for (int i = 0; i < getIconWidth(); i += 4) {
+                    for (int j = 0; j < getIconHeight(); j += 4) {
+                        graphics.setColor((i + j) % 8 == 0 ? Theme.PAPER : Theme.BORDER);
+                        graphics.fillRect(x + i, y + j, 4, 4);
+                    }
+                }
+            }
+            graphics.setColor(color);
+            graphics.fillRect(x, y, getIconWidth(), getIconHeight());
+            graphics.setColor(Theme.MUTED);
+            graphics.drawRect(x, y, getIconWidth() - 1, getIconHeight() - 1);
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 24;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return 12;
+        }
     }
 
     private static final class StepsRenderer extends DefaultListCellRenderer {

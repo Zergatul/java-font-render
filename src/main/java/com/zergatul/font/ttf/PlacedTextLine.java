@@ -3,7 +3,9 @@ package com.zergatul.font.ttf;
 import com.zergatul.font.ttf.TextLine.LineGlyph;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 
@@ -102,27 +104,44 @@ final class PlacedTextLine {
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
     Optional<PixelBounds> inkBounds() {
-        double left = Double.POSITIVE_INFINITY;
-        double top = Double.POSITIVE_INFINITY;
-        double right = Double.NEGATIVE_INFINITY;
-        double bottom = Double.NEGATIVE_INFINITY;
+        PixelBounds ink = null;
         for (PlacedGlyph placed : glyphs) {
-            Optional<OutlineBounds> outlineBounds = placed.glyph().outline().bounds();
-            if (outlineBounds.isEmpty()) {
-                continue;
-            }
-            OutlineBounds bounds = outlineBounds.get();
-            if (bounds.xMin() == bounds.xMax() || bounds.yMin() == bounds.yMax()) {
-                continue;
-            }
-            double scale = placed.glyph().font().scale();
-            GlyphPosition position = placed.position();
-            left = Math.min(left, position.x() + (position.fractionX() + scale * bounds.xMin()));
-            top = Math.min(top, position.baselineY() + (position.fractionY() - scale * bounds.yMax()));
-            right = Math.max(right, position.x() + (position.fractionX() + scale * bounds.xMax()));
-            bottom = Math.max(bottom, position.baselineY() + (position.fractionY() - scale * bounds.yMin()));
+            ink = addInk(ink, placed, placed.glyph().outline().bounds());
         }
-        return left > right ? Optional.empty() : Optional.of(new PixelBounds(left, top, right, bottom));
+        return Optional.ofNullable(ink);
+    }
+
+    /**
+     * Calculates the same as {@link #inkBounds()} for the line in color. Layers can extend beyond the outline of their
+     * glyph, or be the only thing that it draws. Their colors do not matter, so transparent layers count as well.
+     *
+     * <p>This reads the layers of every different glyph once. If it succeeds, none of them is malformed.
+     *
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if the scaled bounds overflow
+     */
+    Optional<PixelBounds> colorInkBounds() throws FontFormatException {
+        PixelBounds ink = null;
+        Map<FontFace, Map<Integer, Optional<OutlineBounds>>> known = new HashMap<>();
+        for (PlacedGlyph placed : glyphs) {
+            var boundsById = known.computeIfAbsent(placed.glyph().font().face(), _ -> new HashMap<>());
+            Optional<OutlineBounds> bounds = boundsById.get(placed.glyph().glyphId());
+            if (bounds == null) {
+                bounds = placed.glyph().colorGlyph().bounds();
+                boundsById.put(placed.glyph().glyphId(), bounds);
+            }
+            ink = addInk(ink, placed, bounds);
+        }
+        return Optional.ofNullable(ink);
+    }
+
+    /** Extends the ink of the line, which is null if there is none yet, by the shape of a glyph. */
+    private static PixelBounds addInk(PixelBounds ink, PlacedGlyph placed, Optional<OutlineBounds> bounds) {
+        if (bounds.isEmpty() || !bounds.get().hasArea()) {
+            return ink;
+        }
+        PixelBounds box = placed.position().place(bounds.get(), placed.glyph().font().scale());
+        return ink == null ? box : ink.union(box);
     }
 
     /**
@@ -141,6 +160,26 @@ final class PlacedTextLine {
             if (placed.mask().coverage().length > 0) {
                 target.accept(glyph, placed);
             }
+        }
+    }
+
+    /**
+     * Renders the line in color. Every glyph is drawn completely before the next one, and its layers go from bottom to
+     * top. The target receives each mask together with its color, and has to put it over what is already there. Empty
+     * masks are skipped. Only one mask is created at a time.
+     *
+     * <p>If a glyph cannot be rendered, the target has already received everything before it. Call
+     * {@link #colorInkBounds()} first to find malformed layers in advance.
+     *
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if the rasterizer rejects a layer, or if a selected palette does not exist
+     */
+    void draw(Rasterizer rasterizer, GlyphColors colors, BiConsumer<PlacedGlyph, LayerMask> target)
+            throws FontFormatException {
+        for (PlacedGlyph glyph : glyphs) {
+            glyph.glyph().colorGlyph().draw(
+                    rasterizer, glyph.glyph().font().scale(), glyph.position(), colors,
+                    layer -> target.accept(glyph, layer));
         }
     }
 }

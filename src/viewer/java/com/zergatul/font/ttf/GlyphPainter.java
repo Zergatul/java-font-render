@@ -19,7 +19,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Paints one frame of the canvas with a single glyph. The glyph itself comes only from the coverage mask.
+ * Paints one frame of the canvas with a single glyph. The glyph itself comes only from the coverage mask
+ * or the image of its color layers.
  */
 final class GlyphPainter extends CanvasPainter {
 
@@ -46,7 +47,9 @@ final class GlyphPainter extends CanvasPainter {
 
     private void paint(Set<Overlay> overlays, Point hovered) {
         Theme.setHints(graphics);
-        paintPixels(render, Shades.ON_PAPER, render.settings().samplesPerAxis(), overlays, hovered);
+        RenderSettings settings = render.settings();
+        Shades shades = Shades.onPaper(new Color(settings.coloring().foreground()));
+        paintPixels(render, shades, settings.samplesPerAxis(), overlays, hovered);
         paintBounds(overlays);
         if (overlays.contains(Overlay.BASELINE)) {
             paintBaseline();
@@ -57,18 +60,20 @@ final class GlyphPainter extends CanvasPainter {
         if (overlays.contains(Overlay.OUTLINE)) {
             paintOutline();
         }
-        paintPoints(overlays);
+        if (!render.isColored()) { // Layers have their own points.
+            paintPoints(overlays);
+        }
         paintHint();
     }
 
     // Lines
 
     private void paintBounds(Set<Overlay> overlays) {
-        Optional<Shape> computed = render.glyph().bounds()
+        Optional<Shape> computed = render.bounds()
                 .filter(_ -> overlays.contains(Overlay.COMPUTED_BOUNDS))
                 .map(bounds -> rectangle(bounds.xMin(), bounds.yMin(), bounds.xMax(), bounds.yMax()));
         Optional<Shape> declared = render.glyph().declaredBounds()
-                .filter(_ -> overlays.contains(Overlay.DECLARED_BOUNDS))
+                .filter(_ -> overlays.contains(Overlay.DECLARED_BOUNDS) && !render.isColored())
                 .map(bounds -> rectangle(bounds.xMin(), bounds.yMin(), bounds.xMax(), bounds.yMax()));
         // Both boxes are often the same. Halos go first, so that the computed one stays visible between the dashes.
         computed.ifPresent(this::paintHalo);
@@ -110,6 +115,9 @@ final class GlyphPainter extends CanvasPainter {
     }
 
     private void paintOutline() {
+        if (!render.shape().isPaintable()) {
+            return;
+        }
         AffineTransform transform = new AffineTransform(
                 render.scale() * viewport.zoom(), 0, 0, -render.scale() * viewport.zoom(), screenX(0), screenY(0));
         Shape shape = render.path().createTransformedShape(transform);
