@@ -19,16 +19,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Compares {@code CFF2} tables and the default instance of their outlines with fontTools, see {@link FontTools}. Real
- * data comes from fonts and from the XML dumps in the tests of fontTools, which it compiles for this.
+ * data comes from fonts and from the XML dumps in the tests of fontTools, which it compiles for this. See
+ * {@link Cff2InstanceComparisonTest} for other instances.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class Cff2ComparisonTest {
 
     /** Allowed difference of values for hints, because both sides add up blended ones in a different order. */
-    private static final double VALUE_TOLERANCE = 1e-9;
+    static final double VALUE_TOLERANCE = 1e-9;
 
     /** Allowed difference in font units, because the matrix is multiplied in another order. */
-    private static final double SCALED_TOLERANCE = 1e-6;
+    static final double SCALED_TOLERANCE = 1e-6;
 
     /** Operators of the Private DICT whose values are lists. All but the first one are relative to the previous one. */
     private static final Map<String, Integer> LISTS = Map.of("BlueValues", 6, "OtherBlues", 7, "FamilyBlues", 8,
@@ -48,7 +49,7 @@ class Cff2ComparisonTest {
     private record FontDict(int vsindex, Map<String, double[]> values, List<String> localSubrs) {}
 
     /** The letters M, L, C and Z stand for calls. The outline is null if the charstring has a width. */
-    private record ExpectedOutline(String commands, double[] coordinates) {}
+    record ExpectedOutline(String commands, double[] coordinates) {}
 
     private interface Comparison<T> {
         /** @param face the face with this table, or null if there is only the table */
@@ -207,7 +208,7 @@ class Cff2ComparisonTest {
             for (int j = 0; j < scalars.length; j++) {
                 scalars[j] = expected.scalars[regions[j]];
             }
-            assertArrayEquals(scalars, actual.defaultScalars(i), name);
+            assertArrayEquals(scalars, actual.defaultScalars().get(i), name);
         }
     }
 
@@ -215,14 +216,19 @@ class Cff2ComparisonTest {
             throws FontFormatException {
         assertEquals(expected.vsindex, actual.vsindex(), name);
         assertEquals(expected.localSubrs, CffComparisonTest.hashes(actual.localSubrs()), name);
+        assertValues(expected.values, actual, name);
+    }
+
+    /** @param expected absolute values of the operators for hints */
+    static void assertValues(Map<String, double[]> expected, Cff2FontDict actual, String name) {
         LISTS.forEach((operator, code) -> {
             double[] values = actual.privateDict().values(code).orElse(null);
             for (int i = 1; values != null && i < values.length; i++) {
                 values[i] += values[i - 1];
             }
-            assertArrayEquals(expected.values.get(operator), values, VALUE_TOLERANCE, name + ", " + operator);
+            assertArrayEquals(expected.get(operator), values, VALUE_TOLERANCE, name + ", " + operator);
         });
-        NUMBERS.forEach((operator, code) -> assertArrayEquals(expected.values.get(operator),
+        NUMBERS.forEach((operator, code) -> assertArrayEquals(expected.get(operator),
                 actual.privateDict().values(code).orElse(null), VALUE_TOLERANCE, name + ", " + operator));
     }
 

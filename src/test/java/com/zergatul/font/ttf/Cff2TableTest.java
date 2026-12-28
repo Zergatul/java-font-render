@@ -18,6 +18,7 @@ import java.util.stream.IntStream;
 import static com.zergatul.font.ttf.CffIndexTest.assertBytes;
 import static com.zergatul.font.ttf.CffIndexTest.bytes;
 import static com.zergatul.font.ttf.CharStrings.encode;
+import static com.zergatul.font.ttf.ItemVariationStoreTest.coordinates;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Cff2TableTest {
@@ -47,7 +48,7 @@ class Cff2TableTest {
         assertEquals(2, store.regionCount());
         assertEquals(1, store.dataCount());
         assertArrayEquals(new int[] { 0, 1 }, store.regions(0));
-        assertArrayEquals(new double[] { 0, 0 }, store.defaultScalars(0));
+        assertArrayEquals(new double[] { 0, 0 }, store.defaultScalars().get(0));
 
         Cff2FontDict dict = table.fontDict(1);
         assertEquals(0, dict.vsindex());
@@ -63,6 +64,16 @@ class Cff2TableTest {
             CharStringOutline outline = table.outline(glyphId);
             assertEquals("M 50 0 L 550 0 L 550 500 L 50 500 Z", CharStrings.Path.of(outline).toString());
             assertTrue(Double.isNaN(outline.width()));
+        }
+        // The regions have their peaks at -0.5 and -1.
+        String[] expected = {
+                "0.5", "M 50 0 L 550 0 L 550 500 L 50 500 Z", "-0.25", "M 75 0 L 525 0 L 525 500 L 75 500 Z",
+                "-0.5", "M 100 0 L 500 0 L 500 500 L 100 500 Z", "-0.75", "M 125 0 L 475 0 L 475 500 L 125 500 Z",
+                "-1", "M 150 0 L 450 0 L 450 500 L 150 500 Z",
+        };
+        for (int i = 0; i < expected.length; i += 2) {
+            Cff2Table instance = table.instance(coordinates(Double.parseDouble(expected[i])));
+            assertEquals(expected[i + 1], path(instance, 1));
         }
     }
 
@@ -282,6 +293,114 @@ class Cff2TableTest {
     }
 
     @Test
+    void instancesBlendPrivateDictionariesOnTheirOwn() throws FontFormatException {
+        Cff2Table table = read(new Cff2Builder(encode("-107 callsubr"), encode("-107 callsubr"))
+                .store(Cff2Builder.store(1, REGIONS, new int[] { 0 }, new int[] { 1, 2 }))
+                .fonts(bytes(0, 0, 1),
+                        new Font().value(Cff2Builder.BLEND, 10, 20, 4, -8, 2).value(BLUE_VALUES)
+                                .subrs(encode("5 10 1 blend hmoveto")),
+                        new Font().value(Cff2Builder.VSINDEX, 1).value(Cff2Builder.BLEND, 10, 4, 1, 1)
+                                .value(STD_HW).subrs(encode("5 10 1 1 blend vmoveto"))));
+        Cff2Table light = table.instance(coordinates(-1));
+        Cff2Table bold = table.instance(coordinates(0.5));
+        for (int i = 0; i < 2; i++) { // Later requests use cached dictionaries.
+            assertValues(table.fontDict(0), BLUE_VALUES, 10, 20);
+            assertValues(light.fontDict(0), BLUE_VALUES, 10, 20);
+            assertValues(bold.fontDict(0), BLUE_VALUES, 12, 16);
+            assertValues(table.fontDict(1), STD_HW, 11);
+            assertValues(light.fontDict(1), STD_HW, 15);
+            assertValues(bold.fontDict(1), STD_HW, 11);
+            assertEquals(List.of("M 5 0 Z", "M 0 6 Z"), List.of(path(table, 0), path(table, 1)));
+            assertEquals(List.of("M 5 0 Z", "M 0 16 Z"), List.of(path(light, 0), path(light, 1)));
+            assertEquals(List.of("M 10 0 Z", "M 0 6 Z"), List.of(path(bold, 0), path(bold, 1)));
+            assertSame(bold.fontDict(0), bold.fontDict(0));
+        }
+        // What does not vary is shared.
+        assertSame(table.fontDict(1).localSubrs(), bold.fontDict(1).localSubrs());
+        assertEquals(1, bold.fontDict(1).vsindex());
+        assertSame(table.globalSubrs(), bold.globalSubrs());
+        assertBytes(bold.charString(0), encode("-107 callsubr")[0], encode("-107 callsubr")[1]);
+    }
+
+    @Test
+    void instancesDoNotDependOnEachOther() throws FontFormatException {
+        Cff2Table table = read(new Cff2Builder(encode("5 8 1 blend hmoveto"))
+                .store(Cff2Builder.store(1, REGIONS, new int[] { 0 })));
+        assertSame(table, table.instance(coordinates(0)));
+        Cff2Table bold = table.instance(coordinates(1));
+        assertSame(table, bold.instance(coordinates(0)));
+        assertEquals("M 9 0 Z", path(bold.instance(coordinates(0.5)), 0)); // not relative to the other one
+        assertEquals("M 13 0 Z", path(bold, 0));
+        assertEquals("M 5 0 Z", path(table, 0));
+
+        List<Cff2Table> tables = IntStream.rangeClosed(0, 8).mapToObj(i -> {
+            try {
+                return table.instance(coordinates(i / 8.0));
+            } catch (FontFormatException e) {
+                throw new AssertionError(e);
+            }
+        }).toList();
+        IntStream.range(0, 9000).parallel().forEach(i -> {
+            try {
+                assertEquals("M " + (5 + i % 9) + " 0 Z", path(tables.get(i % 9), 0));
+            } catch (FontFormatException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    @Test
+    void positionsNeedMatchingRegions() throws FontFormatException {
+        Cff2Table table = read(new Cff2Builder(encode("5 8 1 blend hmoveto"))
+                .store(Cff2Builder.store(1, REGIONS, new int[] { 0 })));
+        assertSame(table, table.instance(coordinates()));
+        assertSame(table, table.instance(coordinates(0, 0)));
+        assertError("there are regions for 1 axes, but the font has 2", () -> table.instance(coordinates(0, 1)));
+        assertEquals("M 5 0 Z", path(table, 0));
+        // Nothing varies in a font without regions.
+        Cff2Table fixed = read(new Cff2Builder(encode("5 hmoveto")));
+        assertSame(fixed, fixed.instance(coordinates(0, 1)));
+    }
+
+    /** Blended offsets are not allowed. They work as long as their default value does, but never select other data. */
+    @Test
+    void positionsCannotMoveSubroutines() throws FontFormatException {
+        // The builder writes the offset after the operands of the blend operator, which is the last one that counts.
+        Font font = new Font().value(Cff2Builder.BLEND, 0, 3, 1).value(STD_HW).subrs(encode("5 hmoveto"));
+        int size = 6 + CffBuilder.dict(Cff2Builder.BLEND, 0, 3, 1).length + CffBuilder.dict(STD_HW).length;
+        int blended = CffBuilder.dict(Cff2Builder.BLEND, 99, 1, 1).length + CffBuilder.dict(CffBuilder.SUBRS).length;
+        font.value(Cff2Builder.BLEND, size + blended, 1, 1).value(CffBuilder.SUBRS);
+        Cff2Table table = read(new Cff2Builder(encode("-107 callsubr"))
+                .store(Cff2Builder.store(1, REGIONS, new int[] { 0 })).fonts(null, font));
+        assertEquals("M 5 0 Z", path(table, 0));
+        for (double coordinate : new double[] { 0.5, 1 }) {
+            Cff2Table instance = table.instance(coordinates(coordinate));
+            assertEquals("M 5 0 Z", path(instance, 0));
+            assertValues(instance.fontDict(0), STD_HW, 3 * coordinate);
+        }
+    }
+
+    @Test
+    void malformedDataOnlyAffectsItsGlyphsInInstances() throws FontFormatException {
+        Cff2Table table = read(new Cff2Builder(encode("5 8 1 blend hmoveto"), encode("5 8 1 blend hmoveto"),
+                encode("5 1 blend hmoveto"), encode("9 vsindex"), encode("5 8 1 blend hmoveto"))
+                .store(Cff2Builder.store(1, REGIONS, new int[] { 0 }))
+                .fonts(bytes(0, 0, 1, 0, 0, 2), new Font(),
+                        new Font().value(Cff2Builder.VSINDEX, 7).value(Cff2Builder.BLEND, 1, 1, 1).value(STD_HW),
+                        // too large, but only where the delta applies
+                        new Font().value(Cff2Builder.BLEND, 1.5e308, 1.5e308, 1).value(STD_HW)));
+        Cff2Table instance = table.instance(coordinates(1));
+        for (int i = 0; i < 2; i++) {
+            assertEquals("M 13 0 Z", path(instance, 0));
+            assertError("variation data 7 does not exist", () -> instance.outline(1));
+            assertError("cannot blend 1 values", () -> instance.outline(2));
+            assertError("variation data 9 does not exist", () -> instance.outline(3));
+            assertError("blended value is too large", () -> instance.outline(4));
+            assertEquals("M 5 0 Z", path(table, 4));
+        }
+    }
+
+    @Test
     void lengthOfVariationStoreIsChecked() throws FontFormatException {
         byte[] store = Cff2Builder.store(1, REGIONS, new int[] { 0 });
         assertError("unexpected end of data", new Cff2Builder(new byte[1][0]).store(store).storeLength(12));
@@ -368,7 +487,9 @@ class Cff2TableTest {
                 damaged[random.nextInt(damaged.length)] = (byte) random.nextInt(256);
             }
             try {
-                useAll(read(damaged, 3));
+                Cff2Table table = read(damaged, 3);
+                useAll(table);
+                useAll(table.instance(coordinates(i % 2 == 0 ? 0.3 : -0.7)));
                 accepted++;
             } catch (FontFormatException _) {
                 // expected for most of them
@@ -409,6 +530,10 @@ class Cff2TableTest {
         assertEquals("M 5 0 Z", CharStrings.Path.of(Cff2Table.read(file.directory(1)).outline(4)).toString());
         assertError("required table 'CFF2' is missing", () -> Cff2Table.read(file.directory(0)));
         assertEquals("M 10.24 0 Z", CharStrings.Path.of(file.face(1).outline(4)).toString()); // 2048 units per em
+    }
+
+    private static String path(Cff2Table table, int glyphId) throws FontFormatException {
+        return CharStrings.Path.of(table.outline(glyphId)).toString();
     }
 
     private static void assertValues(Cff2FontDict dict, int operator, double... expected) {

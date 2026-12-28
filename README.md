@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are always shown at their default settings, even though their [axes](#variable-fonts) can be read.
+A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings, but single `CFF2` glyphs can also be drawn at [others](#other-instances).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -113,11 +113,12 @@ CharStringOutline outline = cff.outline(glyphId);          // interprets the cha
 
 ### CFF2
 
-`Cff2Table` reads static CFF2 fonts and the default instance of variable CFF2 fonts. At the default instance, every axis has a normalized coordinate of zero. [`FontFace`](#faces-and-sizes) uses it and returns outlines in font units. The raw data and charstrings are also available on their own, in the units of the charstrings.
+`Cff2Table` reads static and variable CFF2 fonts. It starts at the default instance, where every axis has a normalized coordinate of zero, and `instance(coordinates)` returns the same table at another position. [`FontFace`](#faces-and-sizes) uses it and returns outlines in font units. The raw data and charstrings are also available on their own, in the units of the charstrings.
 
 ```java
 Cff2Table cff2 = Cff2Table.read(file.directory(0));
 CharStringOutline outline = cff2.outline(glyphId);         // default instance, without a width
+Cff2Table other = cff2.instance(coordinates);              // NormalizedCoordinates of the font
 FontReader charString = cff2.charString(glyphId);          // raw bytes
 Cff2FontDict dict = cff2.fontDict(glyphId);                // Private DICT, vsindex and local subroutines
 Optional<ItemVariationStore> store = cff2.variationStore();
@@ -127,10 +128,13 @@ Optional<ItemVariationStore> store = cff2.variationStore();
 - There are up to 65,536 font dictionaries. `FDSelect` assigns them to glyphs in format 0, 3 or 4. It is required if there are several of them. Fonts that have it for a single one are accepted.
 - The header, the Top DICT, `FDSelect` and the variation regions are checked up front. Font dictionaries are read on demand and cached with soft references, so the JVM can reclaim them under memory pressure. Charstrings, subroutines and lists of variation regions are read on each request. Malformed data only affects the glyphs that use it.
 - `fontMatrix()` gives the scale from charstring units to ems. CFF2 allows only a positive uniform scale. The parser reads this value from the Top DICT, ignores matrices in individual font dictionaries and does not check the scale against `unitsPerEm`. Faces multiply both, as for version 1.
-- `dict.privateDict().values(operator)` returns the values for hints after blending them, but the library does not use hints. As in the font, all but the first value of a list are relative to the previous one.
+- `dict.privateDict().values(operator)` returns the values for hints of the instance after blending them, but the library does not use hints. As in the font, all but the first value of a list are relative to the previous one.
 - The variation store groups regions of the design space into numbered lists. The Private DICT can select a list with `vsindex`, and each charstring can override that choice. The first list is the default.
-- For each value, `blend` adds one weighted delta per region in the selected list. At the default position, a region contributes its full delta if every axis has a peak of zero or is ignored under the [OpenType interpolation rules](https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview#algorithm-for-interpolation-of-instance-values). All other regions contribute zero.
-- `axisCount()` of the store is not compared with [`fvar`](#variable-fonts). The length of the store has 16 bits. Its maximum value means that the store can extend to the end of the table, as in fonts by fontTools.
+- For each value, `blend` adds one delta per region in the selected list, multiplied by the scalar of the region. This follows the [OpenType interpolation rules](https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview#algorithm-for-interpolation-of-instance-values). Each axis has a factor that rises from 0 at the start of the region to 1 at its peak and falls to 0 at its end. Axes with a peak of zero or invalid coordinates are ignored, and the scalar is the product of all others. At the default position, it is therefore 1 if all axes are ignored, and 0 otherwise.
+- Scalars and blended values are calculated with double precision and not rounded, so points of an instance can have fractional coordinates.
+- Instances are immutable, share the parsed table and do not affect each other. The scalars of all regions are calculated once for each instance, which also has its own cache of blended Private DICTs. The selected position is always relative to the font and not to the table on which `instance` is called.
+- Offsets and `vsindex` never vary. If a font blends the offset of its local subroutines in spite of this, all instances use the default one.
+- If the store has another number of axes than the coordinates, `instance` fails. The default instance does not depend on this number and stays available. Without a store, nothing varies, and all positions are the same. The length of the store has 16 bits. Its maximum value means that the store can extend to the end of the table, as in fonts by fontTools.
 
 Charstrings are interpreted by the same code as those of version 1, with these differences:
 
@@ -219,7 +223,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
 - TrueType, CFF and CFF2 faces provide outlines by themselves, and they work in the same way for metrics, text lines and fallback, also within one collection. `glyph(id)` returns the numbered points or components of a TrueType glyph, so it is not available for CFF and CFF2. Advance widths always come from `hmtx`.
-- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates, but there is no way to draw other instances yet.
+- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the CFF2 outlines of [other instances](#other-instances) for single glyphs.
 - A malformed `CFF` or `CFF2` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case. If a font has both tables, only `CFF2` is used, even if it is malformed.
 - Color layers and legacy kerning are only used with TrueType outlines.
 - Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
@@ -239,7 +243,7 @@ In font coordinates y points up. The ascender is positive or zero, and the desce
 
 ## Variable fonts
 
-`FontFace.variations()` describes the design space of a variable font. It is empty if the font has no usable `fvar` table. The face still renders outlines and computes metrics at the default instance.
+`FontFace.variations()` describes the design space of a variable font. It is empty if the font has no usable `fvar` table. The face itself always uses the default instance.
 
 ```java
 FontVariations variations = face.variations().orElseThrow();
@@ -261,6 +265,39 @@ if (!instances.isEmpty()) {
 - Names come from the `name` table, with a preference for US English. Their IDs are always available. The name itself is empty if the font does not have it, or if the specification does not allow the ID for this purpose. PostScript names of instances are optional.
 - Named instances are listed as in the font, including duplicates and values out of range. The font does not have to list its default instance, and the library does not add it. `VariationSettings.DEFAULT` always selects it.
 
+### Other instances
+
+`FontFace.instance` returns the outlines of a CFF2 face for other settings. Everything that does not depend on the glyph is calculated once, so keep the `FontInstance` to draw several glyphs.
+
+```java
+FontInstance bold = face.instance(VariationSettings.DEFAULT.with("wght", 700));
+FaceOutline outline = bold.outline(glyphId);               // in font units
+CoverageMask mask = rasterizer.rasterize(outline, font.scale(), 0, 0);
+
+if (!variations.instances().isEmpty()) {
+    FontInstance named = face.instance(variations.normalizeInstance(0));
+}
+```
+
+- A `FontInstance` is immutable. The face and its other instances stay as they are. `coordinates()` returns the selected position.
+- Only outlines vary. Advance widths, side bearings, line metrics, kerning and marks are still those of the default instance (`HVAR`, `MVAR` and variations in `GPOS` are not read), so an advance width does not have to fit the outline. This is why an instance cannot be used for [lines of text](#text-lines). The viewer has no controls for it either.
+- A malformed glyph or font dictionary only affects its own glyphs, as in the face. A glyph can also be valid at some positions only, for example if a blended value is too large at others.
+
+The default position works for every face with outlines. At other positions the result depends on the outline format and the available variation data.
+
+| Font | Result at other positions |
+| --- | --- |
+| `CFF2` | Interpolated outlines |
+| `CFF2` without a variation store, `CFF`, `glyf` without `gvar` | The same outlines, because they do not vary |
+| `glyf` with `gvar` | Error, not supported yet |
+| Outlines of an `OutlineProvider` | Error, because the application only supplies the default instance |
+| Regions in `CFF2` for another number of axes than in `fvar` | Error |
+| Unusable `avar`, including version 2 | Error, except for coordinates that were calculated in another way |
+| No `fvar`, or one without axes | Settings are ignored, because the specification does not treat the font as variable |
+| Malformed `fvar` | Error if any value is selected, even for an unknown axis |
+
+An error is a `FontFormatException` with the reason, thrown by `instance` and not only for single glyphs. Coordinates with another number of axes than the font are an `IllegalArgumentException`.
+
 ### Normalization
 
 The [specification](https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview#coordinate-scales-and-normalization) prescribes these steps and their precision, so that every implementation gets the same coordinates.
@@ -275,12 +312,12 @@ Steps 3 and 4 calculate in 16.16. The specification does not say how to round th
 
 ### Unusual and malformed tables
 
-- The library treats a font as static if `fvar` has no axes, an axis tag contains bytes outside printable ASCII, or an axis has an unordered range. Other tables refer to axes by index, so dropping a single axis could change the meaning of later coordinates. An `avar` table alone has no effect.
+- `variations()` is empty if `fvar` has no axes, an axis tag contains bytes outside printable ASCII, or an axis has an unordered range. Other tables refer to axes by index, so dropping a single axis could change the meaning of later coordinates. An `avar` table alone has no effect.
 - Records can be larger than in the current version, and unknown minor versions, reserved fields and flags are ignored.
 - As the specification suggests, points of a map that are out of order are ignored. If one of the required points at -1, 0 and 1 is missing or has another value, the axis has no map.
 - Version 2 of `avar` is not supported. It has the same maps, but also makes axes depend on each other, so using only the maps would yield wrong coordinates. A malformed table, or one with a different number of axes than `fvar`, is not usable either.
 - In these cases, axes and instances stay available, while `normalize` and `normalizeInstance` fail with the reason. `checkMapping()` throws it right away. The only exception is the default instance, whose coordinates are always 0.
-- None of this prevents a face from being opened or drawn at its default settings.
+- None of this prevents a face from being opened or drawn at its default settings. If the axes or their mapping are not usable, only the selection of [other instances](#other-instances) fails.
 
 ## Glyph positioning
 
@@ -849,6 +886,12 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - fontTools leaves out all deltas unless it gets a position, so the script always passes the default one.
 - The tests use fonts from the fontTools checkout and either installed fonts or those in `comparisonFonts`. The script also compiles CFF2 tables from XML fixtures in the fontTools test suite.
 - The width that some of these dumps contain by mistake has to be rejected, and so do fonts with fewer charstrings than glyphs.
+
+`Cff2InstanceComparisonTest` compares the scalars of all regions, the values for hints and the outlines at other positions of the design space.
+
+- It uses the same sources. Generated tables and dumps get random coordinates, half of them where a region has a partial effect if possible. Fonts with axes get the ends of each axis, all named instances and random settings, and go through `FontFace.instance`, so their outlines are compared in font units as well.
+- At each position, up to 1,000 glyphs are compared, which are selected at random in larger fonts. The output has the number of outlines that differ from the default instance.
+- fontTools receives the normalized coordinates from the library, because `VariationComparisonTest` compares the normalization itself. The scalars have to be identical. A tolerance of 10<sup>-9</sup> units applies to outlines and values, since both sides add up fractional numbers in a different order, and 10<sup>-6</sup> in font units.
 
 `CffRasterizerComparisonTest` renders the glyphs of the CFF and CFF2 fonts among them twice with this library, once with the original cubic curves and once with quadratic ones. `QuadraticApproximation` creates these with an error of at most 1/65536 em, and is not used for anything else. The test uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves and needs neither fonts nor fontTools.
 

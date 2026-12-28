@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 import static com.zergatul.font.ttf.CffIndexTest.bytes;
@@ -26,11 +27,11 @@ class ItemVariationStoreTest {
         assertArrayEquals(new int[] { 1 }, store.regions(0));
         assertArrayEquals(new int[] {}, store.regions(1));
         assertArrayEquals(new int[] { 2, 0, 2 }, store.regions(2));
-        assertArrayEquals(new double[] { 0 }, store.defaultScalars(0));
-        assertArrayEquals(new double[] {}, store.defaultScalars(1));
-        assertArrayEquals(new double[] { 1, 0, 1 }, store.defaultScalars(2));
+        assertArrayEquals(new double[] { 0 }, store.defaultScalars().get(0));
+        assertArrayEquals(new double[] {}, store.defaultScalars().get(1));
+        assertArrayEquals(new double[] { 1, 0, 1 }, store.defaultScalars().get(2));
         assertError("variation data 3 does not exist, there are 3", () -> store.regions(3));
-        assertError("variation data -1 does not exist, there are 3", () -> store.defaultScalars(-1));
+        assertError("variation data -1 does not exist, there are 3", () -> store.defaultScalars().get(-1));
     }
 
     @ParameterizedTest
@@ -47,8 +48,60 @@ class ItemVariationStoreTest {
         assertArrayEquals(new double[] { 0 }, scalars(2, 0, 1, 1, start, peak, end));
     }
 
+    /** The scalar rises from the start to the peak and falls to the end, where it is 0 already. */
+    @ParameterizedTest
+    @CsvSource({
+            "0, 1, 1, 0.25, 0.25", "0, 1, 1, 1, 1", "0, 1, 1, -0.5, 0", "-1, -1, 0, -0.25, 0.25", "-1, -1, 0, 1, 0",
+            "0, 0.5, 1, 0.125, 0.25", "0, 0.5, 1, 0.5, 1", "0, 0.5, 1, 0.625, 0.75", "0, 0.5, 1, 1, 0",
+            "0.25, 0.5, 0.75, 0.25, 0", "0.25, 0.5, 0.75, 0.75, 0", "-1, -0.5, -0.25, -0.75, 0.5",
+            // The peak counts even if it is the start or the end.
+            "0.5, 0.5, 1, 0.5, 1", "0.5, 0.5, 1, 0.25, 0", "0, 0.5, 0.5, 0.5, 1", "0.5, 0.5, 0.5, 0.5, 1",
+            // The smallest steps
+            "0, 0.00006103515625, 1, 0.00006103515625, 1", "0, 1, 1, 0.00006103515625, 0.00006103515625",
+            // Ignored axes
+            "0, 0, 1, 0.5, 1", "-1, 0.5, 1, -0.75, 1", "1, 0.5, 1, 0.25, 1", "0, 1, 0.5, 0.75, 1",
+    })
+    void regionsAreInterpolated(double start, double peak, double end, double coordinate, double scalar)
+            throws FontFormatException {
+        ItemVariationStore store = read(Cff2Builder.store(1, new double[][] { { start, peak, end } }, new int[] { 0 }));
+        assertArrayEquals(new double[] { scalar }, store.scalars(coordinates(coordinate)).get(0));
+        assertArrayEquals(store.defaultScalars().get(0), store.scalars(coordinates(0)).get(0));
+    }
+
+    @Test
+    void scalarsOfAllAxesAreMultiplied() throws FontFormatException {
+        double[][] regions = {
+                { 0, 1, 1, 0, 0, 0, 0, 0, 0 }, { 0, 1, 1, -1, -1, 0, 0, 0, 0 }, { 0, 1, 1, -1, -1, 0, 0, 0.5, 1 },
+        };
+        ItemVariationStore store = read(Cff2Builder.store(3, regions, new int[] { 2, 0, 1, 0 }));
+        RegionScalars scalars = store.scalars(coordinates(0.5, -0.25, 0.75));
+        assertArrayEquals(new double[] { 0.0625, 0.5, 0.125, 0.5 }, scalars.get(0));
+        assertArrayEquals(new double[] { 0, 0.5, 0.125, 0.5 },
+                store.scalars(coordinates(0.5, -0.25, -0.75)).get(0));
+        assertArrayEquals(new double[] { 0, 0, 0, 0 }, store.scalars(coordinates(0, -1, 0.5)).get(0));
+
+        // Neither other positions nor callers can change a result.
+        scalars.get(0)[0] = 9;
+        assertArrayEquals(new double[] { 0.0625, 0.5, 0.125, 0.5 }, scalars.get(0));
+        assertError("variation data 1 does not exist, there are 1", () -> scalars.get(1));
+    }
+
+    @Test
+    void otherPositionsNeedTheSameNumberOfAxes() throws FontFormatException {
+        ItemVariationStore store = read(Cff2Builder.store(1, REGIONS, new int[] { 0, 1, 2 }));
+        for (NormalizedCoordinates other : List.of(coordinates(), coordinates(0, 0))) {
+            assertSame(store.defaultScalars(), store.scalars(other));
+        }
+        assertError("there are regions for 1 axes, but the font has 2", () -> store.scalars(coordinates(1, 0)));
+    }
+
+    static NormalizedCoordinates coordinates(double... values) {
+        return new NormalizedCoordinates(
+                Arrays.stream(values).mapToInt(value -> (int) (value * NormalizedCoordinates.ONE)).toArray());
+    }
+
     private static double[] scalars(int axisCount, double... region) throws FontFormatException {
-        return read(Cff2Builder.store(axisCount, new double[][] { region }, new int[] { 0 })).defaultScalars(0);
+        return read(Cff2Builder.store(axisCount, new double[][] { region }, new int[] { 0 })).defaultScalars().get(0);
     }
 
     @Test
@@ -103,7 +156,7 @@ class ItemVariationStoreTest {
         ItemVariationStore store = read(Cff2Builder.store(10_000, new double[][] { new double[30_000] }, list));
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
             for (int i = 0; i < 100; i++) {
-                assertEquals(1, store.defaultScalars(0)[0xFFFE]);
+                assertEquals(1, store.defaultScalars().get(0)[0xFFFE]);
             }
         });
     }
@@ -132,8 +185,13 @@ class ItemVariationStoreTest {
             try {
                 ItemVariationStore store = read(damaged);
                 accepted++;
-                store.defaultScalars(0);
-                store.defaultScalars(1);
+                store.defaultScalars().get(0);
+                store.defaultScalars().get(1);
+                if (store.axisCount() == 1) {
+                    for (double scalar : store.scalars(coordinates(0.3)).get(0)) {
+                        assertTrue(scalar >= 0 && scalar <= 1);
+                    }
+                }
             } catch (FontFormatException _) {
                 // expected for most of them
             }

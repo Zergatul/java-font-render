@@ -1,12 +1,14 @@
 package com.zergatul.font.ttf;
 
+import java.util.function.IntUnaryOperator;
+
 /**
  * Item variation store, as far as {@code CFF2} uses it. It defines regions of the design space, and lists of the
  * regions to which the deltas of a value apply. The deltas themselves are in the dictionaries and charstrings of the
  * font, so the ones that the store can contain for other tables are not read.
  *
- * <p>Only the default instance is supported, where the normalized coordinates of all axes are 0. Almost all regions do
- * not affect it, but some do, such as one whose peak is 0 for all axes.
+ * <p>At each position in the design space, a region has a scalar, which is the factor for its deltas. Almost all of
+ * them are 0 in the default instance, but some are not, such as that of a region whose peak is 0 for all axes.
  *
  * <p>The regions are checked up front. The lists are checked on every access, so a malformed one does not affect
  * others.
@@ -16,15 +18,20 @@ final class ItemVariationStore {
     private static final int HEADER_LENGTH = 8;
 
     private final FontReader store;
+    private final FontReader regions;
     private final int axisCount;
+    private final int regionCount;
     private final int dataCount;
-    private final double[] defaultScalars; // of all regions
+    private final RegionScalars defaultScalars;
 
-    private ItemVariationStore(FontReader store, int axisCount, int dataCount, double[] defaultScalars) {
+    private ItemVariationStore(FontReader store, FontReader regions, int axisCount, int regionCount, int dataCount)
+            throws FontFormatException {
         this.store = store;
+        this.regions = regions;
         this.axisCount = axisCount;
+        this.regionCount = regionCount;
         this.dataCount = dataCount;
-        this.defaultScalars = defaultScalars;
+        defaultScalars = calculateScalars(_ -> 0);
     }
 
     /** Reads the store from a reader positioned at its start, to which its offsets are relative. */
@@ -46,39 +53,16 @@ final class ItemVariationStore {
             throw list.error(2, "invalid number of regions " + regionCount);
         }
         FontReader regions = list.readSlice(regionCount * (axisCount * 6L), "variation regions");
-        double[] defaultScalars = new double[regionCount];
-        for (int i = 0; i < regionCount; i++) {
-            defaultScalars[i] = readDefaultScalar(regions, axisCount);
-        }
-        return new ItemVariationStore(store, axisCount, dataCount, defaultScalars);
+        return new ItemVariationStore(store, regions, axisCount, regionCount, dataCount);
     }
 
-    /**
-     * Returns the factor for the deltas of a region. In general, it is the product of a factor for each axis. At the
-     * default position, this can only be 0 or 1.
-     */
-    private static double readDefaultScalar(FontReader regions, int axisCount) throws FontFormatException {
-        double scalar = 1;
-        for (int i = 0; i < axisCount; i++) {
-            int start = regions.readInt16();
-            int peak = regions.readInt16();
-            int end = regions.readInt16();
-            // The specification requires these axes to be ignored, including those with invalid coordinates.
-            boolean ignored = peak == 0 || start > peak || peak > end || start < 0 && end > 0;
-            if (!ignored) {
-                scalar = 0; // The region is on one side of 0, and can only touch it where its effect ends.
-            }
-        }
-        return scalar;
-    }
-
-    /** Returns the number of axes for which regions are defined. It has to match {@code fvar}, which is not checked. */
+    /** Returns the number of axes for which regions are defined. It should match {@code fvar}, see {@link #scalars}. */
     int axisCount() {
         return axisCount;
     }
 
     int regionCount() {
-        return defaultScalars.length;
+        return regionCount;
     }
 
     /** Returns the number of lists of regions. */
@@ -115,17 +99,60 @@ final class ItemVariationStore {
         return regions;
     }
 
+    /** Returns the scalars of the default instance, which do not depend on the number of axes. */
+    RegionScalars defaultScalars() {
+        return defaultScalars;
+    }
+
     /**
-     * Returns the factors for consecutive deltas of a value in the default instance.
+     * Returns the scalars at a position in the design space. The cost depends on the number of regions, so keep the
+     * result.
      *
-     * @param index see {@link #regions}
+     * @throws FontFormatException if the font has another number of axes than the store. The regions have no meaning
+     *                             then, except for the default instance.
      */
-    double[] defaultScalars(int index) throws FontFormatException {
-        int[] regions = regions(index);
-        double[] scalars = new double[regions.length];
-        for (int i = 0; i < scalars.length; i++) {
-            scalars[i] = defaultScalars[regions[i]];
+    RegionScalars scalars(NormalizedCoordinates coordinates) throws FontFormatException {
+        if (coordinates.isDefault()) {
+            return defaultScalars;
         }
-        return scalars;
+        if (coordinates.axisCount() != axisCount) {
+            throw store.error("there are regions for " + axisCount + " axes, but the font has "
+                    + coordinates.axisCount());
+        }
+        return calculateScalars(coordinates::fixedValue);
+    }
+
+    /** @param coordinates 2.14 number for the index of an axis */
+    private RegionScalars calculateScalars(IntUnaryOperator coordinates) throws FontFormatException {
+        FontReader reader = regions.sliceFrom(0, "variation regions");
+        double[] scalars = new double[regionCount];
+        for (int i = 0; i < regionCount; i++) {
+            scalars[i] = 1;
+            for (int axis = 0; axis < axisCount; axis++) {
+                scalars[i] *= axisScalar(
+                        reader.readInt16(), reader.readInt16(), reader.readInt16(), coordinates.applyAsInt(axis));
+            }
+        }
+        return new RegionScalars(this, scalars);
+    }
+
+    /**
+     * Returns the factor of a single axis, as defined by the algorithm for the interpolation of instance values. All
+     * arguments are 2.14 numbers, whose differences are exact. The specification does not ask for rounded quotients.
+     */
+    private static double axisScalar(int start, int peak, int end, int coordinate) {
+        // The specification requires these axes to be ignored, including those with invalid coordinates.
+        if (peak == 0 || start > peak || peak > end || start < 0 && end > 0) {
+            return 1;
+        }
+        if (coordinate == peak) { // This can also be the start or the end.
+            return 1;
+        }
+        if (coordinate <= start || coordinate >= end) {
+            return 0;
+        }
+        return coordinate < peak
+                ? (coordinate - start) / (double) (peak - start)
+                : (end - coordinate) / (double) (end - peak);
     }
 }

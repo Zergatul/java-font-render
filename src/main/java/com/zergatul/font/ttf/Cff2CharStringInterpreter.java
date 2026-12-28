@@ -1,7 +1,7 @@
 package com.zergatul.font.ttf;
 
 /**
- * Runs the charstring of a glyph in a {@code CFF2} table and returns the outline of the default instance.
+ * Runs the charstring of a glyph in a {@code CFF2} table and returns the outline of one instance.
  *
  * <p>These charstrings have no width, and neither they nor their subroutines have an operator at the end. In addition to
  * the shared operators, there are {@code vsindex}, which selects a list of variation regions, and {@code blend}, which
@@ -15,14 +15,14 @@ final class Cff2CharStringInterpreter extends CharStringInterpreter {
     private static final int MAX_LENGTH = 65535;
 
     private final Cff2FontDict dict;
-    private final ItemVariationStore store; // null if the font has none
+    private final RegionScalars regions; // null if the font has no variation store
     private double[] scalars; // for the deltas of each value, once they are known
 
     private Cff2CharStringInterpreter(FontReader charString, CffSubrs globalSubrs, Cff2FontDict dict,
-                                      ItemVariationStore store) {
+                                      RegionScalars regions) {
         super(charString, globalSubrs, dict.localSubrs(), Cff2Blend.MAX_OPERANDS, Integer.MAX_VALUE);
         this.dict = dict;
-        this.store = store;
+        this.regions = regions;
     }
 
     /**
@@ -30,15 +30,16 @@ final class Cff2CharStringInterpreter extends CharStringInterpreter {
      *
      * @param charString reader at the start of the charstring, which is bounded to it
      * @param dict       font dictionary of this glyph, with its local subroutines
-     * @param store      variation store of the font, or null if it has none
+     * @param regions    scalars of all variation regions, which select the instance, or null if the font has no
+     *                   variation store
      * @throws FontFormatException if the charstring is malformed or exceeds a limit
      */
     static CharStringOutline interpret(FontReader charString, CffSubrs globalSubrs, Cff2FontDict dict,
-                                       ItemVariationStore store) throws FontFormatException {
+                                       RegionScalars regions) throws FontFormatException {
         if (charString.length() > MAX_LENGTH) {
             throw charString.error("length " + charString.length() + " exceeds the limit of " + MAX_LENGTH + " bytes");
         }
-        return new Cff2CharStringInterpreter(charString, globalSubrs, dict, store).run();
+        return new Cff2CharStringInterpreter(charString, globalSubrs, dict, regions).run();
     }
 
     @Override
@@ -87,7 +88,7 @@ final class Cff2CharStringInterpreter extends CharStringInterpreter {
 
     private double[] scalars(int vsindex) throws FontFormatException {
         try {
-            return Cff2Blend.scalars(store, vsindex);
+            return Cff2Blend.scalars(regions, vsindex);
         } catch (FontFormatException e) {
             throw error(e.getMessage());
         }

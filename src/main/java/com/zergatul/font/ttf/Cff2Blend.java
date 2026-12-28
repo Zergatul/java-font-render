@@ -8,12 +8,17 @@ final class Cff2Blend {
 
     private Cff2Blend() {}
 
-    /** Returns the factors for the deltas of a value, where fonts without variations have none. */
-    static double[] scalars(ItemVariationStore store, int vsindex) throws FontFormatException {
-        if (store == null) {
+    /**
+     * Returns the factors for the deltas of a value.
+     *
+     * @param regions scalars of all regions, or null if the font has no variation store
+     * @param vsindex list of regions to which the deltas apply
+     */
+    static double[] scalars(RegionScalars regions, int vsindex) throws FontFormatException {
+        if (regions == null) {
             throw new FontFormatException("the font has no variation store");
         }
-        return store.defaultScalars(vsindex);
+        return regions.get(vsindex);
     }
 
     /**

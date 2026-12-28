@@ -9,8 +9,7 @@ import java.util.Optional;
  * operators does not matter, so unknown ones are accepted. If an operator is repeated, the last one counts, as in
  * FreeType and fontTools.
  *
- * <p>In a Private DICT of version 2, {@code blend} is applied while reading, so the values are those of the default
- * instance.
+ * <p>In a Private DICT of version 2, {@code blend} is applied while reading, so the values are those of one instance.
  */
 final class CffDict {
 
@@ -67,13 +66,13 @@ final class CffDict {
     /**
      * Reads a Private DICT of version 2.
      *
-     * @param store variation store of the font, or null if it has none
+     * @param regions scalars of all variation regions, or null if the font has no variation store
      */
-    static CffDict readCff2Private(FontReader reader, ItemVariationStore store) throws FontFormatException {
-        return read(reader, Kind.CFF2_PRIVATE, store);
+    static CffDict readCff2Private(FontReader reader, RegionScalars regions) throws FontFormatException {
+        return read(reader, Kind.CFF2_PRIVATE, regions);
     }
 
-    private static CffDict read(FontReader reader, Kind kind, ItemVariationStore store) throws FontFormatException {
+    private static CffDict read(FontReader reader, Kind kind, RegionScalars regions) throws FontFormatException {
         if (reader.length() > MAX_LENGTH) {
             throw reader.error("length " + reader.length() + " exceeds the limit of " + MAX_LENGTH + " bytes");
         }
@@ -94,7 +93,7 @@ final class CffDict {
                         throw reader.error(offset, "blend must have operands");
                     }
                     try {
-                        scalars = scalars == null ? Cff2Blend.scalars(store, dict.vsindex()) : scalars;
+                        scalars = scalars == null ? Cff2Blend.scalars(regions, dict.vsindex()) : scalars;
                         count = Cff2Blend.apply(operands, count - 1, operands[count - 1], scalars);
                     } catch (FontFormatException e) {
                         throw reader.error(offset, "blend: " + e.getMessage());

@@ -14,8 +14,10 @@ import java.util.function.ObjIntConsumer;
  *
  * <p>Outlines come from {@code glyf}, {@code CFF} or {@code CFF2}. If one of the latter two is malformed or not
  * supported, the face still provides everything else, see {@link #checkOutlines}. An application that can read the
- * outlines in another way can supply them, see {@link #withOutlines}. Variable fonts are used at their default
- * settings, although {@link #variations} describes the others.
+ * outlines in another way can supply them, see {@link #withOutlines}.
+ *
+ * <p>Variable fonts are used at their default settings. {@link #variations} describes the others, and
+ * {@link #instance(VariationSettings)} provides the outlines of single glyphs for them.
  */
 final class FontFace {
 
@@ -25,6 +27,7 @@ final class FontFace {
     private final int numGlyphs;
     private final OutlineFormat outlineFormat;
     private final Optional<GlyfTable> glyf; // only for TrueType outlines
+    private final boolean hasGvar; // TrueType outlines vary, which is not supported
     private final Optional<CharStringTable> charStrings; // for CFF and CFF2, unless malformed or not supported
     private final Optional<String> outlineProblem; // why the font itself cannot supply outlines
     private final Optional<OutlineProvider> provider; // never for TrueType outlines, replaces those of the font
@@ -39,6 +42,7 @@ final class FontFace {
     private final LineMetrics lineMetrics;
     private final Optional<String> fullName;
     private final Optional<FontVariations> variations;
+    private final Optional<String> variationProblem; // why there are axes, but no usable ones
 
     private FontFace(TableDirectory directory) throws FontFormatException {
         HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
@@ -68,6 +72,7 @@ final class FontFace {
             charStrings = Optional.empty();
             outlineProblem = Optional.empty();
         }
+        hasGvar = directory.find("gvar").isPresent();
         provider = Optional.empty();
         cmap = optional(() -> CmapTable.read(directory.open(CmapTable.TAG), maxp));
         Optional<HheaTable> hhea = optional(() -> HheaTable.read(directory.open(HheaTable.TAG)));
@@ -89,7 +94,15 @@ final class FontFace {
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
         Optional<NameTable> names = optional(() -> NameTable.read(directory.open(NameTable.TAG)));
         fullName = names.flatMap(NameTable::fullName);
-        variations = optional(() -> FontVariations.read(directory, names));
+        FontVariations designSpace = null;
+        String problem = null;
+        try {
+            designSpace = FvarTable.hasAxes(directory) ? FontVariations.read(directory, names) : null;
+        } catch (FontFormatException e) {
+            problem = e.getMessage(); // The default instance does not need them.
+        }
+        variations = Optional.ofNullable(designSpace);
+        variationProblem = Optional.ofNullable(problem);
     }
 
     private FontFace(FontFace face, OutlineProvider provider) {
@@ -97,6 +110,7 @@ final class FontFace {
         numGlyphs = face.numGlyphs;
         outlineFormat = face.outlineFormat;
         glyf = face.glyf;
+        hasGvar = face.hasGvar;
         charStrings = face.charStrings;
         outlineProblem = face.outlineProblem;
         this.provider = Optional.of(provider);
@@ -111,6 +125,7 @@ final class FontFace {
         lineMetrics = face.lineMetrics;
         fullName = face.fullName;
         variations = face.variations;
+        variationProblem = face.variationProblem;
     }
 
     static FontFace read(TableDirectory directory) throws FontFormatException {
@@ -157,10 +172,61 @@ final class FontFace {
 
     /**
      * Returns the axes and named instances of a variable font, or empty if the font is not variable or has no usable
-     * {@code fvar} table. So far, they do not affect anything else, and the face always uses the default instance.
+     * {@code fvar} table. The face itself always uses the default instance, see {@link #instance(VariationSettings)}
+     * for others.
      */
     Optional<FontVariations> variations() {
         return variations;
+    }
+
+    /**
+     * Returns the outlines for the selected values. They are limited to the range of their axis and ignored for axes
+     * that the font does not have, as in {@link FontVariations#normalize}. A font without {@code fvar}, or whose table
+     * has no axes, is not variable and ignores all of them.
+     *
+     * @throws FontFormatException if the axes or their mapping are malformed or not supported, but values are selected,
+     *                             or for the same reasons as {@link #instance(NormalizedCoordinates)}
+     */
+    FontInstance instance(VariationSettings settings) throws FontFormatException {
+        if (variationProblem.isPresent() && !settings.values().isEmpty()) {
+            throw new FontFormatException(variationProblem.get());
+        }
+        return instance(variations.isPresent()
+                ? variations.get().normalize(settings) : new NormalizedCoordinates());
+    }
+
+    /**
+     * Returns the outlines at a position in the design space, for example that of a
+     * {@linkplain FontVariations#normalizeInstance named instance}.
+     *
+     * <p>At the default position, they are those of the face. {@code CFF2} supports all others. The outlines of
+     * {@code CFF}, of {@code glyf} without {@code gvar} and of {@code CFF2} without a variation store never vary, so
+     * they are the same everywhere.
+     *
+     * @param coordinates coordinates that were calculated for this font. If it is not variable, there are none.
+     * @throws FontFormatException      for the same reasons as {@link #checkOutlines}, or if the position is not the
+     *                                  default one, and the outlines come from a {@link #withOutlines provider}, vary
+     *                                  through {@code gvar}, or are for another number of axes than {@code fvar}
+     * @throws IllegalArgumentException if the coordinates are for another number of axes than the font has
+     */
+    FontInstance instance(NormalizedCoordinates coordinates) throws FontFormatException {
+        int axisCount = variations.map(designSpace -> designSpace.axes().size()).orElse(0);
+        if (coordinates.axisCount() != axisCount) {
+            throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
+                    + " axes, but the font has " + axisCount);
+        }
+        checkOutlines();
+        if (coordinates.isDefault()) {
+            return new FontInstance(this, coordinates, Optional.empty());
+        }
+        if (provider.isPresent()) {
+            throw new FontFormatException("the application only provides outlines of the default instance");
+        }
+        if (glyf.isPresent() && hasGvar) {
+            throw new FontFormatException("variations of TrueType outlines ('gvar') are not supported");
+        }
+        return new FontInstance(this, coordinates, charStrings.orElse(null) instanceof Cff2Table table
+                ? Optional.of(table.instance(coordinates)) : Optional.empty());
     }
 
     /** Tells whether the font has a supported Unicode mapping. Without one, every character maps to glyph 0. */
@@ -240,7 +306,10 @@ final class FontFace {
         return Optional.of(hmtx.get().metrics(metricsGlyphId));
     }
 
-    /** Returns the metrics that apply to an outline of this face, or empty if the font has no usable ones. */
+    /**
+     * Returns the metrics that apply to an outline of this face, or empty if the font has no usable ones. They are
+     * always those of the default instance, even if the outline is from another {@link FontInstance}.
+     */
     Optional<GlyphMetrics> metrics(FaceOutline outline) {
         return hmtx.map(table -> table.metrics(outline.metricsGlyphId()));
     }

@@ -28,17 +28,21 @@ record FvarTable(List<VariationAxis> axes, List<NamedInstance> instances) {
     private static final int TYPOGRAPHIC_SUBFAMILY = 17;
     private static final int NO_NAME = 0xFFFF;
 
+    private static void readVersion(FontReader table) throws FontFormatException {
+        int majorVersion = table.readUInt16();
+        int minorVersion = table.readUInt16();
+        if (majorVersion != 1) { // Minor versions are backward compatible.
+            throw table.error(0, "unsupported version " + majorVersion + "." + minorVersion);
+        }
+    }
+
     /**
      * Reads the table from a reader positioned at its start.
      *
      * @param names preferred name for each ID, see {@link NameTable#findAll}
      */
     static FvarTable read(FontReader table, Map<Integer, String> names) throws FontFormatException {
-        int majorVersion = table.readUInt16();
-        int minorVersion = table.readUInt16();
-        if (majorVersion != 1) { // Minor versions are backward compatible.
-            throw table.error(0, "unsupported version " + majorVersion + "." + minorVersion);
-        }
+        readVersion(table);
         int axesOffset = table.readUInt16();
         table.skip(2); // reserved
         int axisCount = table.readUInt16();
@@ -72,6 +76,21 @@ record FvarTable(List<VariationAxis> axes, List<NamedInstance> instances) {
                     instanceRecords.readSlice(instanceSize, "named instance " + i), axisCount, names));
         }
         return new FvarTable(List.copyOf(axes), List.copyOf(instances));
+    }
+
+    /**
+     * Tells whether a font declares any axes. The specification requires that all others are not treated as variable.
+     *
+     * @throws FontFormatException if the header is truncated or its version is not supported
+     */
+    static boolean hasAxes(TableDirectory directory) throws FontFormatException {
+        if (directory.find(TAG).isEmpty()) {
+            return false;
+        }
+        FontReader header = directory.open(TAG).readSlice(HEADER_SIZE, "fvar header");
+        readVersion(header); // Only version 1 defines an axis count at this offset.
+        header.seek(8);
+        return header.readUInt16() > 0;
     }
 
     private static VariationAxis readAxis(FontReader record, Map<Integer, String> names) throws FontFormatException {

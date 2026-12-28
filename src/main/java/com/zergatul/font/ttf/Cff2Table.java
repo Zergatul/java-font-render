@@ -6,8 +6,9 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * The {@code CFF2} table. Charstrings are available as raw data and as outlines of the default instance, for which they
- * are interpreted on every request. Other positions in the design space are not supported.
+ * The {@code CFF2} table at one position in the design space of the font, which is that of the default instance unless
+ * {@link #instance} selects another one. Charstrings are available as raw data and as outlines, for which they are
+ * interpreted on every request.
  *
  * <p>Everything here is in the units of the charstrings. {@link FontFace} returns outlines in font units instead, see
  * {@link CffGlyphOutline}.
@@ -28,6 +29,8 @@ final class Cff2Table implements CharStringTable {
     private final ItemVariationStore store; // null if the font has none
     private final CffIndex fontDicts;
     private final FdSelect selection; // null if the only font dictionary applies to all glyphs
+    private final RegionScalars scalars; // the only thing that depends on the position, null without a store
+    private final Cff2Table defaultInstance; // can be this one
     // Many font dictionaries can refer to the same or overlapping Private DICT bytes. Keeping every decoded
     // copy alive could require several GB even for a small font. Allow the VM to reclaim unused dictionaries.
     private final AtomicReferenceArray<SoftReference<Cff2FontDict>> parsedFontDicts;
@@ -44,6 +47,8 @@ final class Cff2Table implements CharStringTable {
         }
         store = topDict.has(CffDict.VARIATION_STORE)
                 ? readStore(offsets.open(topDict, CffDict.VARIATION_STORE)) : null;
+        scalars = store == null ? null : store.defaultScalars();
+        defaultInstance = this;
         fontDicts = CffIndex.readCff2(offsets.open(topDict, CffDict.FD_ARRAY), "Font DICT INDEX");
         if (fontDicts.count() == 0 || fontDicts.count() > MAX_FONT_DICTS) {
             throw offsets.table().error("invalid number of font dictionaries " + fontDicts.count());
@@ -52,6 +57,19 @@ final class Cff2Table implements CharStringTable {
         // It is not necessary for a single font dictionary, but some fonts have it nevertheless.
         selection = fontDicts.count() > 1 || topDict.has(CffDict.FD_SELECT)
                 ? FdSelect.read(offsets.open(topDict, CffDict.FD_SELECT), numGlyphs, fontDicts.count(), true) : null;
+    }
+
+    private Cff2Table(Cff2Table defaultInstance, RegionScalars scalars) {
+        this.defaultInstance = defaultInstance;
+        this.scalars = scalars;
+        offsets = defaultInstance.offsets;
+        fontMatrix = defaultInstance.fontMatrix;
+        charStrings = defaultInstance.charStrings;
+        globalSubrs = defaultInstance.globalSubrs;
+        store = defaultInstance.store;
+        fontDicts = defaultInstance.fontDicts;
+        selection = defaultInstance.selection;
+        parsedFontDicts = new AtomicReferenceArray<>(fontDicts.count()); // Their values can vary.
     }
 
     /**
@@ -100,6 +118,19 @@ final class Cff2Table implements CharStringTable {
         return ItemVariationStore.read(reader.readSlice(available, "item variation store"));
     }
 
+    /**
+     * Returns the same table at another position in the design space. It shares the parsed structure, but neither of
+     * them affects the other. Without a variation store, nothing varies, and the position does not matter.
+     *
+     * @param coordinates position for the axes of the font, regardless of that of this table
+     * @throws FontFormatException if the variation store is for another number of axes. The default instance can be
+     *                             used nevertheless.
+     */
+    Cff2Table instance(NormalizedCoordinates coordinates) throws FontFormatException {
+        return store == null || coordinates.isDefault()
+                ? defaultInstance : new Cff2Table(defaultInstance, store.scalars(coordinates));
+    }
+
     @Override
     public int numGlyphs() {
         return charStrings.count();
@@ -145,7 +176,10 @@ final class Cff2Table implements CharStringTable {
      */
     Cff2FontDict fontDict(int glyphId) throws FontFormatException {
         Objects.checkIndex(glyphId, numGlyphs());
-        int index = selection == null ? 0 : selection.get(glyphId);
+        return cachedFontDict(selection == null ? 0 : selection.get(glyphId));
+    }
+
+    private Cff2FontDict cachedFontDict(int index) throws FontFormatException {
         SoftReference<Cff2FontDict> entry = parsedFontDicts.get(index);
         Cff2FontDict cached = entry == null ? null : entry.get();
         if (cached != null) {
@@ -169,7 +203,12 @@ final class Cff2Table implements CharStringTable {
 
     private Cff2FontDict readFontDict(int index) throws FontFormatException {
         CffDict fontDict = CffDict.readCff2(fontDicts.get(index));
-        CffDict privateDict = CffDict.readCff2Private(offsets.openPrivate(fontDict), store);
+        CffDict privateDict = CffDict.readCff2Private(offsets.openPrivate(fontDict), scalars);
+        if (defaultInstance != this) {
+            // Only values can vary. Even a font that blends the offset of its subroutines cannot move them.
+            Cff2FontDict shared = defaultInstance.cachedFontDict(index);
+            return new Cff2FontDict(privateDict, shared.vsindex(), shared.localSubrs());
+        }
         Optional<FontReader> subrs = offsets.openLocalSubrs(fontDict, privateDict);
         CffSubrs localSubrs = subrs.isPresent()
                 ? new CffSubrs(CffIndex.readCff2(subrs.get(), "Local Subr INDEX")) : CffSubrs.NONE;
@@ -179,7 +218,7 @@ final class Cff2Table implements CharStringTable {
     /**
      * Interprets the charstring of a glyph. A problem with it does not affect any others.
      *
-     * @return the outline of the default instance in units of the charstring, without a width. The
+     * @return the outline of this instance in units of the charstring, without a width. The
      *         {@linkplain #fontMatrix() matrix} is not applied.
      * @throws FontFormatException       if the charstring, its font dictionary or a subroutine that it uses is
      *                                   malformed
@@ -187,6 +226,6 @@ final class Cff2Table implements CharStringTable {
      */
     @Override
     public CharStringOutline outline(int glyphId) throws FontFormatException {
-        return Cff2CharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId), store);
+        return Cff2CharStringInterpreter.interpret(charString(glyphId), globalSubrs, fontDict(glyphId), scalars);
     }
 }

@@ -10,6 +10,7 @@ import java.util.Random;
 import java.util.stream.IntStream;
 
 import static com.zergatul.font.ttf.CharStrings.encode;
+import static com.zergatul.font.ttf.ItemVariationStoreTest.coordinates;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Tests what is different in CFF2. {@link CharStringInterpreterTest} covers the shared operators. */
@@ -111,6 +112,42 @@ class Cff2CharStringInterpreterTest {
         assertPath("M 7 0 Z", "-107 callsubr 5 0 -106 callsubr hmoveto", "1 vsindex", "2 1 blend");
     }
 
+    /** Deltas are for the lists of {@link #STORE}, whose regions reach their peaks at 1 and -1, or apply everywhere. */
+    @Test
+    void positionsSelectTheEffectOfDeltas() throws FontFormatException {
+        assertPathAt(1, "M 105 0 Z", "5 100 -200 1 blend hmoveto");
+        assertPathAt(0.25, "M 30 0 Z", "5 100 -200 1 blend hmoveto");
+        assertPathAt(-1, "M -195 0 Z", "5 100 -200 1 blend hmoveto");
+        assertPathAt(-0.25, "M -45 0 Z", "5 100 -200 1 blend hmoveto");
+        assertPathAt(-0.25, "M 7 0 Z", "1 vsindex 5 100 2 1 blend hmoveto");
+        assertPathAt(0.5, "M 57 0 Z", "1 vsindex 5 100 2 1 blend hmoveto");
+        assertPathAt(0.5, "M 5 0 Z", "2 vsindex 5 1 blend hmoveto");
+        // Several values, results that are not integers, and values of other operands
+        assertPathAt(0.25, "M 1.25 2.5 L 5.25 8.5 Z", "1 2 1 9 2 9 2 blend rmoveto 4 5 4 9 1 blend rlineto");
+        // Results can be the deltas of others.
+        assertPathAt(0.5, "M 25 0 Z", "5 20 40 0 1 blend 0 1 blend hmoveto");
+    }
+
+    /** The deltas and the operator can be in different subroutines, and so can the selection of the list. */
+    @Test
+    void subroutinesBlendAtTheSamePosition() throws FontFormatException {
+        for (double coordinate : new double[] { 0, 0.5, 1 }) {
+            assertPathAt(coordinate, "M " + (long) (7 + 10 * coordinate) + " 0 Z",
+                    "-107 callsubr 5 -106 callsubr hmoveto", "1 vsindex", "10 2 -105 callsubr", "1 blend");
+        }
+    }
+
+    /** A problem that only exists at some positions does not affect others. */
+    @Test
+    void resultsAreCheckedAtEveryPosition() throws FontFormatException {
+        Cff2Table table = read(new Cff2Builder(encode("32000 1000 0 1 blend hmoveto")).store(STORE));
+        assertEquals("M 32500 0 Z", CharStrings.Path.of(table.instance(coordinates(0.5)).outline(0)).toString());
+        Cff2Table last = table.instance(coordinates(1));
+        assertTrue(assertThrows(FontFormatException.class, () -> last.outline(0)).getMessage()
+                .contains("result 33000.0 is out of range"));
+        assertEquals("M 32000 0 Z", CharStrings.Path.of(table.outline(0)).toString());
+    }
+
     @Test
     void rejectsInvalidBlends() {
         assertError("operator 16: invalid number of operands, there are 0", "blend");
@@ -187,6 +224,8 @@ class Cff2CharStringInterpreterTest {
     void randomDataCausesNoOtherExceptions() throws FontFormatException {
         Random random = new Random(37);
         ItemVariationStore store = ItemVariationStore.read(new FontReader(STORE));
+        RegionScalars regions = store.defaultScalars();
+        RegionScalars other = store.scalars(coordinates(0.3));
         int accepted = 0;
         for (int i = 0; i < 100_000; i++) {
             byte[][] programs = new byte[3][];
@@ -204,7 +243,7 @@ class Cff2CharStringInterpreterTest {
             Cff2FontDict dict = new Cff2FontDict(CffDict.readCff2(new FontReader(new byte[0])), 1, subrs);
             try {
                 CharStringOutline outline = Cff2CharStringInterpreter.interpret(
-                        new FontReader(programs[0]), subrs, dict, store);
+                        new FontReader(programs[0]), subrs, dict, i % 2 == 0 ? regions : other);
                 CharStrings.Path path = CharStrings.Path.of(outline);
                 assertTrue(path.coordinates().stream().allMatch(Double::isFinite));
                 accepted++;
@@ -220,13 +259,23 @@ class Cff2CharStringInterpreterTest {
     }
 
     private static CharStringOutline interpret(String program, String... localSubrs) throws FontFormatException {
+        return table(program, localSubrs).outline(0);
+    }
+
+    private static Cff2Table table(String program, String... localSubrs) throws FontFormatException {
         byte[][] subrs = Arrays.stream(localSubrs).map(CharStrings::encode).toArray(byte[][]::new);
         return read(new Cff2Builder(encode(program)).offsetSize(3).store(STORE)
-                .fonts(null, new Cff2Builder.Font().subrs(subrs))).outline(0);
+                .fonts(null, new Cff2Builder.Font().subrs(subrs)));
     }
 
     private static void assertPath(String expected, String program, String... localSubrs) throws FontFormatException {
         assertEquals(expected, CharStrings.Path.of(interpret(program, localSubrs)).toString());
+    }
+
+    private static void assertPathAt(double coordinate, String expected, String program, String... localSubrs)
+            throws FontFormatException {
+        Cff2Table table = table(program, localSubrs).instance(coordinates(coordinate));
+        assertEquals(expected, CharStrings.Path.of(table.outline(0)).toString());
     }
 
     private static void assertError(String message, String program, String... localSubrs) {
