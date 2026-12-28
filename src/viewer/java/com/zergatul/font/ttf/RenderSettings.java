@@ -13,10 +13,12 @@ package com.zergatul.font.ttf;
  * @param substitutions  substitutions of a line, which do not affect a single glyph
  * @param marks          positions of the marks of a line, which do not affect a single glyph
  * @param coloring       colors, and whether color layers are used
+ * @param fallbackStrategy how the fallback font of a line is used, which does not affect a single glyph
  */
 record RenderSettings(
         int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
-        Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring) {
+        Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring,
+        FallbackStrategy fallbackStrategy) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
@@ -48,9 +50,18 @@ record RenderSettings(
                 MarkPositioning.NONE, coloring);
     }
 
+    /** Creates parameters that select the font for each character on its own. */
+    RenderSettings(
+            int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+            Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                FallbackStrategy.CHARACTER);
+    }
+
     RenderSettings withColoring(Coloring coloring) {
         return new RenderSettings(
-                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring);
+                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                fallbackStrategy);
     }
 
     /** Resolves the requested origin. */

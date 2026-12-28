@@ -67,7 +67,8 @@ record TextRender(
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
-        FontFallback candidates = fallback.map(font -> FontFallback.of(font.face())).orElse(FontFallback.NONE);
+        FontFallback candidates = fallback.map(font -> FontFallback.of(font.face())).orElse(FontFallback.NONE)
+                .with(settings.fallbackStrategy());
         List<ResolvedRun> runs = ResolvedRun.resolve(face, candidates, text, settings.substitutions(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
         checkOutlines(face, runs);

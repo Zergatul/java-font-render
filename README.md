@@ -296,7 +296,7 @@ The following applies to all substitutions.
 - Each part of an expanded glyph lists all of its characters. A part can become a ligature with another character afterwards. Within a glyph, every character occurs once, in the order of the text. To map a character to its glyphs, look for all glyphs that list it, and do not assume that their characters are disjoint.
 - The selected features in `GPOS` move the resulting glyphs, whether they were substituted or not. `glyph.positioning()` has the values of these features alone. Its advance is separate from `kerning()`, while its placement is already part of `xPlacement()` and `yPlacement()`.
 - A lookup can skip a mark between characters of a ligature. The mark keeps its own glyph and index after the ligature.
-- Fonts and variation sequences are resolved first, for each character on its own. Substitutions then apply within each run, so glyphs of different fonts never form a ligature, are never the context of each other and are not attached to each other. A fallback font uses its own substitutions. Each run reports the substitutions applied and whether it exceeded any of the limits described for `GsubSubstitution` (`substitutionLimitReached()`). For `GPOS`, `positioningFeatures()` lists the selected features that the font supports there, and `effectivePositioning()` those that adjusted any glyph of the run.
+- Fonts and variation sequences are resolved first, for each character on its own unless [marks are kept with their base characters](#marks-and-fallback-fonts). Substitutions then apply within each run, so glyphs of different fonts never form a ligature, are never the context of each other and are not attached to each other. A fallback font uses its own substitutions. Each run reports the substitutions applied and whether it exceeded any of the limits described for `GsubSubstitution` (`substitutionLimitReached()`). For `GPOS`, `positioningFeatures()` lists the selected features that the font supports there, and `effectivePositioning()` those that adjusted any glyph of the run.
 - Kerning applies to the result, also between the parts of an expanded glyph. Neither it nor the advance width treats a ligature differently from other glyphs, and the indices of a `PairAdjustment` refer to the glyphs after substitutions.
 - Outlines, metrics and color layers are those of the result. The original glyphs are not even read, so a malformed one does not matter if it is replaced.
 - U+FE0E after any character of a ligature turns off the color layers of the whole ligature. After an expansion, this applies to all parts.
@@ -335,7 +335,7 @@ The choice is independent of kerning and substitutions, and `NONE` is the defaul
 - An attached mark follows its letter horizontally, no matter how that is moved. It follows it vertically only if the lookup that moves the letter comes before the attachment. HarfBuzz does the same. Later adjustments of the mark itself are added.
 - `LEGACY` kerning skips marks without a width, so the letters around them are kerned. In `GPOS`, the lookup flags decide this.
 - Substitutions come first, so the mark is attached to the resulting glyph, such as a small capital. If a character was expanded, the mark belongs to its first part, or to a later one if the lookup lists that part itself. For ligatures, see [below](#marks-in-ligatures).
-- Marks are never attached to a glyph of another font. If the fallback font has the accent but not the letter, or the other way round, the accent is not attached.
+- Marks are never attached to a glyph of another font. If the fallback font has the accent but not the letter, or the other way round, the accent is not attached. If one font has both, the fallback can [use it for both](#marks-and-fallback-fonts).
 - The text is not normalized. "e" and U+0301 stay two glyphs, even if the font has "é". For the best result, compose the text first with `java.text.Normalizer`, and use the attachment for the marks that remain. The order of the marks does not change either.
 - `xPlacement()` and `yPlacement()` include the attachment, and so do ink bounds and masks. A mark can extend beyond the logical bounds.
 
@@ -426,13 +426,40 @@ final class DirectoryFallback implements FontFallback {
 }
 ```
 
-- The primary font always comes first. Each different missing code point is resolved once for each layout, without regard to its neighbors. The first candidate with a glyph other than 0 wins. If there is none, `.notdef` of the primary font appears.
+- The primary font always comes first. By default, each different missing code point is resolved once for each layout, without regard to its neighbors. The first candidate with a glyph other than 0 wins. If there is none, `.notdef` of the primary font appears.
 - Candidates without TrueType outlines, usable horizontal metrics or a supported Unicode mapping are skipped, as if they did not have the character. If the glyph that was found is malformed, the layout fails with a `FontFormatException` instead of trying the next font. This also applies to the primary font.
 - Return the same `FontFace` instance for the same font. Consecutive glyphs of one instance form a run, and `line.runs()` lists the font, kerning source, glyph range and start in pixels of each.
 - All fonts have the same size in pixels per em and share the baseline. Each glyph is scaled by the units per em of its own font. Its apparent size can still differ, because x-heights and symbol sizes are not matched.
 - `Kerning` applies to each run on its own, so `AUTO` can use `GPOS` for one font and the `kern` table for another. Glyphs of different fonts are never kerned with each other, not even across a single glyph of another font. `line.kerning()` is the source for the primary font. The indices of a `PairAdjustment` always refer to the whole line.
 - Line metrics and logical bounds come only from the primary font, so lines keep their height. Taller fallback glyphs extend `inkBounds()`, which covers the ink of all fonts.
-- Every character is resolved separately. A combining mark or part of an emoji sequence can therefore come from another font than its base character. Such a mark is not [attached](#combining-marks). Only a variation selector is resolved together with its character, as described below.
+- By default, every character is resolved separately. A combining mark or part of an emoji sequence can therefore come from another font than its base character. Such a mark is not [attached](#combining-marks). Only a variation selector is always resolved together with its character, as described [below](#variation-selectors).
+
+#### Marks and fallback fonts
+
+Segoe Print Bold has "x", but no combining accents. With Segoe UI as the fallback, only the accent of "x" + U+0301 comes from there, so it is not attached. `FallbackStrategy.COMBINING_SEQUENCE` takes both from Segoe UI instead, because it is the first font with all characters of the sequence.
+
+```java
+FontFallback fallback = FontFallback.of(segoeUi).with(FallbackStrategy.COMBINING_SEQUENCE);
+TextLine line = TextLine.layOut(segoePrint, fallback, "ax\u0302\u0301b", Kerning.NONE, Substitutions.NONE,
+        MarkPositioning.GPOS_STACKED, "latn", "dflt", _ -> {});
+line.runs(); // "a" in Segoe Print, "x" with both accents in Segoe UI, and "b" in Segoe Print
+```
+
+| Strategy | Font |
+| --- | --- |
+| `CHARACTER` | The first one with the character. This is the default. |
+| `COMBINING_SEQUENCE` | The first one with the base character and all marks after it. Without such a font, the same as `CHARACTER` for each of them. |
+
+`with` works for every `FontFallback`, including those that load fonts on demand, and returns a new one.
+
+- A sequence is a base character followed by at least one mark. Marks are the characters of the Unicode categories Mn, Mc and Me, according to the Java runtime. Variation selectors do not count as marks, although they have the category Mn. Every other character can be a base, except for format characters (Cf) and unpaired surrogates. These end a sequence, so a mark after a zero-width joiner is resolved separately, like one at the start of the text.
+- The primary font is used if it has everything, and the fallback is not asked then. This includes any variations with a selector.
+- Otherwise, the candidates for the base character are tried first, followed by those for each mark in the order of the text. They are therefore also requested for characters that the primary font has. If no font covers the sequence, all of these candidates are loaded.
+- Each different code point is requested once for each layout, and its candidates are iterated once and only as far as needed. Each different sequence is searched only once, where repeated marks do not matter. Nothing is kept between layouts.
+- A supported [variation](#variation-selectors) has priority. If the primary font or any candidate for that character supports its variation, a font for the whole sequence has to support it too. Otherwise, either the ordinary glyph or a supported variation is enough.
+- Only the character mapping matters, not whether the font has anchors for the marks. As for single characters, candidates that cannot be used are skipped, and a malformed glyph causes an exception.
+- Moving a base character to a fallback font can make it look different from its neighbors. It can only form ligatures or kern with neighbors in the same font.
+- These are not complete grapheme clusters. Emoji with joiners or skin tones, flags, Hangul syllables and the like are not kept together. The text is not normalized either, so a font that only has "é" does not cover "e" + U+0301. U+034F counts as a mark, although it is invisible.
 
 ### Variation selectors
 
@@ -564,6 +591,7 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - `Glyph advances` marks the pen positions and shows the distances between them in pixels below the line. Orange numbers include kerning, and orange bars show how much it is. Blue bars show the same for the other features, and blue numbers include only those. `Ideal and snapped origins` compares the ideal origins (rings), which include any placement from `GPOS`, with the resolved ones (dots). The difference is less than a pixel, so zoom in to see it.
 - The side panel shows the character, its variation selector and whether the font lists this sequence, the glyph ID, original advance width, kerning towards the next glyph, and the ideal and snapped origins of the selected glyph. `Positioned by features` shows the values of the other features in font units, such as "y +200" for a digit of Palatino Linotype with small capitals. `Open in single glyph view` shows the points and bounds of exactly this glyph. It keeps the selector, so a glyph in text presentation stays without color. For a substituted glyph, it opens the result by its ID.
 - `Fallback font` in the side panel selects one additional font for characters and variation sequences that the opened one does not have. It is only used for text lines, loaded in the background and kept until you choose `Clear` or another one, also when you open another primary font. For a collection, the viewer takes the first face that is suitable. While a line uses it, `Font` tells where the selected glyph comes from, and the notes on kerning describe each font separately.
+- `Per character` and `Keep marks` below it switch between both [strategies](#marks-and-fallback-fonts). To compare them, open Segoe Print Bold with Segoe UI as the fallback, turn on both options next to `Marks`, and paste `x́ x̂́` (x followed by U+0301, and x followed by U+0302 and U+0301). With `Per character`, the accents are not attached to the letters. With `Keep marks`, the letters come from Segoe UI too, and the accents are above them. The note tells how many base characters are in the same font as their marks, how many are split, and how many are incomplete because a character is in neither font. It also explains why a selected letter comes from the fallback although the primary font has it, or why a mark cannot be attached. `Reset` goes back to `Per character`, but keeps the fallback font.
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
@@ -620,6 +648,7 @@ Attached marks have tests of their own, with generated fonts and with installed 
 - To also compare the anchors of common letters such as "e", the tests use temporary copies of the installed fonts. In these, private-use characters stand for the glyphs of the letters and marks, so HarfBuzz does not compose them.
 - [Stacked marks](#stacked-marks) are compared with chains of up to five marks in installed fonts, and with longer ones in generated fonts. The same fonts are also compared with attachments to base glyphs only. HarfBuzz uses all lookups in `mark` for this, so fonts that have attachments between marks there are left out.
 - [Marks in ligatures](#marks-in-ligatures) are compared in 400 generated fonts, together with nested and expanded ligatures, stacked marks and both kinds of kerning, and in Sans Serif Collection and Cambria. Another test makes sure that each of these cases occurs in at least 20 fonts.
+- One test compares accents with their letters in Segoe UI as the [fallback](#marks-and-fallback-fonts) of Segoe Print Bold.
 - Other tests ensure that the comparison detects wrong marks, for every pair of modes, and marks on a wrong component.
 
 The tests leave out the following cases, where HarfBuzz is known to behave differently.

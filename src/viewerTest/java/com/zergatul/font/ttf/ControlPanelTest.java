@@ -296,6 +296,42 @@ class ControlPanelTest {
     }
 
     @Test
+    void comparesFallbackStrategies() throws FontFormatException {
+        AbstractButton separate = described("Fallback per character");
+        AbstractButton kept = described("Keep marks with fallback");
+        assertFalse(isShown(separate) || isShown(kept));
+        assertEquals(FallbackStrategy.CHARACTER, panel.settings().fallbackStrategy());
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(separate) && isShown(kept));
+        events.clear();
+        kept.doClick();
+        assertEquals(List.of("settings"), events);
+        assertEquals(FallbackStrategy.COMBINING_SEQUENCE, panel.settings().fallbackStrategy());
+        assertEquals(FallbackStrategy.COMBINING_SEQUENCE,
+                panel.settings().withColoring(Coloring.MONOCHROME).fallbackStrategy());
+
+        // It does not depend on the font, the mode or the selection.
+        panel.showFallback(Optional.of(new TestFont().map('f', 'f', 2).open()));
+        panel.showFallback(Optional.empty());
+        panel.setMode(ViewMode.GLYPH);
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(FallbackStrategy.COMBINING_SEQUENCE, panel.settings().fallbackStrategy());
+        TextRender render = TextRenderTest.font(600).renderText("pp", panel.settings());
+        Predicate<Component> note = component -> component instanceof JTextArea area
+                && area.getText().equals(FallbackText.strategy(render, OptionalInt.empty()));
+        panel.showLineGlyph(render, OptionalInt.empty());
+        assertNotNull(findComponent(panel, note));
+        panel.showLineGlyph(render, OptionalInt.of(1));
+        assertNotNull(findComponent(panel, note));
+
+        separate.doClick();
+        assertEquals(FallbackStrategy.CHARACTER, panel.settings().fallbackStrategy());
+        kept.doClick();
+        panel.reset();
+        assertEquals(FallbackStrategy.CHARACTER, panel.settings().fallbackStrategy());
+    }
+
+    @Test
     void comparesColorAndMonochrome() {
         assertEquals(new Coloring(true, Theme.INK.getRGB(), 0, 0), panel.settings().coloring());
         for (ViewMode mode : ViewMode.values()) {

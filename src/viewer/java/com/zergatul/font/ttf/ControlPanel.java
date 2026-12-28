@@ -174,6 +174,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     private final JTextArea fallbackNote = note(1);
     private final JButton clearFallback = new JButton("Clear");
+    private final Map<FallbackStrategy, JToggleButton> fallbackStrategies = new EnumMap<>(FallbackStrategy.class);
+    private final JTextArea strategyNote = note(5); // so that the controls below stay in place when it changes
 
     private final Map<LineBackground, JToggleButton> backgrounds = new EnumMap<>(LineBackground.class);
     private final Map<Overlay, JCheckBox> overlays = new EnumMap<>(Overlay.class);
@@ -242,7 +244,9 @@ final class ControlPanel extends JPanel implements Scrollable {
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
                 kerning(), substitutions(), marks(),
-                new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
+                new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()),
+                fallbackStrategies.get(FallbackStrategy.COMBINING_SEQUENCE).isSelected()
+                        ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER);
     }
 
     private MarkPositioning marks() {
@@ -372,6 +376,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         stackMarks.setSelected(false);
         stackMarks.setEnabled(false);
         kerning.get(DEFAULT_KERNING).setSelected(true);
+        fallbackStrategies.get(FallbackStrategy.CHARACTER).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
         offsetX.setValue(0.0);
@@ -440,7 +445,14 @@ final class ControlPanel extends JPanel implements Scrollable {
         openLineGlyph.setEnabled(index.isPresent());
         substitutionNote.setText(render == null ? "" : SubstitutionText.summary(render));
         markNote.setText(render == null ? "" : MarkText.summary(render));
+        strategyNote.setText(render == null ? "" : FallbackText.strategy(render, index));
         kerningNote.setText(render == null ? "" : describeKerning(render));
+        // A mark can gain or lose its attachment when comparing fallback strategies. Reserve room for its
+        // anchor details so the buttons below do not move under the pointer when this happens.
+        boolean comparingMark = index.isPresent() && render.fallback().isPresent()
+                && render.settings().marks() != MarkPositioning.NONE
+                && CharacterResolver.isMark(render.glyphs().get(index.getAsInt()).glyph().codePoint());
+        lineNote.setRows(comparingMark ? 5 : 2);
         if (index.isEmpty()) {
             lineNote.setText(count == 0 ? "There are no glyphs." : "Click a glyph in the line to inspect it.");
             lineNote.setForeground(Theme.MUTED);
@@ -678,6 +690,28 @@ final class ControlPanel extends JPanel implements Scrollable {
             row.add(button);
         }
         addWide(row, 4);
+
+        ButtonGroup group = new ButtonGroup();
+        JPanel strategies = new JPanel(new GridLayout(1, 0, 4, 0));
+        strategies.setOpaque(false);
+        for (FallbackStrategy strategy : FallbackStrategy.values()) {
+            JToggleButton button = switch (strategy) {
+                case CHARACTER -> Theme.describe(new JToggleButton("Per character"), "Fallback per character",
+                        "Every character uses the first font that has it, so a mark can come from another font than its"
+                                + " base character");
+                case COMBINING_SEQUENCE -> Theme.describe(new JToggleButton("Keep marks"), "Keep marks with fallback",
+                        "Use the fallback for a base character and its marks if only this font has all of them, so that"
+                                + " they can be attached. Try x and U+0301, and x, U+0302 and U+0301");
+            };
+            button.setMargin(new Insets(2, 2, 2, 2));
+            button.addActionListener(_ -> settingsChanged());
+            group.add(button);
+            fallbackStrategies.put(strategy, button);
+            strategies.add(button);
+        }
+        addWide(strategies, 6);
+        strategyNote.setForeground(Theme.MUTED);
+        addWide(strategyNote, 4);
         showOnlyIn(ViewMode.TEXT, first);
     }
 

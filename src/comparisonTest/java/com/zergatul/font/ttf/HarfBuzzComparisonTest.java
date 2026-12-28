@@ -1180,6 +1180,47 @@ class HarfBuzzComparisonTest {
         assertEquals(lines.getFirst().advanceWidth(), lines.getLast().advanceWidth());
     }
 
+    /**
+     * Segoe Print has the letter, but no combining accents. If the fallback also provides the letter, the result is the
+     * same as in that font alone.
+     */
+    @Test
+    void fallbackKeepsAccentsWithTheirLetters() throws IOException {
+        List<Path> files = Stream.concat(installedFonts().stream(), markFonts().stream())
+                .filter(path -> path.endsWith("segoeprb.ttf") || path.endsWith("segoeui.ttf"))
+                .filter(Files::exists).distinct().sorted().toList();
+        Assumptions.assumeTrue(files.size() == 2, "Segoe Print Bold or Segoe UI is not installed");
+        FontFace primary = new FontFile(FontReader.open(files.getFirst())).face(0);
+        FontFile file = new FontFile(FontReader.open(files.getLast()));
+        FontFace accents = file.face(0);
+        String text = "x\u0301x\u0302\u0301";
+        for (MarkPositioning marks : List.of(MarkPositioning.GPOS, MarkPositioning.GPOS_STACKED)) {
+            TextLine separate = layOut(primary, FontFallback.of(accents), text, marks);
+            assertEquals(List.of(primary, accents, primary, accents),
+                    separate.runs().stream().map(run -> run.font().face()).toList());
+            // Without the letter, only the second accent has something to be attached to.
+            assertEquals(marks == MarkPositioning.GPOS ? List.of() : List.of(3), attachedTo(separate));
+
+            TextLine kept = layOut(
+                    primary, FontFallback.of(accents).with(FallbackStrategy.COMBINING_SEQUENCE), text, marks);
+            assertEquals(List.of(accents), kept.runs().stream().map(run -> run.font().face()).toList());
+            assertEquals(marks == MarkPositioning.GPOS ? List.of(0, 2, 2) : List.of(0, 2, 3), attachedTo(kept));
+            List<HbShape.Glyph> reference = harfBuzz.shape(
+                    files.getLast(), 0, "en", false, Substitutions.NONE, marks, List.of(text), directory).getFirst();
+            assertEquals("", new KerningDiff(file.directory(0)).compare(text, kept, List.of(), reference));
+            // The rest of a line stays in the primary font.
+            assertEquals(List.of(primary, accents, primary), layOut(
+                    primary, FontFallback.of(accents).with(FallbackStrategy.COMBINING_SEQUENCE), "a" + text + "b", marks)
+                    .runs().stream().map(run -> run.font().face()).toList());
+        }
+    }
+
+    private static TextLine layOut(FontFace primary, FontFallback fallback, String text, MarkPositioning marks)
+            throws FontFormatException {
+        return TextLine.layOut(new ScaledFont(primary, 16), fallback, text, Kerning.NONE, Substitutions.NONE, marks,
+                "latn", "ENG ", _ -> {});
+    }
+
     static List<Path> ligatureMarkFonts() throws IOException {
         return installedFonts(LIGATURE_MARK_FONTS);
     }

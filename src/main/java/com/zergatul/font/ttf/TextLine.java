@@ -30,7 +30,7 @@ import java.util.function.Consumer;
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
  * is substituted and kerned on its own, so there are neither ligatures nor kerning between different fonts. A mark is
- * not attached to a glyph of another font either.
+ * not attached to a glyph of another font either. {@link FallbackStrategy#COMBINING_SEQUENCE} avoids this if possible.
  *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
  * rounding errors nor positioning on the pixel grid accumulate along it.
@@ -289,7 +289,8 @@ final class TextLine {
      * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, String, String, Consumer)}, but takes characters
      * that the font does not have from others. Only characters that none of them has appear as glyph 0 (.notdef) of the
      * primary font. If a character is followed by a variation selector, the first font that supports the sequence is
-     * preferred, see {@link FontFallback}. The text is checked for control characters before the fallback is used.
+     * preferred, see {@link FontFallback}. This also describes how to keep combining marks in the same font as their
+     * base character. The text is checked for control characters before the fallback is used.
      *
      * <p>All fonts use the same script and language, but each one selects its own source for {@link Kerning#AUTO}.
      *

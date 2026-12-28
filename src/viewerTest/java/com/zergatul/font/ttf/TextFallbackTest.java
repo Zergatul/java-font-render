@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -101,6 +102,74 @@ class TextFallbackTest {
         assertEquals(Optional.empty(), FallbackText.missing(unmapped));
         assertTrue(FallbackText.missing(new TestFont().open().renderText("f", SETTINGS)).orElseThrow()
                 .startsWith("This font has no supported Unicode mapping"));
+    }
+
+    /** The primary font has "s" and "p". The fallback has "s" and an acute accent that can also stack. */
+    private static TextRender marked(String text, FallbackStrategy strategy) throws FontFormatException {
+        TestFont primary = new TestFont().map('p', 'p', 2, 's', 's', 1);
+        TestFont fallback = new TestFont().map('s', 's', 1, 0x301, 0x301, 2).mark(2, 350, -10, 1, 300, 500)
+                .stackedMark(2, 350, -10, 2, 350, 490);
+        return primary.open().renderText(text, new RenderSettings(10, 4, 4, 1, 0, 0, Kerning.NONE, Substitutions.NONE,
+                MarkPositioning.GPOS_STACKED, Coloring.MONOCHROME, strategy), Optional.of(fallback.open()));
+    }
+
+    @Test
+    void comparesBothStrategies() throws FontFormatException {
+        String text = "ss\u0301\u0301p\u0301s\u0302";
+        TextRender separate = marked(text, FallbackStrategy.CHARACTER);
+        assertEquals(List.of(false, false, true, true, false, true, false, false),
+                separate.glyphs().stream().map(separate::isFallback).toList());
+        assertEquals("""
+                Every character uses the first font that has it.
+                3 base characters with marks:  2 split, 1 incomplete.""",
+                FallbackText.strategy(separate, OptionalInt.empty()));
+        TextRender kept = marked(text, FallbackStrategy.COMBINING_SEQUENCE);
+        assertEquals(List.of(false, true, true, true, false, true, false, false),
+                kept.glyphs().stream().map(kept::isFallback).toList());
+        assertEquals("""
+                A base character and its marks use the first font that has all of them.
+                3 base characters with marks:  1 fallback, 1 split, 1 incomplete.""",
+                FallbackText.strategy(kept, OptionalInt.empty()));
+        assertEquals(1, separate.glyphs().stream().filter(glyph -> glyph.glyph().attachment().isPresent()).count());
+        assertEquals(List.of(1, 2), kept.glyphs().stream()
+                .flatMap(glyph -> glyph.glyph().attachment().stream()).map(MarkAttachment::base).toList());
+        // The same character stays selected.
+        assertEquals(OptionalInt.of(2), kept.find(separate.selectionAt(2)));
+    }
+
+    @Test
+    void explainsWhereGlyphsComeFrom() throws FontFormatException {
+        String text = "ss\u0301p\u0301\u0301";
+        TextRender separate = marked(text, FallbackStrategy.CHARACTER);
+        String apart = "uses a different font from s U+0073, so it cannot attach to it.";
+        assertEquals(List.of("", "", apart), reasons(separate).subList(0, 3));
+        TextRender kept = marked(text, FallbackStrategy.COMBINING_SEQUENCE);
+        String moved = "also in the primary font, but kept together with its sequence.";
+        apart = apart.replace("s U+0073", "p U+0070");
+        assertEquals(List.of("", moved, "", "", apart, apart), reasons(kept));
+        // Neither a character that only the fallback has, nor a mark without a base character is special.
+        assertEquals(List.of(""), reasons(marked("\u0301", FallbackStrategy.COMBINING_SEQUENCE)));
+    }
+
+    /** Returns the explanation of each glyph without the part that is the same for the whole line. */
+    private static List<String> reasons(TextRender render) {
+        String line = FallbackText.strategy(render, OptionalInt.empty());
+        return IntStream.range(0, render.glyphs().size()).mapToObj(i -> {
+            String text = FallbackText.strategy(render, OptionalInt.of(i));
+            assertTrue(text.startsWith(line));
+            return text.substring(line.length()).replace("\nSelected:  ", "");
+        }).toList();
+    }
+
+    @Test
+    void explainsStrategiesWithoutAnEffect() throws FontFormatException {
+        assertEquals("Every character uses the first font that has it.\n"
+                + "This text has no separate marks after a base character.",
+                FallbackText.strategy(marked("\u0301", FallbackStrategy.CHARACTER), OptionalInt.of(0)));
+        TextRender alone = TextRenderTest.font(600).renderText("p\u0301", SETTINGS);
+        assertEquals("Every character uses the first font that has it.\nNo effect without a fallback font.",
+                FallbackText.strategy(alone, OptionalInt.empty()));
+        assertEquals(List.of("", ""), reasons(alone));
     }
 
     @Test
