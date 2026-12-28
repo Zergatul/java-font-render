@@ -592,7 +592,7 @@ class HarfBuzzComparisonTest {
      * because HarfBuzz then takes the parts for separate glyphs: those where a ligature combines some but not all
      * parts, and those that a ligature skipped before, which are no longer marks.
      */
-    private static List<String> ligatureTexts(
+    static List<String> ligatureTexts(
             RandomFont random, FontFace face, Substitutions substitutions, String language)
             throws FontFormatException {
         List<String> texts = new ArrayList<>();
@@ -884,7 +884,7 @@ class HarfBuzzComparisonTest {
     }
 
     /** Goes through all combinations except for the one without any feature, which leaves out the required one. */
-    private static Substitutions positioningCombination(long index) {
+    static Substitutions positioningCombination(long index) {
         return smallCapsCombination(1 + index % 143);
     }
 
@@ -1373,7 +1373,7 @@ class HarfBuzzComparisonTest {
     }
 
     /** Creates texts for {@link #withPrivateCharacters}, where every mark follows several others. */
-    private static List<String> stackedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
+    static List<String> stackedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
         GdefTable gdef = GdefTable.read(font.open(GdefTable.TAG));
         List<Integer> marks = IntStream.range(1, Math.min(face.numGlyphs(), 0xFFFE))
                 .filter(glyph -> gdef.classOf(glyph) == GdefTable.MARK).boxed().toList();
@@ -1451,10 +1451,10 @@ class HarfBuzzComparisonTest {
         return Normalizer.isNormalized(text, Normalizer.Form.NFC);
     }
 
-    private static final int FIRST_PRIVATE = 0xF0000; // stands for glyph 0
+    static final int FIRST_PRIVATE = 0xF0000; // stands for glyph 0
 
     /** Creates texts for {@link #withPrivateCharacters}, where every mark follows some letters and other glyphs. */
-    private static List<String> markedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
+    static List<String> markedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
         GdefTable gdef = GdefTable.read(font.open(GdefTable.TAG));
         List<Integer> marks = new ArrayList<>();
         List<Integer> bases = new ArrayList<>();
@@ -1495,8 +1495,15 @@ class HarfBuzzComparisonTest {
 
     /** Copies what is necessary to position glyphs, with a new character map. */
     private static byte[] withPrivateCharacters(TableDirectory font, int numGlyphs) throws FontFormatException {
+        return RandomFont.sfnt(copyWithPrivateCharacters(
+                font, numGlyphs, "GDEF", "GPOS", "glyf", "head", "hhea", "hmtx", "kern", "loca", "maxp"), 0);
+    }
+
+    /** Copies some tables if they exist, and adds a new character map. */
+    static Map<String, byte[]> copyWithPrivateCharacters(TableDirectory font, int numGlyphs, String... tags)
+            throws FontFormatException {
         Map<String, byte[]> tables = new TreeMap<>();
-        for (String tag : List.of("GDEF", "GPOS", "glyf", "head", "hhea", "hmtx", "kern", "loca", "maxp")) {
+        for (String tag : tags) {
             if (font.find(tag).isPresent()) {
                 FontReader table = font.open(tag);
                 tables.put(tag, table.readBytes(table.length()));
@@ -1506,7 +1513,7 @@ class HarfBuzzComparisonTest {
         tables.put("cmap", ByteBuffer.allocate(40).putInt(1).putShort((short) 3).putShort((short) 10).putInt(12)
                 .putShort((short) 12).putShort((short) 0).putInt(28).putInt(0).putInt(1)
                 .putInt(FIRST_PRIVATE).putInt(FIRST_PRIVATE + last).putInt(0).array());
-        return RandomFont.sfnt(tables, 0);
+        return tables;
     }
 
     /** Without anchors, the marks of this font would be next to the letters, and as wide as them. */
@@ -1701,7 +1708,7 @@ class HarfBuzzComparisonTest {
     }
 
     /** Returns the types of all subtables in {@code GPOS}, where extensions count as what they refer to. */
-    private static Set<Integer> lookupTypes(LayoutTable gpos, BitSet lookups) throws FontFormatException {
+    static Set<Integer> lookupTypes(LayoutTable gpos, BitSet lookups) throws FontFormatException {
         Set<Integer> types = new TreeSet<>();
         for (int index : lookups.stream().toArray()) {
             LayoutTable.Lookup lookup = gpos.lookup(index);

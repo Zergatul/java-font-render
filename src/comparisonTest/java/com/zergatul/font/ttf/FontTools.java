@@ -52,6 +52,11 @@ final class FontTools {
     /** Returns the same as {@link #fonts} together with the files that only have TrueType outlines. */
     static List<Path> allFonts() throws IOException {
         checkout();
+        return allAvailableFonts();
+    }
+
+    /** Returns the same as {@link #allFonts}, but without those of fontTools if there is no checkout. */
+    static List<Path> allAvailableFonts() throws IOException {
         return availableFonts("ttf|otf|otc|ttc");
     }
 

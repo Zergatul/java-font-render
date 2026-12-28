@@ -1,8 +1,13 @@
 package com.zergatul.font.ttf;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 
-/** Writes {@code HVAR} tables and the structures that they share with other tables for variations. */
+/**
+ * Writes {@code HVAR} tables, the structures that they share with other tables for variations, and the ones that
+ * {@code GDEF} and {@code GPOS} need for them.
+ */
 final class VariationBuilder {
 
     /** Flag in the number of word deltas for larger numbers. */
@@ -108,6 +113,34 @@ final class VariationBuilder {
             writeInt(map, entry[0] << innerBits | entry[1], entrySize);
         }
         return map.toByteArray();
+    }
+
+    /**
+     * Adds a variation store to a {@code GDEF} table of version 1.2, which becomes version 1.3.
+     *
+     * @param store from {@link #store}
+     */
+    static byte[] withStore(byte[] gdef, byte[] store) {
+        int headerSize = 14;
+        ByteBuffer source = ByteBuffer.wrap(gdef);
+        if (source.getInt(0) != 0x00010002) {
+            throw new IllegalArgumentException("wrong version");
+        }
+        ByteBuffer table = ByteBuffer.allocate(gdef.length + 4 + store.length).putInt(0x00010003);
+        for (int position = 4; position < headerSize; position += 2) {
+            int offset = source.getShort(position);
+            table.putShort((short) (offset == 0 ? 0 : offset + 4));
+        }
+        return table.putInt(gdef.length + 4).put(gdef, headerSize, gdef.length - headerSize).put(store).array();
+    }
+
+    /** Writes the table that values in {@code GPOS} have instead of a device table to refer to a delta set. */
+    static byte[] variationIndex(int outer, int inner) {
+        ByteArrayOutputStream table = new ByteArrayOutputStream();
+        for (int value : Arrays.asList(outer, inner, 0x8000)) {
+            writeInt(table, value, 2);
+        }
+        return table.toByteArray();
     }
 
     static void writeInt(ByteArrayOutputStream data, int value, int size) {

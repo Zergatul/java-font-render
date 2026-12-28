@@ -45,6 +45,10 @@ final class RandomFont {
     private static final int[] LEFT_FORMATS = { 4, 4, 4, 4, 5, 7, 0xF, 1, 2, 8, 0, 0x44 };
     private static final int[] RIGHT_FORMATS = { 0, 0, 0, 0, 4, 1, 7, 0xF, 8, 0x44 };
 
+    // The same for variable fonts, where most values have an offset, and some offsets have no value
+    private static final int[] VARYING_LEFT_FORMATS = { 0x44, 0x44, 0x44, 0x55, 0x77, 0xFF, 0x40, 0x33, 0x22, 0x88, 4 };
+    private static final int[] VARYING_RIGHT_FORMATS = { 0, 0, 0, 0x44, 0x77, 0xFF, 0x11, 0x88, 4 };
+
     /** Parts of contextual lookups that can be left out to see whether they matter. */
     enum ContextPart {
         /** All contextual lookups of features. */
@@ -96,8 +100,41 @@ final class RandomFont {
     private boolean usesSequences;
     private boolean hasNestedSequences;
 
+    /** Regions of a variable font, or null if it is static. */
+    private double[][] regions;
+
+    /** Number of delta sets in each list of the variation store. */
+    private int[] deltaSetCounts;
+
     RandomFont(long seed) {
         random = new Random(seed);
+    }
+
+    /**
+     * Makes the values in {@code GPOS} vary. The font also gets axes from -1 to 1, see {@link #axisTag}. Its advance
+     * widths and outlines stay the same everywhere.
+     *
+     * @param regions start, peak and end for each axis, for every region
+     */
+    RandomFont withVariations(double[][] regions) {
+        this.regions = regions;
+        deltaSetCounts = random.ints(1 + random.nextInt(4), 1, 60).toArray();
+        return this;
+    }
+
+    static String axisTag(int index) {
+        return "A" + (100 + index);
+    }
+
+    /** Creates an {@code fvar} table for which all coordinates are already normalized. */
+    static byte[] axes(int count) {
+        ByteBuffer table = ByteBuffer.allocate(16 + 20 * count).putInt(0x00010000)
+                .put(words(16, 2, count, 20, 0, 4 + 4 * count));
+        for (int i = 0; i < count; i++) {
+            table.put(axisTag(i).getBytes(StandardCharsets.US_ASCII))
+                    .putInt(-1 << 16).putInt(0).putInt(1 << 16).put(words(0, 256));
+        }
+        return table.array();
     }
 
     /** Creates a collection where all faces have different {@code GPOS} kerning. */
@@ -510,10 +547,13 @@ final class RandomFont {
         return struct(table.toArray());
     }
 
-    /** Creates an anchor in any format. The contour point only matters for hinted glyphs, and there are no devices. */
+    /** Creates an anchor in any format. The contour point only matters for hinted glyphs. */
     private byte[] anchor() {
         int x = random.nextInt(-1000, 1001);
         int y = random.nextInt(-1000, 1001);
+        if (regions != null && random.nextInt(4) != 0) {
+            return struct(3, x, y, device(), device());
+        }
         return switch (random.nextInt(3)) {
             case 0 -> struct(1, x, y);
             case 1 -> struct(2, x, y, random.nextInt(5));
@@ -526,7 +566,7 @@ final class RandomFont {
         List<byte[]> subtables = new ArrayList<>();
         for (int i = 1 + random.nextInt(3); i > 0; i--) {
             TreeSet<Integer> covered = random.nextBoolean() ? commonGlyphs(5) : glyphs(12);
-            int format = pick(LEFT_FORMATS);
+            int format = leftFormat();
             boolean isShared = random.nextBoolean();
             List<Object> fields = new ArrayList<>(List.of(isShared ? 1 : 2, coverage(covered), format));
             if (!isShared) {
@@ -964,8 +1004,8 @@ final class RandomFont {
     }
 
     private byte[] glyphPairs() {
-        int leftFormat = pick(LEFT_FORMATS);
-        int rightFormat = pick(RIGHT_FORMATS);
+        int leftFormat = leftFormat();
+        int rightFormat = pick(regions == null ? RIGHT_FORMATS : VARYING_RIGHT_FORMATS);
         TreeSet<Integer> left = glyphs(12);
         List<Object> fields = new ArrayList<>(List.of(1, coverage(left), leftFormat, rightFormat, left.size()));
         for (int i = 0; i < left.size(); i++) {
@@ -982,8 +1022,8 @@ final class RandomFont {
     }
 
     private byte[] classPairs() {
-        int leftFormat = pick(LEFT_FORMATS);
-        int rightFormat = pick(RIGHT_FORMATS);
+        int leftFormat = leftFormat();
+        int rightFormat = pick(regions == null ? RIGHT_FORMATS : VARYING_RIGHT_FORMATS);
         int leftCount = 1 + random.nextInt(4);
         int rightCount = 1 + random.nextInt(4);
         // One class too many, so that some glyphs can be outside of the matrix
@@ -999,9 +1039,49 @@ final class RandomFont {
     private void addValues(List<Object> fields, int format) {
         for (int bit = 0; bit < 16; bit++) {
             if ((format & 1 << bit) != 0) {
-                fields.add(bit < 4 ? value() : 0);
+                fields.add(bit < 4 ? value() : device());
             }
         }
+    }
+
+    private int leftFormat() {
+        return pick(regions == null ? LEFT_FORMATS : VARYING_LEFT_FORMATS);
+    }
+
+    /**
+     * Returns the table that belongs to a value, or 0 if there is none, as always in static fonts. Most of them refer
+     * to a delta set, some of which do not exist. The others only apply to certain sizes, so they have no effect.
+     */
+    private Object device() {
+        if (regions == null) {
+            return 0;
+        }
+        int outer = random.nextInt(deltaSetCounts.length);
+        return switch (random.nextInt(8)) {
+            case 0, 1 -> 0;
+            case 2 -> struct(9, 12, 1 + random.nextInt(3), random.nextInt(0x10000), random.nextInt(0x10000));
+            case 3 -> random.nextBoolean() ? VariationBuilder.variationIndex(0xFFFF, 0xFFFF)
+                    : VariationBuilder.variationIndex(outer, deltaSetCounts[outer]);
+            default -> VariationBuilder.variationIndex(outer, random.nextInt(deltaSetCounts[outer]));
+        };
+    }
+
+    /** Creates a variation store, whose lists have deltas of all sizes. */
+    private byte[] variationStore() {
+        byte[][] lists = new byte[deltaSetCounts.length][];
+        for (int i = 0; i < lists.length; i++) {
+            int[] indexes = random.ints(1 + random.nextInt(6), 0, regions.length).toArray();
+            int wordCount = random.nextInt(indexes.length + 1);
+            boolean isLong = random.nextInt(4) == 0;
+            int[][] deltaSets = new int[deltaSetCounts[i]][indexes.length];
+            for (int[] deltas : deltaSets) {
+                Arrays.setAll(deltas, j -> j < wordCount || isLong
+                        ? random.nextInt(-400, 401) : random.nextInt(-128, 128));
+            }
+            lists[i] = VariationBuilder.list(
+                    wordCount | (isLong ? VariationBuilder.LONG_WORDS : 0), indexes, deltaSets);
+        }
+        return VariationBuilder.store(regions[0].length / 3, regions, lists);
     }
 
     /** Returns a value that is often zero, because even such a pair hides others. */
@@ -1036,7 +1116,8 @@ final class RandomFont {
         glyphClasses = classes;
         byte[] first = coverage(glyphs(10));
         byte[] sets = concat(words(1, 2, 0, 12, 0, 12 + first.length), first, coverage(glyphs(10)));
-        return struct(1, 2, classes(classes), 0, 0, classes(3), sets);
+        byte[] table = struct(1, 2, classes(classes), 0, 0, classes(3), sets);
+        return regions == null ? table : VariationBuilder.withStore(table, variationStore());
     }
 
     private byte[] classes(int count) {
@@ -1094,6 +1175,9 @@ final class RandomFont {
         Arrays.setAll(metrics, i -> i % 2 == 0 ? random.nextInt(1000) : 0);
         Map<String, byte[]> tables = new TreeMap<>();
         tables.put("cmap", cmap.array());
+        if (regions != null) {
+            tables.put("fvar", axes(regions[0].length / 3));
+        }
         tables.put("glyf", new byte[4]);
         tables.put("head", ByteBuffer.allocate(54)
                 .putInt(0, 0x00010000).putInt(12, 0x5F0F3CF5).putShort(18, (short) 1000).array());

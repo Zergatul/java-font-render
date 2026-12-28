@@ -25,22 +25,37 @@ record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement)
     /**
      * Point in font units, relative to the origin of its glyph and with y pointing up.
      *
-     * <p>Contour points for hinted outlines (format 2) and corrections for certain sizes or variable fonts (format 3)
-     * are not used, only the coordinates that every format has.
+     * <p>Contour points for hinted outlines (format 2) and corrections for certain sizes (format 3) are not used, only
+     * the coordinates that every format has. Those of other instances of a variable font include their variations
+     * (also format 3), see {@link GposVariations}.
      */
-    record Anchor(int x, int y) {
+    record Anchor(double preciseX, double preciseY) {
 
-        /** Reads the anchor from a reader positioned at its start. */
-        static Anchor read(FontReader table) throws FontFormatException {
+        /** Coordinate in whole font units, as in a static font. */
+        int x() {
+            return (int) Math.round(preciseX);
+        }
+
+        int y() {
+            return (int) Math.round(preciseY);
+        }
+
+        /** Reads the anchor from a reader positioned at its start, to which its offsets are relative. */
+        static Anchor read(FontReader table, GposVariations variations) throws FontFormatException {
             int format = table.readUInt16();
-            Anchor anchor = new Anchor(table.readInt16(), table.readInt16());
+            int x = table.readInt16();
+            int y = table.readInt16();
             switch (format) {
                 case 1 -> {}
                 case 2 -> table.skip(2); // index of the contour point
-                case 3 -> table.skip(4); // offsets of device or variation tables
+                case 3 -> {
+                    int xOffset = table.readUInt16();
+                    int yOffset = table.readUInt16();
+                    return new Anchor(variations.anchor(x, table, xOffset), variations.anchor(y, table, yOffset));
+                }
                 default -> throw table.error(0, "unsupported anchor format " + format);
             }
-            return anchor;
+            return new Anchor(x, y);
         }
     }
 
@@ -62,6 +77,15 @@ record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement)
         /** Creates the anchors of a mark and a glyph without components. */
         Anchors(Anchor base, Anchor mark, int markClass, int lookup, int subtable, boolean isExtension) {
             this(base, mark, markClass, lookup, subtable, isExtension, Optional.empty());
+        }
+
+        /** Round each distance once. Rounding the individual anchors first can move a mark by a whole unit. */
+        int xOffset() {
+            return (int) Math.round(base.preciseX() - mark.preciseX());
+        }
+
+        int yOffset() {
+            return (int) Math.round(base.preciseY() - mark.preciseY());
         }
     }
 

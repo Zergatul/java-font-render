@@ -78,12 +78,16 @@ record HbShape(Path executable) {
     List<List<Glyph>> shape(
             Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
             MarkPositioning marks, List<String> texts, Path directory) {
+        return shape(command(font, faceIndex, language, kerning, substitutions, marks), texts, directory);
+    }
+
+    /** Shapes several texts with any {@linkplain #command command}. */
+    static List<List<Glyph>> shape(List<String> command, List<String> texts, Path directory) {
         for (String text : texts) {
             if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
                 throw new IllegalArgumentException("Every text has to be a single line");
             }
         }
-        List<String> command = command(font, faceIndex, language, kerning, substitutions, marks);
         String input = String.join("\n", texts) + "\n";
         String output = ExternalProcess.run(command, input, directory, TIMEOUT);
         try {
@@ -102,6 +106,13 @@ record HbShape(Path executable) {
     List<String> command(
             Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
             MarkPositioning marks) {
+        return command(font, faceIndex, language, kerning, substitutions, marks, List.of());
+    }
+
+    /** @param variations tag and value of each axis, separated by an equals sign, or an empty list for the default */
+    List<String> command(
+            Path font, int faceIndex, String language, boolean kerning, Substitutions substitutions,
+            MarkPositioning marks, List<String> variations) {
         List<String> selected = substitutions.features();
         StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0)
                 .append(",mark=").append(marks == MarkPositioning.NONE ? 0 : 1)
@@ -110,11 +121,16 @@ record HbShape(Path executable) {
         OPTIONAL_FEATURES.forEach(feature -> features.append(',').append(feature).append('=')
                 .append(selected.contains(feature) ? 1 : 0));
         OTHER_FEATURES.forEach(feature -> features.append(',').append(feature).append("=0"));
-        return List.of(
+        List<String> command = new ArrayList<>(List.of(
                 executable.toString(), "--shapers=ot", "--font-funcs=ot", "--face-index=" + faceIndex,
                 "--direction=ltr", "--script=Latn", "--language=" + language, "--features=" + features,
                 "--cluster-level=2", // does not merge the clusters of glyphs that a ligature skips
-                "--no-glyph-names", "--output-format=json", font.toString());
+                "--no-glyph-names", "--output-format=json"));
+        if (!variations.isEmpty()) {
+            command.add("--variations=" + String.join(",", variations));
+        }
+        command.add(font.toString());
+        return command;
     }
 
     /**

@@ -40,7 +40,12 @@ final class RegionScalars {
      * @throws FontFormatException if the list or the delta set is malformed
      */
     double delta(int index, int item) throws FontFormatException {
-        Optional<int[]> deltas = store.deltas(index, item);
+        return delta(index, item, Integer.MAX_VALUE);
+    }
+
+    /** Returns the same as {@link #delta(int, int)}, but fails if the list has more regions than the given number. */
+    double delta(int index, int item, int maxRegions) throws FontFormatException {
+        Optional<int[]> deltas = store.deltas(index, item, maxRegions);
         if (deltas.isEmpty()) {
             return 0;
         }

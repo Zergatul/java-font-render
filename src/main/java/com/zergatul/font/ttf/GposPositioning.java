@@ -30,6 +30,9 @@ import java.util.function.IntPredicate;
  * instead of returning a part of the adjustments, because a missing subtable could expose values that it should hide.
  * The kerning, each kind of attachments and the other features are read separately, so none makes another one fail.
  * Subtables can share data, so both their number and the amount of data to read are limited.
+ *
+ * <p>The values are those of the default instance of a variable font, unless {@link #at} selects another position. This
+ * neither changes which lookups there are, nor which glyphs they match.
  */
 final class GposPositioning {
 
@@ -58,14 +61,32 @@ final class GposPositioning {
     private final BitSet kerning; // indexes of those that belong to the kerning, even if other features share them
     private final Map<String, BitSet> features; // indexes of the lookups of each selected feature that has any
     private final Optional<IntPredicate> marks; // tells which glyphs are marks, only present if these are attached
+    private final GposVariations variations;
 
     private GposPositioning(
             SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features,
             Optional<IntPredicate> marks) {
+        this(lookups, kerning, features, marks, GposVariations.NONE);
+    }
+
+    private GposPositioning(
+            SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features,
+            Optional<IntPredicate> marks, GposVariations variations) {
         this.lookups = lookups;
         this.kerning = kerning;
         this.features = features;
         this.marks = marks;
+        this.variations = variations;
+    }
+
+    /**
+     * Returns the same lookups with their values at another position in the design space. Nothing is read again.
+     *
+     * @param variations have to be from the same font
+     */
+    GposPositioning at(GposVariations variations) {
+        return variations == this.variations ? this
+                : new GposPositioning(lookups, kerning, features, marks, variations);
     }
 
     /**
@@ -202,10 +223,15 @@ final class GposPositioning {
     /**
      * Combines two different parts, such as the kerning with other features or with marks. All lookups apply in the
      * order of the font. A lookup in both parts applies once, and counts as kerning if it does so in either of them.
+     *
+     * @throws IllegalArgumentException if the parts are from different instances of the font
      */
     static Optional<GposPositioning> combine(Optional<GposPositioning> first, Optional<GposPositioning> second) {
         if (first.isEmpty() || second.isEmpty()) {
             return first.or(() -> second);
+        }
+        if (first.get().variations != second.get().variations) {
+            throw new IllegalArgumentException("The parts are from different instances");
         }
         SortedMap<Integer, Lookup> lookups = new TreeMap<>(first.get().lookups);
         lookups.putAll(second.get().lookups);
@@ -218,7 +244,7 @@ final class GposPositioning {
         // They only differ if the font does not classify its glyphs.
         marks = marks.isPresent() && otherMarks.isPresent()
                 ? Optional.of(marks.get().or(otherMarks.get())) : marks.or(() -> otherMarks);
-        return Optional.of(new GposPositioning(lookups, kerning, features, marks));
+        return Optional.of(new GposPositioning(lookups, kerning, features, marks, first.get().variations));
     }
 
     /** Returns the lookups of the supported types that can match any glyph. */
@@ -332,7 +358,7 @@ final class GposPositioning {
 
         /** Returns the distance from the baseline to the origin of the mark, without any values of later lookups. */
         long yPlacement() {
-            return baseYPlacement + anchors.base().y() - anchors.mark().y();
+            return baseYPlacement + anchors.yOffset();
         }
     }
 
@@ -394,7 +420,7 @@ final class GposPositioning {
     Adjustments adjustments(
             int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts, Consumer<PairAdjustment> trace)
             throws FontFormatException {
-        Run run = new Run(glyphIds, continuations, ligatureParts, marks);
+        Run run = new Run(glyphIds, continuations, ligatureParts, marks, variations);
         BitSet effective = new BitSet();
         for (var entry : lookups.entrySet()) {
             int index = entry.getKey();
@@ -418,6 +444,7 @@ final class GposPositioning {
         private final int[] glyphIds;
         private final BitSet continuations;
         private final List<LigaturePart> ligatureParts;
+        private final GposVariations variations;
         private final BitSet marks = new BitSet(); // only if they are attached
         private final ValueRecord[] kerning;
         private final ValueRecord[] positioning;
@@ -425,7 +452,8 @@ final class GposPositioning {
 
         Run(
                 int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts,
-                Optional<IntPredicate> isMark) {
+                Optional<IntPredicate> isMark, GposVariations variations) {
+            this.variations = variations;
             this.glyphIds = glyphIds;
             this.continuations = continuations;
             this.ligatureParts = ligatureParts;
@@ -494,7 +522,7 @@ final class GposPositioning {
                     continue;
                 }
                 for (SingleAdjustment subtable : subtables) {
-                    Optional<ValueRecord> value = subtable.find(glyphIds[i]);
+                    Optional<ValueRecord> value = subtable.find(glyphIds[i], run.variations);
                     if (value.isPresent()) { // hides the later subtables, even if it is zero
                         ValueRecord effective = run.effective(i, value.get());
                         totals[i] = totals[i].plus(effective);
@@ -510,9 +538,11 @@ final class GposPositioning {
     /**
      * Adjustments of single glyphs. Format 1 has the same value for all covered glyphs, and format 2 one for each.
      *
+     * @param table  subtable that contains the records
      * @param values one or several records of the same format
      */
-    private record SingleAdjustment(CoverageTable coverage, int valueFormat, boolean isShared, FontReader values) {
+    private record SingleAdjustment(
+            CoverageTable coverage, int valueFormat, boolean isShared, FontReader table, FontReader values) {
 
         static SingleAdjustment read(FontReader table, LayoutBudget budget) throws FontFormatException {
             int format = table.readUInt16();
@@ -530,18 +560,19 @@ final class GposPositioning {
             if (!isShared && coverage.size() > count) {
                 throw table.error(coverage.size() + " glyphs are covered, but there are only " + count + " values");
             }
-            return new SingleAdjustment(coverage, valueFormat, isShared, values);
+            return new SingleAdjustment(coverage, valueFormat, isShared, table, values);
         }
 
         /** Returns the value of a glyph, or empty if the next subtable should be tried. */
-        Optional<ValueRecord> find(int glyphId) throws FontFormatException {
+        Optional<ValueRecord> find(int glyphId, GposVariations variations) throws FontFormatException {
             int index = coverage.index(glyphId);
             if (index == CoverageTable.NOT_COVERED) {
                 return Optional.empty();
             }
             int size = ValueRecord.size(valueFormat);
             return Optional.of(ValueRecord.read(
-                    values.slice(isShared ? 0 : (long) index * size, size, "single value"), valueFormat));
+                    values.slice(isShared ? 0 : (long) index * size, size, "single value"), valueFormat,
+                    table, variations));
         }
     }
 
@@ -586,7 +617,8 @@ final class GposPositioning {
         /** Returns the values from the first subtable that has the pair, even if they are all zero. */
         private Optional<PairAdjustment> find(Run run, int left, int right) throws FontFormatException {
             for (IndexedSubtable indexed : subtables) {
-                Optional<PairValues> found = indexed.subtable().find(run.glyphIds[left], run.glyphIds[right]);
+                Optional<PairValues> found = indexed.subtable().find(
+                        run.glyphIds[left], run.glyphIds[right], run.variations);
                 if (found.isPresent()) {
                     PairValues values = found.get();
                     return Optional.of(new PairAdjustment(left, right, run.effective(left, values.left()),
@@ -612,12 +644,12 @@ final class GposPositioning {
         }
 
         static PairValues read(
-                FontReader reader, int leftFormat, int rightFormat, Optional<PairAdjustment.ClassPair> classes)
-                throws FontFormatException {
-            ValueRecord left = ValueRecord.read(reader, leftFormat);
+                FontReader reader, int leftFormat, int rightFormat, Optional<PairAdjustment.ClassPair> classes,
+                FontReader parent, GposVariations variations) throws FontFormatException {
+            ValueRecord left = ValueRecord.read(reader, leftFormat, parent, variations);
             Optional<ValueRecord> right = rightFormat == 0
                     ? Optional.empty()
-                    : Optional.of(ValueRecord.read(reader, rightFormat));
+                    : Optional.of(ValueRecord.read(reader, rightFormat, parent, variations));
             return new PairValues(left, right, classes);
         }
     }
@@ -637,7 +669,7 @@ final class GposPositioning {
         boolean isEmpty();
 
         /** Returns the values of a pair, or empty if the next subtable should be tried. */
-        Optional<PairValues> find(int left, int right) throws FontFormatException;
+        Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException;
     }
 
     /**
@@ -681,7 +713,7 @@ final class GposPositioning {
         }
 
         @Override
-        public Optional<PairValues> find(int left, int right) throws FontFormatException {
+        public Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException {
             int index = coverage.index(left);
             if (index == CoverageTable.NOT_COVERED) {
                 return Optional.empty();
@@ -690,16 +722,18 @@ final class GposPositioning {
             int pair = Arrays.binarySearch(set.rightGlyphs, (char) right);
             return pair < 0
                     ? Optional.empty()
-                    : Optional.of(PairValues.read(set.values(pair), leftFormat, rightFormat, Optional.empty()));
+                    : Optional.of(PairValues.read(set.values(pair), leftFormat, rightFormat, Optional.empty(),
+                            set.table, variations));
         }
     }
 
     /**
      * Right glyphs in ascending order.
      *
+     * @param table   table of the set, which offsets in the values are relative to instead of the subtable
      * @param records right glyph and values of each pair
      */
-    private record PairSet(char[] rightGlyphs, FontReader records, int recordSize) {
+    private record PairSet(char[] rightGlyphs, FontReader table, FontReader records, int recordSize) {
 
         static PairSet read(FontReader table, int valueSize, LayoutBudget budget) throws FontFormatException {
             int count = table.readUInt16();
@@ -715,7 +749,7 @@ final class GposPositioning {
                 }
                 records.skip(valueSize);
             }
-            return new PairSet(rightGlyphs, records, recordSize);
+            return new PairSet(rightGlyphs, table, records, recordSize);
         }
 
         FontReader values(int index) throws FontFormatException {
@@ -726,10 +760,13 @@ final class GposPositioning {
     /**
      * Format 2: a matrix with values for each class of left glyphs and each class of right ones. It has every pair
      * whose left glyph is covered, including those with class 0, unless a class is outside of the matrix.
+     *
+     * @param table subtable that contains the matrix
      */
     private record ClassPairs(
             CoverageTable coverage, int leftFormat, int rightFormat, ClassDefTable leftClasses,
-            ClassDefTable rightClasses, int leftCount, int rightCount, FontReader matrix) implements PairSubtable {
+            ClassDefTable rightClasses, int leftCount, int rightCount, FontReader table, FontReader matrix)
+            implements PairSubtable {
 
         static ClassPairs read(FontReader table, LayoutBudget budget) throws FontFormatException {
             int coverageOffset = table.readUInt16();
@@ -749,7 +786,7 @@ final class GposPositioning {
                     leftFormat, rightFormat,
                     budget.readClasses(LayoutTable.open(table, leftClassesOffset, headerSize, "left classes")),
                     budget.readClasses(LayoutTable.open(table, rightClassesOffset, headerSize, "right classes")),
-                    leftCount, rightCount, matrix);
+                    leftCount, rightCount, table, matrix);
         }
 
         @Override
@@ -758,7 +795,7 @@ final class GposPositioning {
         }
 
         @Override
-        public Optional<PairValues> find(int left, int right) throws FontFormatException {
+        public Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException {
             if (coverage.index(left) == CoverageTable.NOT_COVERED) {
                 return Optional.empty();
             }
@@ -770,7 +807,7 @@ final class GposPositioning {
             int size = PairValues.size(leftFormat, rightFormat);
             long offset = ((long) leftClass * rightCount + rightClass) * size;
             return Optional.of(PairValues.read(matrix.slice(offset, size, "pair values"), leftFormat, rightFormat,
-                    Optional.of(new PairAdjustment.ClassPair(leftClass, rightClass))));
+                    Optional.of(new PairAdjustment.ClassPair(leftClass, rightClass)), table, variations));
         }
     }
 
@@ -818,7 +855,7 @@ final class GposPositioning {
                     }
                     int base = subtable.bases.index(run.glyphIds[bases[j]]);
                     Optional<MarkAttachment.Anchors> anchors = base == CoverageTable.NOT_COVERED
-                            ? Optional.empty() : subtable.anchors(mark, base, index, isExtension);
+                            ? Optional.empty() : subtable.anchors(mark, base, index, isExtension, run.variations);
                     if (anchors.isPresent()) {
                         run.attach(i, bases[j], anchors.get());
                         isEffective = true;
@@ -879,7 +916,7 @@ final class GposPositioning {
                     }
                     int component = run.ligatureParts.get(i).componentOf(run.ligatureParts.get(base));
                     Optional<MarkAttachment.Anchors> anchors =
-                            subtable.anchors(mark, ligature, component, index, isExtension);
+                            subtable.anchors(mark, ligature, component, index, isExtension, run.variations);
                     if (anchors.isPresent()) {
                         run.attach(i, base, anchors.get());
                         isEffective = true;
@@ -915,7 +952,7 @@ final class GposPositioning {
                 int glyphId = run.glyphIds[i];
                 if (preceding >= 0 && run.marks.get(preceding) && !run.skips(filter, i)
                         && run.ligatureParts.get(i).canStackOn(run.ligatureParts.get(preceding))) {
-                    Optional<MarkAttachment.Anchors> anchors = find(glyphId, run.glyphIds[preceding]);
+                    Optional<MarkAttachment.Anchors> anchors = find(run, glyphId, run.glyphIds[preceding]);
                     if (anchors.isPresent()) {
                         run.attach(i, preceding, anchors.get());
                         isEffective = true;
@@ -929,13 +966,15 @@ final class GposPositioning {
         }
 
         /** Returns the anchors from the first subtable that has both of them. */
-        private Optional<MarkAttachment.Anchors> find(int glyphId, int precedingId) throws FontFormatException {
+        private Optional<MarkAttachment.Anchors> find(Run run, int glyphId, int precedingId)
+                throws FontFormatException {
             for (MarkSubtable subtable : subtables) {
                 int mark = subtable.marks.index(glyphId);
                 int base = mark == CoverageTable.NOT_COVERED
                         ? CoverageTable.NOT_COVERED : subtable.bases.index(precedingId);
                 if (base != CoverageTable.NOT_COVERED) {
-                    Optional<MarkAttachment.Anchors> anchors = subtable.anchors(mark, base, index, isExtension);
+                    Optional<MarkAttachment.Anchors> anchors =
+                            subtable.anchors(mark, base, index, isExtension, run.variations);
                     if (anchors.isPresent()) {
                         return anchors;
                     }
@@ -948,7 +987,7 @@ final class GposPositioning {
     /** Reads an anchor in advance. The offset is relative to a table, whose reader is behind the header. */
     private static void checkAnchor(FontReader table, int offset, LayoutBudget budget) throws FontFormatException {
         FontReader anchor = LayoutTable.open(table, offset, table.position(), "anchor");
-        MarkAttachment.Anchor.read(anchor);
+        MarkAttachment.Anchor.read(anchor, GposVariations.NONE); // Their variations are optional.
         budget.useBytes(anchor.position());
     }
 
@@ -1000,9 +1039,9 @@ final class GposPositioning {
             return records.slice(4L * mark, 2, "class of a mark").readUInt16();
         }
 
-        MarkAttachment.Anchor anchor(int mark) throws FontFormatException {
+        MarkAttachment.Anchor anchor(int mark, GposVariations variations) throws FontFormatException {
             int offset = records.slice(4L * mark + 2, 2, "offset of a mark anchor").readUInt16();
-            return MarkAttachment.Anchor.read(table.sliceFrom(offset, "mark anchor"));
+            return MarkAttachment.Anchor.read(table.sliceFrom(offset, "mark anchor"), variations);
         }
     }
 
@@ -1070,14 +1109,15 @@ final class GposPositioning {
         }
 
         /** Returns the anchors of two glyphs, or empty if the base glyph has none for the class of the mark. */
-        Optional<MarkAttachment.Anchors> anchors(int mark, int base, int lookup, boolean isExtension)
+        Optional<MarkAttachment.Anchors> anchors(
+                int mark, int base, int lookup, boolean isExtension, GposVariations variations)
                 throws FontFormatException {
             int markClass = marks.classOf(mark);
             int baseOffset = matrix.slice(
                     2 * ((long) base * marks.classCount + markClass), 2, "base anchor").readUInt16();
             return baseOffset == 0 ? Optional.empty() : Optional.of(new MarkAttachment.Anchors(
-                    MarkAttachment.Anchor.read(baseArray.sliceFrom(baseOffset, "base anchor")), marks.anchor(mark),
-                    markClass, lookup, index, isExtension));
+                    MarkAttachment.Anchor.read(baseArray.sliceFrom(baseOffset, "base anchor"), variations),
+                    marks.anchor(mark, variations), markClass, lookup, index, isExtension));
         }
     }
 
@@ -1160,8 +1200,8 @@ final class GposPositioning {
          * @param markComponent number of the component that the mark belongs to, or 0 if it follows the ligature
          */
         Optional<MarkAttachment.Anchors> anchors(
-                int mark, int ligature, int markComponent, int lookup, boolean isExtension)
-                throws FontFormatException {
+                int mark, int ligature, int markComponent, int lookup, boolean isExtension,
+                GposVariations variations) throws FontFormatException {
             int offset = offsets.slice(2L * ligature, 2, "ligature offset").readUInt16();
             if (offset == 0) {
                 return Optional.empty();
@@ -1176,8 +1216,8 @@ final class GposPositioning {
             int anchorOffset = table.slice(
                     2 + 2 * ((long) (number - 1) * marks.classCount + markClass), 2, "component anchor").readUInt16();
             return anchorOffset == 0 ? Optional.empty() : Optional.of(new MarkAttachment.Anchors(
-                    MarkAttachment.Anchor.read(table.sliceFrom(anchorOffset, "component anchor")),
-                    marks.anchor(mark), markClass, lookup, index, isExtension,
+                    MarkAttachment.Anchor.read(table.sliceFrom(anchorOffset, "component anchor"), variations),
+                    marks.anchor(mark, variations), markClass, lookup, index, isExtension,
                     Optional.of(new MarkAttachment.Component(number, count, markComponent))));
         }
     }

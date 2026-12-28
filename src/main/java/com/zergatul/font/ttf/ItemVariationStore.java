@@ -109,6 +109,16 @@ final class ItemVariationStore {
      * @throws FontFormatException if the list or the delta set is malformed
      */
     Optional<int[]> deltas(int index, int item) throws FontFormatException {
+        return deltas(index, item, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Returns the same as {@link #deltas(int, int)}, but limits the work.
+     *
+     * @throws FontFormatException also if there are more regions in the list than the given number, unless it does not
+     *                             have the delta set
+     */
+    Optional<int[]> deltas(int index, int item, int maxRegions) throws FontFormatException {
         long offset = index < dataCount ? offset(index) : 0;
         if (offset == 0) {
             return Optional.empty();
@@ -119,6 +129,9 @@ final class ItemVariationStore {
         int count = data.readUInt16();
         if (item >= itemCount) {
             return Optional.empty();
+        }
+        if (count > maxRegions) {
+            throw data.error(4, "there are " + count + " regions, but no more than " + maxRegions + " are supported");
         }
         int wordCount = wordFormat & WORD_DELTA_COUNT_MASK;
         if (wordCount > count) {

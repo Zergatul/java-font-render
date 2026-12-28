@@ -5,12 +5,12 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 
 /**
- * Outlines and horizontal metrics of a face at one position in its design space, see
+ * Outlines, horizontal metrics and glyph positioning of a face at one position in its design space, see
  * {@link FontFace#instance(VariationSettings)}. It is immutable and does not affect the face or its other instances.
  * Everything that does not depend on the glyph is calculated once, so keep the instance for drawing several of them.
  *
- * <p>Line metrics, kerning and lines of text do not vary so far. They come from the face and are those of the default
- * instance.
+ * <p>Line metrics and lines of text do not vary so far. They come from the face and are those of the default instance.
+ * The kerning, marks and other positions are only available for lists of glyphs.
  */
 final class FontInstance {
 
@@ -19,31 +19,37 @@ final class FontInstance {
     private final Optional<CharStringTable> charStrings; // unless the outlines are those of the face itself
     private final Optional<HvarTable> hvar;
     private final Optional<RegionScalars> metricScalars; // for the table
+    private final GposVariations gposVariations;
 
     private FontInstance(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
-                         Optional<HvarTable> hvar, Optional<RegionScalars> metricScalars) {
+                         Optional<HvarTable> hvar, Optional<RegionScalars> metricScalars,
+                         GposVariations gposVariations) {
         this.face = face;
         this.coordinates = coordinates;
         this.charStrings = charStrings;
         this.hvar = hvar;
         this.metricScalars = metricScalars;
+        this.gposVariations = gposVariations;
     }
 
     /** Creates the default instance, where everything comes from the face. */
     static FontInstance ofDefault(FontFace face, NormalizedCoordinates coordinates) {
-        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), Optional.empty());
+        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), Optional.empty(),
+                GposVariations.NONE);
     }
 
     /**
      * Creates another instance.
      *
-     * @param charStrings outlines at this position, or empty if they do not vary
-     * @param hvar        adjustments of the metrics, or empty if the font has no usable ones
+     * @param charStrings    outlines at this position, or empty if they do not vary
+     * @param hvar           adjustments of the metrics, or empty if the font has no usable ones
+     * @param gposVariations adjustments of the values in {@code GPOS} at this position
      */
     static FontInstance of(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
-                           Optional<HvarTable> hvar) throws FontFormatException {
+                           Optional<HvarTable> hvar, GposVariations gposVariations) throws FontFormatException {
         return new FontInstance(face, coordinates, charStrings, hvar,
-                hvar.isPresent() ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty());
+                hvar.isPresent() ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty(),
+                gposVariations);
     }
 
     FontFace face() {
@@ -128,6 +134,39 @@ final class FontInstance {
         }
         return new InstanceMetrics(new GlyphMetrics(advanceWidth, leftSideBearing), advanceProblem, bearingProblem,
                 rightSideBearingDelta);
+    }
+
+    /**
+     * Returns the same lookups as {@link FontFace#gposKerning}, with their values at this position.
+     *
+     * <p>Adjustments are rounded to whole units, with ties toward positive infinity. For marks the distance
+     * between anchors is rounded once. Malformed variation data leaves the affected value at its default.
+     * See {@link FontFace#gposVariationProblem} for the font as a whole.
+     *
+     * <p>The results of this method and the following ones can be {@linkplain GposPositioning#combine combined} with
+     * each other, but not with those of the face or another instance.
+     */
+    Optional<GposPositioning> gposKerning(String script, String language) {
+        return vary(face.gposKerning(script, language));
+    }
+
+    /** Returns the same lookups as {@link FontFace#gposPositioning}, see {@link #gposKerning}. */
+    Optional<GposPositioning> gposPositioning(String script, String language, Substitutions requested) {
+        return vary(face.gposPositioning(script, language, requested));
+    }
+
+    /** Returns the same lookups as {@link FontFace#gposMarks} with their anchors, see {@link #gposKerning}. */
+    Optional<GposPositioning> gposMarks(String script, String language) {
+        return vary(face.gposMarks(script, language));
+    }
+
+    /** Returns the same lookups as {@link FontFace#gposStackedMarks} with their anchors, see {@link #gposKerning}. */
+    Optional<GposPositioning> gposStackedMarks(String script, String language) {
+        return vary(face.gposStackedMarks(script, language));
+    }
+
+    private Optional<GposPositioning> vary(Optional<GposPositioning> positioning) {
+        return positioning.map(lookups -> lookups.at(gposVariations));
     }
 
     /** Only rounds the difference, because the sum could already be rounded to a tie. */

@@ -17,7 +17,7 @@ import java.util.function.ObjIntConsumer;
  * outlines in another way can supply them, see {@link #withOutlines}.
  *
  * <p>Variable fonts are used at their default settings. {@link #variations} describes the others, and
- * {@link #instance(VariationSettings)} provides the outlines and horizontal metrics of single glyphs for them.
+ * {@link #instance(VariationSettings)} provides outlines, horizontal metrics and positioning at the selected settings.
  */
 final class FontFace {
 
@@ -45,6 +45,8 @@ final class FontFace {
     private final Optional<String> variationProblem; // why there are axes, but no usable ones
     private final Optional<HvarTable> hvar;
     private final Optional<String> hvarProblem; // why a font with axes and metrics cannot adjust them
+    private final Optional<ItemVariationStore> gposVariationStore; // for the axes of the font
+    private final Optional<String> gposVariationProblem; // why a font with axes and GPOS has a store, but no usable one
 
     private FontFace(TableDirectory directory) throws FontFormatException {
         HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
@@ -120,6 +122,26 @@ final class FontFace {
         }
         hvar = Optional.ofNullable(metricVariations);
         hvarProblem = Optional.ofNullable(problem);
+        ItemVariationStore positionVariations = null;
+        problem = null;
+        if (gpos.isPresent() && designSpace != null) {
+            if (gdef.isEmpty() && directory.find(GdefTable.TAG).isPresent()) {
+                problem = "the '" + GdefTable.TAG + "' table is malformed or not supported";
+            } else if (gdef.isPresent()) {
+                positionVariations = gdef.get().variationStore().orElse(null);
+                problem = gdef.get().variationProblem().orElse(null);
+            }
+            int axisCount = designSpace.axes().size();
+            // As in HVAR, a store without any regions can be for no axes.
+            if (positionVariations != null && positionVariations.regionCount() > 0
+                    && positionVariations.axisCount() != axisCount) {
+                problem = GdefTable.TAG + ": there are regions for " + positionVariations.axisCount()
+                        + " axes, but the font has " + axisCount;
+                positionVariations = null;
+            }
+        }
+        gposVariationStore = Optional.ofNullable(positionVariations);
+        gposVariationProblem = Optional.ofNullable(problem);
     }
 
     private FontFace(FontFace face, OutlineProvider provider) {
@@ -145,6 +167,8 @@ final class FontFace {
         variationProblem = face.variationProblem;
         hvar = face.hvar;
         hvarProblem = face.hvarProblem;
+        gposVariationStore = face.gposVariationStore;
+        gposVariationProblem = face.gposVariationProblem;
     }
 
     static FontFace read(TableDirectory directory) throws FontFormatException {
@@ -199,9 +223,9 @@ final class FontFace {
     }
 
     /**
-     * Returns the outlines and metrics for the selected values. They are limited to the range of their axis and ignored
-     * for axes that the font does not have, as in {@link FontVariations#normalize}. A font without {@code fvar}, or
-     * whose table has no axes, is not variable and ignores all of them.
+     * Returns the outlines, metrics and positioning for the selected values. They are limited to the range of their
+     * axis and ignored for axes that the font does not have, as in {@link FontVariations#normalize}. A font without
+     * {@code fvar}, or whose table has no axes, is not variable and ignores all of them.
      *
      * @throws FontFormatException if the axes or their mapping are malformed or not supported, but values are selected,
      *                             or for the same reasons as {@link #instance(NormalizedCoordinates)}
@@ -215,7 +239,7 @@ final class FontFace {
     }
 
     /**
-     * Returns the outlines and metrics at a position in the design space, for example that of a
+     * Returns the outlines, metrics and positioning at a position in the design space, for example that of a
      * {@linkplain FontVariations#normalizeInstance named instance}.
      *
      * <p>At the default position, they are those of the face. {@code CFF2} supports all others. The outlines of
@@ -223,7 +247,8 @@ final class FontFace {
      * they are the same everywhere.
      *
      * <p>Horizontal metrics vary if the font has a usable {@code HVAR} table. Without one, they are those of the
-     * default instance, while the outlines stay available, see {@link #advanceVariationProblem}.
+     * default instance, while the outlines stay available, see {@link #advanceVariationProblem}. The same applies to
+     * the values in {@code GPOS} and their data in {@code GDEF}, see {@link #gposVariationProblem}.
      *
      * @param coordinates coordinates that were calculated for this font. If it is not variable, there are none.
      * @throws FontFormatException      for the same reasons as {@link #checkOutlines}, or if the position is not the
@@ -232,11 +257,7 @@ final class FontFace {
      * @throws IllegalArgumentException if the coordinates are for another number of axes than the font has
      */
     FontInstance instance(NormalizedCoordinates coordinates) throws FontFormatException {
-        int axisCount = variations.map(designSpace -> designSpace.axes().size()).orElse(0);
-        if (coordinates.axisCount() != axisCount) {
-            throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
-                    + " axes, but the font has " + axisCount);
-        }
+        checkCoordinates(coordinates);
         checkOutlines();
         if (coordinates.isDefault()) {
             return FontInstance.ofDefault(this, coordinates);
@@ -248,7 +269,41 @@ final class FontFace {
             throw new FontFormatException("variations of TrueType outlines ('gvar') are not supported");
         }
         return FontInstance.of(this, coordinates, charStrings.orElse(null) instanceof Cff2Table table
-                ? Optional.of(table.instance(coordinates)) : Optional.empty(), hvar);
+                ? Optional.of(table.instance(coordinates)) : Optional.empty(), hvar, positioningAt(coordinates));
+    }
+
+    private void checkCoordinates(NormalizedCoordinates coordinates) {
+        int axisCount = variations.map(designSpace -> designSpace.axes().size()).orElse(0);
+        if (coordinates.axisCount() != axisCount) {
+            throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
+                    + " axes, but the font has " + axisCount);
+        }
+    }
+
+    /**
+     * Returns the adjustments of the values in {@code GPOS} at a position in the design space. This does not depend on
+     * whether the library supports the outlines there. At the default position, or without any usable data, nothing is
+     * adjusted.
+     *
+     * <p>The result can be used for everything that the methods for {@code GPOS} return, see
+     * {@link GposPositioning#at}. {@link FontInstance} does this for its own position.
+     *
+     * @param coordinates coordinates that were calculated for this font
+     * @throws IllegalArgumentException if the coordinates are for another number of axes than the font has
+     */
+    GposVariations gposVariations(NormalizedCoordinates coordinates) throws FontFormatException {
+        checkCoordinates(coordinates);
+        return coordinates.isDefault() ? GposVariations.NONE : positioningAt(coordinates);
+    }
+
+    /** Whether GPOS has a usable variation store. Individual lookups can still have fixed values. */
+    boolean hasVaryingPositioning() {
+        return gposVariationStore.isPresent() && gposVariationStore.get().regionCount() > 0;
+    }
+
+    private GposVariations positioningAt(NormalizedCoordinates coordinates) throws FontFormatException {
+        return hasVaryingPositioning() ? GposVariations.of(gposVariationStore.get().scalars(coordinates))
+                : GposVariations.NONE;
     }
 
     /**
@@ -268,6 +323,16 @@ final class FontFace {
         }
         return variations.isPresent() && hmtx.isEmpty()
                 ? Optional.of("the font has no usable horizontal metrics") : hvarProblem;
+    }
+
+    /**
+     * Explains why kerning, marks and other values in {@code GPOS} are those of the default instance everywhere, which
+     * is the case if their data in {@code GDEF} is malformed or for other axes. The result is empty if this data is
+     * usable, or if the font has none, because nothing is supposed to vary then. Data of single values can still be
+     * malformed, which only affects these.
+     */
+    Optional<String> gposVariationProblem() {
+        return gposVariationProblem;
     }
 
     /**

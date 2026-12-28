@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings, but single `CFF2` glyphs can also be drawn at [others](#other-instances).
+A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings, but single `CFF2` glyphs can also be drawn at [others](#other-instances).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -32,14 +32,14 @@ The OpenType Layout parser reads the scripts, language systems, features and loo
 `GposPositioning` interprets lookups in `GPOS` for one script and language. They come from the `kern` feature, which depends on the selected [kerning](#kerning), from the `mark` feature if [marks are attached](#combining-marks), also from `mkmk` if they are [stacked](#stacked-marks), and from the features selected with [`Substitutions`](#substitutions). The selected features have the same tags as in `GSUB`, including `rlig` and the feature that the language system marks as required. They apply even if `GSUB` has nothing usable for them.
 
 - Single adjustments (lookup type 1) and pair adjustments (type 2) are supported in both formats, directly or in extension subtables (type 9). Contextual lookups and other unsupported lookup types are skipped, while the remaining ones still apply.
-- Attachments of marks to base glyphs (type 4) are supported in the `mark` feature, also in extension subtables. Every mark has an anchor and a class, and every base glyph has up to one anchor per class. The mark is moved so that its anchor meets that of its class. If the base glyph has no anchor for this class, the next subtable is tried. All three anchor formats are read, but only their coordinates are used. Contour points (format 2) only matter for hinted outlines, and device tables and variations (format 3) are skipped as described below.
+- Attachments of marks to base glyphs (type 4) are supported in the `mark` feature, also in extension subtables. Every mark has an anchor and a class, and every base glyph has up to one anchor per class. The mark is moved so that its anchor meets that of its class. If the base glyph has no anchor for this class, the next subtable is tried. All three anchor formats are read, but only their coordinates are used. Contour points (format 2) only matter for hinted outlines, and the device tables and variations of format 3 are treated as described below.
 - Attachments of marks to ligatures (type 5) are supported in the same places. Every ligature has a table with a row for each component, which has up to one anchor per class. A mark uses the row of the character that it follows, and one after the whole ligature uses the last row. If the mark belongs to a component beyond the table, the last row counts too. If this row has no anchor for the class, no other row is tried, but the next subtable is. The lookup decides which glyphs are ligatures. Their class in `GDEF` does not matter, and neither does whether a substitution made them.
 - Attachments of marks to other marks (type 6) work the same way, with an earlier mark instead of the base glyph. They are supported in `mark` and `mkmk` if marks are stacked.
 - Lookups apply to the glyphs after substitutions, in the order of their indexes across all features, and add up. A lookup that several features share applies once. If `kern` is one of them and `GPOS` kerning is in use, its values count as kerning, and otherwise as positioning by the other features.
 - Within a lookup, the first subtable that has the glyph or pair counts, even if its values are zero. For pairs in format 2, that is every pair with a covered left glyph and classes inside the matrix, including class 0.
 - If the required feature is `kern`, it still applies only when `GPOS` kerning is requested. Other required features apply only together with selected substitutions.
 - If a subtable for pairs has a value format for the right glyph, the next pair starts after this glyph. Otherwise the right glyph also starts the next pair.
-- Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables and variations are skipped without being read, so variable fonts use their default values.
+- Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables are ignored. Variations have no effect on the face, which uses the default values, but they apply to [other instances](#kerning-and-marks) of a variable font.
 - Lookup flags can skip base glyphs, ligatures or marks, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without glyph classes, `GPOS` can still skip marks identified by their anchors when mark positioning is enabled. The library does not infer classes from Unicode.
 - All data is checked when it is read, except for skipped lookups. If any used part is malformed, none of them apply, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts. The kerning, `mark`, `mkmk` and the selected features are read separately, each with its own limits, so a problem with one of them does not affect the others. The same applies to attachments to ligatures, which are read apart from the rest of `mark` and `mkmk`. If they are malformed, marks are still attached to base glyphs.
 
@@ -223,7 +223,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
 - TrueType, CFF and CFF2 faces provide outlines by themselves, and they work in the same way for metrics, text lines and fallback, also within one collection. `glyph(id)` returns the numbered points or components of a TrueType glyph, so it is not available for CFF and CFF2. Advance widths always come from `hmtx`.
-- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the CFF2 outlines and horizontal metrics of [other instances](#other-instances) for single glyphs.
+- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the CFF2 outlines, horizontal metrics and `GPOS` positioning of [other instances](#other-instances), but lines of text do not use them yet.
 - A malformed `CFF` or `CFF2` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case. If a font has both tables, only `CFF2` is used, even if it is malformed.
 - Color layers and legacy kerning are only used with TrueType outlines.
 - Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
@@ -267,7 +267,7 @@ if (!instances.isEmpty()) {
 
 ### Other instances
 
-`FontFace.instance` returns the outlines and horizontal metrics of a CFF2 face for other settings. Everything that does not depend on the glyph is calculated once, so keep the `FontInstance` to draw several glyphs.
+`FontFace.instance` returns the outlines, horizontal metrics and glyph positioning of a CFF2 face for other settings. Everything that does not depend on the glyph is calculated once, so keep the `FontInstance` to draw several glyphs.
 
 ```java
 FontInstance bold = face.instance(VariationSettings.DEFAULT.with("wght", 700));
@@ -281,7 +281,7 @@ if (!variations.instances().isEmpty()) {
 ```
 
 - A `FontInstance` is immutable. The face and its other instances stay as they are. `coordinates()` returns the selected position.
-- Outlines and [horizontal metrics](#horizontal-metrics) vary. Line metrics, kerning and marks are still those of the default instance (`MVAR` and variations in `GPOS` are not read). This is why an instance cannot be used for [lines of text](#text-lines). The viewer has [controls](#variations-in-the-viewer) for single glyphs only.
+- Outlines, [horizontal metrics](#horizontal-metrics), and [kerning and marks](#kerning-and-marks) vary. Line metrics are still those of the default instance (`MVAR` is not read), and so are substitutions and the choice of lookups (variations of features are ignored). An instance cannot be used for [lines of text](#text-lines) yet. The viewer has [controls](#variations-in-the-viewer) for single glyphs only.
 - `FontFace.hasVaryingOutlines()` includes outline variations the library cannot render yet. `FontFace.hasVaryingMetrics()` checks separately for horizontal metric variations in a readable `HVAR` table.
 - A malformed glyph or font dictionary only affects its own glyphs, as in the face. A glyph can also be valid at some positions only, for example if a blended value is too large at others.
 
@@ -318,6 +318,30 @@ The table is read as follows.
 - Maps and delta sets stay compressed. Only the entry and the deltas of the requested glyph are read, with 8, 16 or 32 bits each.
 - A glyph whose delta set does not exist has no variation, which includes the index that the specification reserves for this purpose.
 - The regions have to be for as many axes as `fvar` has, unless there are none.
+
+#### Kerning and marks
+
+Use `gposKerning`, `gposPositioning`, `gposMarks` and `gposStackedMarks` on a `FontInstance` to position a run of glyphs. They select the same lookups as the face and adjust the values for the selected axes. `TextLine` still uses the default instance.
+
+```java
+FontInstance bold = face.instance(VariationSettings.DEFAULT.with("wght", 700));
+Optional<GposPositioning> positioning = GposPositioning.combine(
+        bold.gposKerning("latn", "dflt"), bold.gposMarks("latn", "dflt"));
+if (positioning.isPresent()) {
+    var adjustments = positioning.get().adjustments(glyphIds); // in font units
+}
+```
+
+- Placements and advances of single and pair adjustments vary, and so do the anchors of base glyphs, ligatures, marks and stacked marks. This includes both formats of pairs and lookups in extensions. The vertical advance is ignored, as in the face.
+- The data comes from the variation store in `GDEF` version 1.3. Its scalars are calculated once for each instance.
+- The library computes adjustments in double precision. For single and pair positioning, it rounds each adjustment to whole units and adds it to the default value. Ties round toward positive infinity. Each adjusted value is limited to the signed 16-bit range of the field in the font.
+- Mark anchors retain fractional coordinates. `anchors.xOffset()` and `anchors.yOffset()` subtract the mark anchor from the base anchor before rounding. Rounding the two coordinates separately can move a mark by a whole font unit, and that error can accumulate when stacking marks.
+- Conventional device tables, which correct values at certain sizes, are still ignored.
+- If the reference of a value or its delta set is malformed, only this value stays that of the default instance. The same applies to a list with more than 1,024 regions, which limits the work for each value. A delta set that does not exist means that the value does not vary.
+- If the variation store as a whole is malformed or for other axes, all values are those of the default instance. `FontFace.gposVariationProblem()` then has the reason. Glyph classes, outlines and metrics stay usable. A font without a store has no problem, because nothing is supposed to vary.
+- At the default position, the values are always those of the face, even if the store has regions that apply everywhere.
+- Combine lookups from the same instance. `combine` rejects lookups that use different variation data. A default instance can share lookups with its face.
+- `gposVariations(coordinates)` of a face and `GposPositioning.at` provide the same values if `instance` fails because the outlines are not supported, as for `gvar`.
 
 ### Normalization
 
@@ -937,6 +961,17 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - Generated fonts have up to three axes, all sizes of deltas and map entries, both formats of maps, maps that are too short, missing maps, and glyphs without a delta set. Installed fonts, or those in `comparisonFonts`, are compared at the ends of each axis, at all named instances and at random settings. The script also compiles the tables from XML dumps in the fontTools test suite, some of which have data for side bearings.
 - For TrueType fonts, only the table is compared, because the library does not support their other instances.
 - fontTools receives the normalized coordinates from the library and does not round metrics. The script rounds them with exact fractions, as described above.
+
+`GposVariationComparisonTest` compares the [variations of kerning and marks](#kerning-and-marks) with fontTools and HarfBuzz. The tests with HarfBuzz do not need fontTools, and the other way round.
+
+```powershell
+.\gradlew.bat comparisonTest --tests "*GposVariation*" "-PfontTools=../fontTools" "-PcomparisonFonts=C:/My Fonts"
+```
+
+- Generated fonts have all supported lookups with random references to delta sets, conventional device tables and missing delta sets in between, and ligatures with marks on their components. The real ones are the variable fonts among those that are installed or in `comparisonFonts`, including TrueType fonts, whose outlines do not matter here. The output has the number of values that differ from the default instance. For generated fonts, each kind has to occur at least 500 times.
+- fontTools writes static tables for each position. The tests compare all single and pair adjustments and the individual anchor coordinates rounded to whole font units. For real fonts, fontTools merges the variation data into static instances. For generated fonts, the script visits each value because the merger cannot handle all the generated subtables.
+- HarfBuzz shapes lines at the same positions. The tests compare advances and final offsets, including those of stacked marks. If an offset differs, the entire line must match after repeating anchor subtraction in HarfBuzz’s single precision. The tests report how many lines require this check. Generated fonts use exactly representable scalars and must match on the first pass.
+- For real fonts, HarfBuzz reads copies with a character for each glyph and with axes from -1 to 1, so that both sides use the same coordinates. Lookups with unsupported types and variations of features are removed from these copies, because the library ignores them.
 
 `CffRasterizerComparisonTest` renders the glyphs of the CFF and CFF2 fonts among them twice with this library, once with the original cubic curves and once with quadratic ones. `QuadraticApproximation` creates these with an error of at most 1/65536 em, and is not used for anything else. The test uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves and needs neither fonts nor fontTools.
 

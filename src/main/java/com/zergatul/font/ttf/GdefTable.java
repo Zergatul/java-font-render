@@ -3,8 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Optional;
 
 /**
- * Glyph classes from the {@code GDEF} table, which tell lookups what to skip. Attachment points, ligature carets and
- * variations are ignored.
+ * Glyph classes from the {@code GDEF} table, which tell lookups what to skip, and the data for the variations of the
+ * values in {@code GPOS}. Attachment points and ligature carets are ignored.
  */
 final class GdefTable {
 
@@ -18,16 +18,24 @@ final class GdefTable {
     private final Optional<ClassDefTable> glyphClasses;
     private final Optional<ClassDefTable> markAttachmentClasses;
     private final Optional<FontReader> markGlyphSets;
+    private final Optional<ItemVariationStore> variationStore;
+    private final Optional<String> variationProblem; // why there is a store, but no usable one
 
     private GdefTable(
             Optional<ClassDefTable> glyphClasses, Optional<ClassDefTable> markAttachmentClasses,
-            Optional<FontReader> markGlyphSets) {
+            Optional<FontReader> markGlyphSets, Optional<ItemVariationStore> variationStore,
+            Optional<String> variationProblem) {
         this.glyphClasses = glyphClasses;
         this.markAttachmentClasses = markAttachmentClasses;
         this.markGlyphSets = markGlyphSets;
+        this.variationStore = variationStore;
+        this.variationProblem = variationProblem;
     }
 
-    /** Reads the table from a reader positioned at its start. Sets of marks are only read on request. */
+    /**
+     * Reads the table from a reader positioned at its start. Sets of marks are only read on request. A malformed
+     * variation store does not affect anything else, see {@link #variationProblem}.
+     */
     static GdefTable read(FontReader table) throws FontFormatException {
         int majorVersion = table.readUInt16();
         int minorVersion = table.readUInt16();
@@ -38,13 +46,20 @@ final class GdefTable {
         table.skip(4); // offsets of the attachment points and ligature carets
         int markAttachmentClassesOffset = table.readUInt16();
         int markGlyphSetsOffset = minorVersion >= 2 ? table.readUInt16() : 0;
-        if (minorVersion >= 3) {
-            table.skip(4); // offset of the variations
+        long variationStoreOffset = minorVersion >= 3 ? table.readUInt32() : 0;
+        ItemVariationStore variationStore = null;
+        String variationProblem = null;
+        try {
+            Optional<FontReader> store = open(table, variationStoreOffset, "item variation store");
+            variationStore = store.isPresent() ? ItemVariationStore.read(store.get()) : null;
+        } catch (FontFormatException e) {
+            variationProblem = e.getMessage();
         }
         return new GdefTable(
                 readClasses(table, glyphClassesOffset, "glyph classes"),
                 readClasses(table, markAttachmentClassesOffset, "mark attachment classes"),
-                open(table, markGlyphSetsOffset, "mark glyph sets"));
+                open(table, markGlyphSetsOffset, "mark glyph sets"),
+                Optional.ofNullable(variationStore), Optional.ofNullable(variationProblem));
     }
 
     private static Optional<ClassDefTable> readClasses(FontReader table, int offset, String name)
@@ -53,10 +68,20 @@ final class GdefTable {
         return reader.isPresent() ? Optional.of(ClassDefTable.read(reader.get())) : Optional.empty();
     }
 
-    private static Optional<FontReader> open(FontReader table, int offset, String name) throws FontFormatException {
+    private static Optional<FontReader> open(FontReader table, long offset, String name) throws FontFormatException {
         return offset == 0
                 ? Optional.empty()
                 : Optional.of(LayoutTable.open(table, offset, table.position(), name));
+    }
+
+    /** Returns the data for variations in {@code GPOS}, or empty if there is none or no usable one. */
+    Optional<ItemVariationStore> variationStore() {
+        return variationStore;
+    }
+
+    /** Explains why the {@link #variationStore} is not usable, or returns empty if it is or does not exist. */
+    Optional<String> variationProblem() {
+        return variationProblem;
     }
 
     /** Tells whether the font classifies its glyphs, even if it does so for none of them. */

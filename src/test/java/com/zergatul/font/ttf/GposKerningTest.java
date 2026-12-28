@@ -122,7 +122,7 @@ class GposKerningTest {
             ValueRecord expected = new ValueRecord(
                     (format & 1) == 0 ? 0 : -1, (format & 2) == 0 ? 0 : -2, (format & 4) == 0 ? 0 : -3);
             FontReader reader = new FontReader(words(record));
-            assertEquals(expected, ValueRecord.read(reader, format));
+            assertEquals(expected, ValueRecord.read(reader, format, reader, GposVariations.NONE));
             assertEquals(ValueRecord.size(format), reader.position());
         }
         // Both formats together, where every record must have the right size

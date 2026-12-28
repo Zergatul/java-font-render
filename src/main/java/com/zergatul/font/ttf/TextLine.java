@@ -461,7 +461,7 @@ final class TextLine {
         LineGlyph base = glyphs.get(start + attachment.base());
         MarkAttachment.Anchors anchors = attachment.anchors();
         return new MarkAttachment(start + attachment.base(), anchors,
-                checkedPlacement(base.originX() + anchors.base().x() - anchors.mark().x() - x),
+                checkedPlacement(base.originX() + anchors.xOffset() - x),
                 checkedPlacement(attachment.yPlacement()));
     }
 
