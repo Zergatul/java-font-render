@@ -33,12 +33,11 @@ record HbShape(Path executable) {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
     /**
-     * Other substitutions and positions that are on by default. Marks are attached to each other by {@code mkmk}.
-     * Without {@code rvrn}, variable fonts can replace glyphs even at their default settings, such as the dollar sign
-     * in Bahnschrift.
+     * Other substitutions and positions that are on by default. Without {@code rvrn}, variable fonts can replace glyphs
+     * even at their default settings, such as the dollar sign in Bahnschrift.
      */
     private static final List<String> OTHER_FEATURES = List.of(
-            "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist", "mkmk");
+            "rvrn", "ltra", "ltrm", "ccmp", "locl", "rclt", "calt", "clig", "dist");
 
     /** Everything that {@link Substitutions#features()} can have. HarfBuzz enables only {@code liga} by default. */
     private static final List<String> OPTIONAL_FEATURES = List.of(
@@ -105,7 +104,8 @@ record HbShape(Path executable) {
             MarkPositioning marks) {
         List<String> selected = substitutions.features();
         StringBuilder features = new StringBuilder("kern=").append(kerning ? 1 : 0)
-                .append(",mark=").append(marks == MarkPositioning.GPOS ? 1 : 0)
+                .append(",mark=").append(marks == MarkPositioning.NONE ? 0 : 1)
+                .append(",mkmk=").append(marks == MarkPositioning.GPOS_STACKED ? 1 : 0)
                 .append(",rlig=").append(selected.isEmpty() ? 0 : 1);
         OPTIONAL_FEATURES.forEach(feature -> features.append(',').append(feature).append('=')
                 .append(selected.contains(feature) ? 1 : 0));

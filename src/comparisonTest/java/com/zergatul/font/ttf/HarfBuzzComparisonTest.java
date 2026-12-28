@@ -100,6 +100,12 @@ class HarfBuzzComparisonTest {
         MOVED_BASE_GLYPH, MOVED_AFTER_ATTACHMENT, LIGATURE, SUBSTITUTED_MARK, FIRST_PART, LATER_PART, KERNED_ACROSS
     }
 
+    /** The same for marks that are attached to each other. */
+    private enum StackCase {
+        STACKED, LONG_CHAIN, WITHOUT_BASE_GLYPH, REPEATED_MARK, SKIPPED_MARK, EXTENSION, LATER_SUBTABLE, LATER_CLASS,
+        SEVERAL_ON_ONE, MOVED_AFTER_ATTACHMENT, SUBSTITUTED_MARK, BASE_GLYPH_INSTEAD, OTHER_COMPONENT, KERNED_ACROSS
+    }
+
     private static HbShape harfBuzz;
 
     /** Fonts and exchanged data are kept if a test fails, so that the reported command can be repeated. */
@@ -479,6 +485,151 @@ class HarfBuzzComparisonTest {
         }
     }
 
+    static LongStream stackSeeds() {
+        return LongStream.rangeClosed(1, 300);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("stackSeeds")
+    void generatedStackedMarks(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        boolean isShared = seed % 4 == 0;
+        Path file = Files.write(directory.resolve("stacks-" + seed + ".ttf"), random.stackedMarkFont(false, isShared));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        Substitutions substitutions = positioningCombination(seed);
+        comparison.compare(texts, Kerning.GPOS, substitutions, MarkPositioning.GPOS_STACKED, "en",
+                LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "de", "DEU ");
+        if (!isShared) { // the same font, but only with attachments to base glyphs
+            comparison.compare(texts, Kerning.GPOS, substitutions, MarkPositioning.GPOS, "en",
+                    LayoutTable.DEFAULT_LANGUAGE);
+        }
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 })
+    void generatedStackedMarksWithLegacyKerning(long seed) throws IOException {
+        int stacked = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(
+                    directory.resolve("legacy-stacks-" + variant + ".ttf"), random.stackedMarkFont(true, false));
+            List<String> texts = commonTexts(random);
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            comparison.compare(texts, Kerning.AUTO, positioningCombination(variant), MarkPositioning.GPOS_STACKED,
+                    "en", LayoutTable.DEFAULT_LANGUAGE);
+            assertEquals(Kerning.LEGACY, comparison.used);
+            stacked += comparison.stacked;
+        }
+        assertTrue(stacked > 0);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 })
+    void generatedStackedMarksWithoutClasses(long seed) throws IOException {
+        int stacked = 0;
+        for (long variant = 4 * seed; variant < 4 * seed + 4; variant++) {
+            RandomFont random = new RandomFont(variant);
+            Path file = Files.write(directory.resolve("unclassified-stacks-" + variant + ".ttf"),
+                    random.unclassifiedMarkFont(true));
+            List<String> texts = commonTexts(random);
+            Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+            comparison.compare(texts, Kerning.GPOS, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "en",
+                    LayoutTable.DEFAULT_LANGUAGE);
+            stacked += comparison.stacked;
+        }
+        assertTrue(stacked > 0);
+    }
+
+    @Test
+    void generatedFontsCoverAllStackedMarks() throws IOException {
+        Map<StackCase, Integer> fonts = new TreeMap<>();
+        for (long seed : stackSeeds().toArray()) {
+            RandomFont random = new RandomFont(seed);
+            FontFace face = new FontFile(new FontReader(random.stackedMarkFont(false, seed % 4 == 0))).face(0);
+            Set<StackCase> found = EnumSet.noneOf(StackCase.class);
+            for (String text : commonTexts(random)) {
+                Substitutions substitutions = positioningCombination(seed);
+                List<PairAdjustment> trace = new ArrayList<>();
+                TextLine line = TextLine.layOut(new ScaledFont(face, 16), FontFallback.NONE, text, Kerning.GPOS,
+                        substitutions, MarkPositioning.GPOS_STACKED, "latn", "dflt", trace::add);
+                List<SubstitutedGlyph> glyphs = ResolvedRun.resolve(
+                        face, FontFallback.NONE, text, substitutions, "latn", "dflt").getFirst().glyphs();
+                addCases(line, glyphs, trace, found);
+            }
+            found.forEach(name -> fonts.merge(name, 1, Integer::sum));
+        }
+        for (StackCase name : StackCase.values()) {
+            assertTrue(fonts.getOrDefault(name, 0) >= 20, name + " in " + fonts);
+        }
+    }
+
+    private static void addCases(
+            TextLine line, List<SubstitutedGlyph> substituted, List<PairAdjustment> trace, Set<StackCase> found) {
+        List<TextLine.LineGlyph> glyphs = line.glyphs();
+        int[] lengths = new int[glyphs.size()]; // number of marks below each one
+        BitSet earlierMarks = new BitSet();
+        for (int i = 1; i < lengths.length; i++) {
+            TextLine.LineGlyph glyph = glyphs.get(i);
+            boolean followsMark = glyph.isZeroWidthMark() && glyphs.get(i - 1).isZeroWidthMark();
+            if (followsMark && !substituted.get(i).ligaturePart().canStackOn(substituted.get(i - 1).ligaturePart())) {
+                found.add(StackCase.OTHER_COMPONENT);
+            }
+            if (!isStacked(line, glyph)) {
+                if (followsMark && glyph.attachment().isPresent()) {
+                    found.add(StackCase.BASE_GLYPH_INSTEAD);
+                }
+                continue;
+            }
+            MarkAttachment attachment = glyph.attachment().orElseThrow();
+            MarkAttachment.Anchors anchors = attachment.anchors();
+            TextLine.LineGlyph earlier = glyphs.get(attachment.base());
+            found.add(StackCase.STACKED);
+            lengths[i] = lengths[attachment.base()] + 1;
+            if (lengths[i] >= 3) {
+                found.add(StackCase.LONG_CHAIN);
+            }
+            if (earlier.attachment().isEmpty()) {
+                found.add(StackCase.WITHOUT_BASE_GLYPH);
+            }
+            if (earlier.glyphId() == glyph.glyphId()) {
+                found.add(StackCase.REPEATED_MARK);
+            }
+            if (attachment.base() < i - 1) {
+                found.add(StackCase.SKIPPED_MARK);
+            }
+            if (anchors.isExtension()) {
+                found.add(StackCase.EXTENSION);
+            }
+            if (anchors.subtable() > 0) {
+                found.add(StackCase.LATER_SUBTABLE);
+            }
+            if (anchors.markClass() > 0) {
+                found.add(StackCase.LATER_CLASS);
+            }
+            if (earlierMarks.get(attachment.base())) {
+                found.add(StackCase.SEVERAL_ON_ONE);
+            }
+            earlierMarks.set(attachment.base());
+            if (glyph.yPlacement() != attachment.yPlacement()) {
+                found.add(StackCase.MOVED_AFTER_ATTACHMENT);
+            }
+            if (glyph.isSubstituted()) {
+                found.add(StackCase.SUBSTITUTED_MARK);
+            }
+        }
+        if (trace.stream().anyMatch(pair -> pair.leftValue().xAdvance() != 0 && glyphs.subList(
+                pair.left() + 1, pair.right()).stream().anyMatch(glyph -> isStacked(line, glyph)))) {
+            found.add(StackCase.KERNED_ACROSS);
+        }
+    }
+
+    private static boolean isStacked(TextLine line, TextLine.LineGlyph glyph) {
+        return glyph.attachment().filter(
+                attachment -> line.glyphs().get(attachment.base()).isZeroWidthMark()).isPresent();
+    }
+
     private static void addCases(TextLine line, List<PairAdjustment> trace, Set<MarkCase> found) {
         BitSet bases = new BitSet();
         for (int i = 0; i < line.glyphs().size(); i++) {
@@ -746,6 +897,164 @@ class HarfBuzzComparisonTest {
             compared = true;
         }
         Assumptions.assumeTrue(compared, "No TrueType face has comparable marks for Latin");
+    }
+
+    /**
+     * Compares letters that are followed by up to five marks, which are attached to each other. As above, neither the
+     * composition nor the order of the marks is different in HarfBuzz.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("markFonts")
+    void installedStackedMarks(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        int stacked = 0;
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            List<String> texts = hasComparableStacks(font.directory(i), face) ? stackedTexts(face) : List.of();
+            if (texts.isEmpty()) {
+                continue;
+            }
+            Comparison comparison = new Comparison(file, font, i);
+            comparison.compare(texts, Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "en", "ENG ");
+            stacked += comparison.stacked;
+            comparison.compare(texts, Kerning.AUTO, Substitutions.NONE, MarkPositioning.GPOS_STACKED, "en", "ENG ");
+            comparison.compare(texts, Kerning.AUTO, Substitutions.NONE, MarkPositioning.GPOS, "en", "ENG ");
+            assertEquals(0, comparison.stacked);
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face attaches marks to each other for Latin");
+        assertTrue(stacked > 0 || System.getProperty("comparisonFonts") != null, "No mark is attached to another one");
+    }
+
+    /** Compares all marks on top of each other, see {@link #installedMarkGlyphs}. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("markFonts")
+    void installedStackedMarkGlyphs(Path file) throws IOException {
+        Assumptions.assumeTrue(Files.exists(file), "This font is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        int stacked = 0;
+        boolean compared = false;
+        for (int i = 0; i < font.faceCount(); i++) {
+            FontFace face = font.face(i);
+            if (!hasComparableStacks(font.directory(i), face)) {
+                continue;
+            }
+            Path copy = Files.write(directory.resolve("stacks-" + i + ".ttf"), withPrivateCharacters(
+                    font.directory(i), face.numGlyphs()));
+            Comparison comparison = new Comparison(copy, new FontFile(FontReader.open(copy)), 0);
+            comparison.compare(stackedGlyphs(font.directory(i), face), Kerning.AUTO, Substitutions.NONE,
+                    MarkPositioning.GPOS_STACKED, "en", "ENG ");
+            stacked += comparison.stacked;
+            compared = true;
+        }
+        Assumptions.assumeTrue(compared, "No TrueType face attaches marks to each other for Latin");
+        assertTrue(stacked > 0 || System.getProperty("comparisonFonts") != null, "No mark is attached to another one");
+    }
+
+    /**
+     * Without the attachment between the marks, both accents would be in the same place. Some fonts move the second one
+     * by a little less than the height of the first one, because the shapes fit into each other.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "arial.ttf", "calibri.ttf", "consola.ttf", "segoeui.ttf", "times.ttf" })
+    void accentsAreStackedAboveEachOther(String name) throws IOException {
+        Path file = markFonts().stream().filter(path -> path.endsWith(name)).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), name + " is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        String text = "x\u0302\u0301";
+        Comparison comparison = new Comparison(file, font, 0);
+        List<TextLine> lines = new ArrayList<>();
+        for (MarkPositioning marks : List.of(MarkPositioning.GPOS, MarkPositioning.GPOS_STACKED)) {
+            comparison.compare(List.of(text), Kerning.NONE, Substitutions.NONE, marks, "en", "ENG ");
+            lines.add(TextLine.layOut(
+                    new ScaledFont(font.face(0), 16), text, Kerning.NONE, Substitutions.NONE, marks));
+        }
+        assertEquals(List.of(0, 0), attachedTo(lines.getFirst()));
+        assertEquals(List.of(0, 1), attachedTo(lines.getLast()));
+        TextLine.LineGlyph circumflex = lines.getLast().glyphs().get(1);
+        OutlineBounds bounds = circumflex.outline().bounds().orElseThrow();
+        int rise = lines.getLast().glyphs().get(2).yPlacement() - lines.getFirst().glyphs().get(2).yPlacement();
+        assertTrue(rise > 0.75 * (bounds.yMax() - bounds.yMin()), "The accent is only " + rise + " units higher");
+        assertEquals(lines.getFirst().advanceWidth(), lines.getLast().advanceWidth());
+    }
+
+    private static List<Integer> attachedTo(TextLine line) {
+        return line.glyphs().stream().flatMap(glyph -> glyph.attachment().stream()).map(MarkAttachment::base).toList();
+    }
+
+    /** Tells whether the face attaches marks to each other, and has nothing unsupported in both features for marks. */
+    private static boolean hasComparableStacks(TableDirectory font, FontFace face) throws FontFormatException {
+        if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE || font.find(LayoutTable.GPOS_TAG).isEmpty()
+                || font.find(GdefTable.TAG).isEmpty()) {
+            return false;
+        }
+        LayoutTable gpos = LayoutTable.read(font.open(LayoutTable.GPOS_TAG));
+        BitSet lookups = gpos.lookupIndexes("latn", "ENG ", "mkmk");
+        lookups.or(gpos.lookupIndexes("latn", "ENG ", "mark"));
+        Set<Integer> types = lookupTypes(gpos, lookups);
+        if (!types.contains(6) || !Set.of(1, 2, 4, 6).containsAll(types)) {
+            return false;
+        }
+        assertTrue(face.gposStackedMarks("latn", "ENG ").isPresent(), "The marks of this font cannot be used");
+        return true;
+    }
+
+    /** Creates texts where every pair of marks follows a letter, sometimes with more of them. */
+    private static List<String> stackedTexts(FontFace face) {
+        String letters = characters(face, IntStream.concat(IntStream.rangeClosed('A', 'Z'),
+                IntStream.concat(IntStream.rangeClosed('a', 'z'), IntStream.of(0x237, 0x25CC))));
+        String marks = characters(face, IntStream.rangeClosed(0x300, 0x36F).filter(codePoint -> codePoint != 0x34F));
+        List<String> texts = new ArrayList<>();
+        Random random = new Random(1);
+        for (int i = 0; i < marks.length() && !letters.isEmpty(); i++) {
+            StringBuilder text = new StringBuilder();
+            for (int j = 0; j < marks.length(); j++) {
+                StringBuilder cluster = new StringBuilder().append(letters.charAt(random.nextInt(letters.length())))
+                        .append(marks.charAt(i)).append(marks.charAt(j));
+                for (int k = random.nextInt(4); k > 0; k--) {
+                    cluster.append(marks.charAt(random.nextInt(marks.length())));
+                }
+                while (cluster.length() > 2 && !isUnchanged(cluster.toString())) {
+                    cluster.setLength(cluster.length() - 1);
+                }
+                if (cluster.length() > 2) {
+                    text.append(cluster);
+                }
+            }
+            if (!text.isEmpty()) {
+                texts.add(text.toString());
+            }
+        }
+        return texts;
+    }
+
+    /** Creates texts for {@link #withPrivateCharacters}, where every mark follows several others. */
+    private static List<String> stackedGlyphs(TableDirectory font, FontFace face) throws FontFormatException {
+        GdefTable gdef = GdefTable.read(font.open(GdefTable.TAG));
+        List<Integer> marks = IntStream.range(1, Math.min(face.numGlyphs(), 0xFFFE))
+                .filter(glyph -> gdef.classOf(glyph) == GdefTable.MARK).boxed().toList();
+        List<Integer> accents = characters(face, IntStream.rangeClosed(0x300, 0x345)).chars()
+                .mapToObj(face::glyphId).toList();
+        List<Integer> letters = characters(face, IntStream.rangeClosed('a', 'z')).chars()
+                .mapToObj(face::glyphId).toList();
+        Random random = new Random(1);
+        List<String> texts = new ArrayList<>();
+        for (int mark : marks) {
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; i < 40; i++) {
+                List<Integer> cluster = new ArrayList<>();
+                cluster.add(letters.isEmpty() ? 0 : pick(random, letters));
+                for (int j = 1 + random.nextInt(4); j > 0; j--) {
+                    cluster.add(pick(random, accents.isEmpty() || random.nextInt(4) == 0 ? marks : accents));
+                }
+                cluster.add(1 + random.nextInt(cluster.size()), mark);
+                cluster.forEach(glyph -> text.appendCodePoint(FIRST_PRIVATE + glyph));
+            }
+            texts.add(text.toString());
+        }
+        return texts;
     }
 
     /** Other fonts can have anchors for certain symbols or scripts only, so this is not required of them. */
@@ -1227,7 +1536,7 @@ class HarfBuzzComparisonTest {
     @Test
     void detectsWrongMarks() throws IOException {
         RandomFont random = new RandomFont(1);
-        Path file = Files.write(directory.resolve("font.ttf"), random.markFont(false));
+        Path file = Files.write(directory.resolve("font.ttf"), random.stackedMarkFont(false, false));
         List<String> texts = commonTexts(random);
         FontFile font = new FontFile(FontReader.open(file));
         KerningDiff diff = new KerningDiff(font.directory(0));
@@ -1269,6 +1578,7 @@ class HarfBuzzComparisonTest {
         private final KerningDiff diff;
         private Kerning used; // in the last comparison
         private int attached; // number of marks in the last comparison
+        private int stacked; // number of those that are attached to another mark
 
         Comparison(Path file, FontFile font, int index) throws FontFormatException {
             this.file = file;
@@ -1296,6 +1606,7 @@ class HarfBuzzComparisonTest {
             List<List<HbShape.Glyph>> reference = harfBuzz.shape(
                     file, index, language, isKerned, substitutions, marks, texts, directory);
             attached = 0;
+            stacked = 0;
             List<String> reports = new ArrayList<>();
             int failures = 0;
             int pairs = 0;
@@ -1305,6 +1616,7 @@ class HarfBuzzComparisonTest {
                         substitutions, marks, "latn", languageTag, trace::add);
                 used = line.kerning();
                 attached += (int) line.glyphs().stream().filter(glyph -> glyph.attachment().isPresent()).count();
+                stacked += (int) line.glyphs().stream().filter(glyph -> isStacked(line, glyph)).count();
                 pairs += trace.size();
                 String report = diff.compare(texts.get(i), line, trace, reference.get(i));
                 if (!report.isEmpty() && failures++ < MAX_REPORTED) {

@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -22,24 +22,25 @@ A second, optional subtable in format 14 lists variation sequences, which consis
 
 The `kern` parser reads version 0 of the table as defined by OpenType and uses its horizontal pair lists (format 0). Subtables add up in file order, and one with the override flag replaces the sum so far for the pairs it lists. Vertical, cross-stream and minimum values, format 2 and unknown subtable versions are skipped, so minimum values do not limit the adjustments. Apple's version 1 is not supported. If a used pair list is truncated, a subtable length does not match, or a pair is repeated in one list, the whole table is ignored. The exception is a list too long for the 16-bit length, as in Calibri, Cambria and Corbel Bold. There the length may be wrapped or saturated, and the number of pairs is used instead.
 
-The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. Lookup subtables are available as bounded readers, and only those for single and pair adjustments, for the attachment of marks to base glyphs and for single, multiple, alternate, ligature and contextual substitutions are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
+The OpenType Layout parser reads the scripts, language systems, features and lookups shared by `GPOS` and `GSUB`. Lookup subtables are available as bounded readers, and only those for single and pair adjustments, for the attachment of marks to base glyphs and to other marks and for single, multiple, alternate, ligature and contextual substitutions are interpreted. The parser supports both formats of `Coverage` and `ClassDef` and checks their ordering and indexes.
 
 - A script that the font does not list uses the features of `DFLT`. A language that the script does not list uses the default language system of this script. If the script has none, it has no features for this language, and there is no further fallback.
 - `gpos.lookupIndexes("latn", "dflt", "kern")` selects the Latin script’s default kerning lookups. The result is a `BitSet` whose ascending indexes give the order of application, with duplicates removed. The required feature of a language system is available separately.
 - Opening a face checks the header and top-level lists. A null list offset is treated as an empty list. Nested tables are checked on demand. To bound work on overlapping data, a request reads each shared feature table once and accepts up to 262,144 lookup references.
 - Feature variations of variable fonts are ignored, and the default features apply.
 
-`GposPositioning` interprets lookups in `GPOS` for one script and language. They come from the `kern` feature, which depends on the selected [kerning](#kerning), from the `mark` feature if [marks are attached](#combining-marks), and from the features selected with [`Substitutions`](#substitutions). The selected features have the same tags as in `GSUB`, including `rlig` and the feature that the language system marks as required. They apply even if `GSUB` has nothing usable for them.
+`GposPositioning` interprets lookups in `GPOS` for one script and language. They come from the `kern` feature, which depends on the selected [kerning](#kerning), from the `mark` feature if [marks are attached](#combining-marks), also from `mkmk` if they are [stacked](#stacked-marks), and from the features selected with [`Substitutions`](#substitutions). The selected features have the same tags as in `GSUB`, including `rlig` and the feature that the language system marks as required. They apply even if `GSUB` has nothing usable for them.
 
 - Single adjustments (lookup type 1) and pair adjustments (type 2) are supported in both formats, directly or in extension subtables (type 9). Contextual lookups and other unsupported lookup types are skipped, while the remaining ones still apply.
 - Attachments of marks to base glyphs (type 4) are supported in the `mark` feature, also in extension subtables. Every mark has an anchor and a class, and every base glyph has up to one anchor per class. The mark is moved so that its anchor meets that of its class. If the base glyph has no anchor for this class, the next subtable is tried. All three anchor formats are read, but only their coordinates are used. Contour points (format 2) only matter for hinted outlines, and device tables and variations (format 3) are skipped as described below.
+- Attachments of marks to other marks (type 6) work the same way, with an earlier mark instead of the base glyph. They are supported in `mark` and `mkmk` if marks are stacked.
 - Lookups apply to the glyphs after substitutions, in the order of their indexes across all features, and add up. A lookup that several features share applies once. If `kern` is one of them and `GPOS` kerning is in use, its values count as kerning, and otherwise as positioning by the other features.
 - Within a lookup, the first subtable that has the glyph or pair counts, even if its values are zero. For pairs in format 2, that is every pair with a covered left glyph and classes inside the matrix, including class 0.
 - If the required feature is `kern`, it still applies only when `GPOS` kerning is requested. Other required features apply only together with selected substitutions.
 - If a subtable for pairs has a value format for the right glyph, the next pair starts after this glyph. Otherwise the right glyph also starts the next pair.
 - Horizontal and vertical placement and horizontal advances are used. Vertical advances have no effect on horizontal text. Device tables and variations are skipped without being read, so variable fonts use their default values.
-- Lookup flags that skip base glyphs, ligatures or marks are respected, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without usable ones, nothing is skipped, and they are not derived from Unicode.
-- All data is checked when it is read, except for skipped lookups. If any used part is malformed, none of them apply, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts. The kerning, the marks and the selected features are read separately, each with its own limits, so a problem with one of them does not affect the others.
+- Lookup flags can skip base glyphs, ligatures or marks, including filters by mark attachment class and mark filtering set. The classes come from `GDEF`. Without glyph classes, `GPOS` can still skip marks identified by their anchors when mark positioning is enabled. The library does not infer classes from Unicode.
+- All data is checked when it is read, except for skipped lookups. If any used part is malformed, none of them apply, because a missing subtable could expose values that it should hide. The same happens with more than 4,096 subtables, or more than 16 MiB of data including repeated use of shared parts. The kerning, `mark`, `mkmk` and the selected features are read separately, each with its own limits, so a problem with one of them does not affect the others.
 
 `GsubSubstitution` interprets the selected substitutions for one script and language. Selecting any feature also enables `rlig` (required ligatures) and the feature that the language system marks as required. The optional features are `liga` (standard ligatures), `dlig` (discretionary ligatures), `tnum` and `pnum` (tabular and proportional figures), `lnum` and `onum` (lining and old-style figures), and `smcp` and `c2sc` (small capitals for lowercase and for capital letters).
 
@@ -305,7 +306,13 @@ The following applies to all substitutions.
 
 ### Combining marks
 
-An accent can be a character of its own after its letter, such as "e" and U+0301. By default, its glyph is placed like any other, so it depends on the font whether it ends up near the letter. `MarkPositioning.GPOS` attaches it to the letter by the anchors of the `mark` feature in `GPOS`.
+An accent can be a character of its own after its letter, such as "e" and U+0301. By default, its glyph is placed like any other, so it depends on the font whether it ends up near the letter. `MarkPositioning.GPOS` attaches it to the letter by the anchors of the `mark` feature in `GPOS`. `MarkPositioning.GPOS_STACKED` can also attach it to another accent before it, by the anchors of the `mkmk` feature.
+
+| Mode | Attachments |
+| --- | --- |
+| `NONE` | None |
+| `GPOS` | Marks to base glyphs |
+| `GPOS_STACKED` | Marks to base glyphs and to other marks |
 
 ```java
 TextLine line = TextLine.layOut(font, "Cafe\u0301", Kerning.AUTO, Substitutions.STANDARD, MarkPositioning.GPOS);
@@ -313,7 +320,7 @@ TextLine line = TextLine.layOut(font, "Cafe\u0301", Kerning.AUTO, Substitutions.
 for (var glyph : line.glyphs()) {
     boolean hasNoWidth = glyph.isZeroWidthMark();         // then glyph.advance() is 0
     glyph.attachment().ifPresent(attachment -> {
-        var base = line.glyphs().get(attachment.base());  // the "e"
+        var base = line.glyphs().get(attachment.base());  // the "e", or another mark if they are stacked
         var anchors = attachment.anchors();               // where they meet, relative to the origin of each glyph
     });
 }
@@ -322,7 +329,7 @@ for (var glyph : line.glyphs()) {
 The choice is independent of kerning and substitutions, and `NONE` is the default. To combine it with a fallback font or another script, use the longest `layOut`. `line.runs()` tells for each font whether it was used (`marks()`). A font without usable anchors for the script and language is laid out as with `NONE`, even if its `GDEF` lists marks.
 
 - The base glyph is the closest one before the mark in the same run that is not a mark. If the font has no anchors for both, the mark is not attached to an earlier glyph either. It stays at the pen position behind the base glyph.
-- Several marks after a letter are attached to it independently. Fonts use different classes for marks above and below a letter. Two marks in the same place overlap, because marks are not attached to each other.
+- With `GPOS`, several marks after a letter are attached to it independently. Fonts use different classes for marks above and below a letter. Two marks in the same place overlap, unless they are [stacked](#stacked-marks).
 - In a font with usable anchors, no mark has a width, whether it is attached or not. Its advance is not adjusted either. Marks are the glyphs that `GDEF` classifies as such. If it has no glyph classes, they are those with an anchor for marks. The library does not look at the Unicode category. `advanceWidth()` of a glyph still returns the original value from the font.
 - An attached mark follows its letter horizontally, no matter how that is moved. It follows it vertically only if the lookup that moves the letter comes before the attachment. HarfBuzz does the same. Later adjustments of the mark itself are added.
 - `LEGACY` kerning skips marks without a width, so the letters around them are kerned. In `GPOS`, the lookup flags decide this.
@@ -330,6 +337,28 @@ The choice is independent of kerning and substitutions, and `NONE` is the defaul
 - Marks are never attached to a glyph of another font. If the fallback font has the accent but not the letter, or the other way round, the accent is not attached.
 - The text is not normalized. "e" and U+0301 stay two glyphs, even if the font has "é". For the best result, compose the text first with `java.text.Normalizer`, and use the attachment for the marks that remain. The order of the marks does not change either.
 - `xPlacement()` and `yPlacement()` include the attachment, and so do ink bounds and masks. A mark can extend beyond the logical bounds.
+
+#### Stacked marks
+
+In "x" followed by U+0302 and U+0301, both accents belong above the letter. With `GPOS`, they are in the same place. With `GPOS_STACKED`, the acute accent is attached to the circumflex. In Segoe UI, this moves it from 100 to 530 units above its usual position. Arial, Calibri, Consolas and Times New Roman have such anchors too.
+
+```java
+TextLine line = TextLine.layOut(
+        font, "x\u0302\u0301", Kerning.NONE, Substitutions.NONE, MarkPositioning.GPOS_STACKED);
+int first = line.glyphs().get(1).attachment().orElseThrow().base();  // 0, the "x"
+int second = line.glyphs().get(2).attachment().orElseThrow().base(); // 1, the circumflex
+```
+
+- The feature `mkmk` is read separately. If it is missing or malformed, the marks are still attached to their base glyphs, and `marks()` of the run returns `GPOS`. The other way round, marks can be stacked even without usable anchors of base glyphs. The first one then stays at the pen position.
+- A mark is attached to the closest one before it. The lookup can skip marks that are not in its attachment class or filtering set, but never a base glyph or ligature. Marks of different letters are therefore never attached to each other, and neither are those of different fonts.
+- If the font has no anchors for both marks, the later one stays where the `mark` feature puts it.
+- All lookups of the kerning, the other features and both kinds of attachments apply in the order of the font. A later attachment replaces an earlier one, including the placement so far. Fonts usually have the lookups for `mkmk` last. If they come first, the attachment to the base glyph wins.
+- A mark follows the one below it in the same way as a base glyph: always horizontally, but vertically only if the lookup that moves the other one comes first.
+- Marks between the characters of a ligature are only attached to others of the same character. This needs the relation from the [substitutions](#substitutions), which also stays the same if a mark is replaced or expanded.
+- Lookups for other marks (type 6, also in extensions) count in both features, but those in `mark` only with `GPOS_STACKED`. The `mkmk` feature can have single and pair adjustments and attachments to base glyphs as well. They are not used unless one of both features stacks marks.
+- Without glyph classes in `GDEF`, glyphs with an anchor on either side of such an attachment are marks too.
+- The limits for the number of subtables and the amount of data apply to `mark` and `mkmk` separately. The time to position a run grows linearly with its length, no matter how long a chain is. If extreme anchors in a very long chain exceed the range of an `int`, `layOut` throws an `IllegalArgumentException`.
+- The order of the marks in the text decides how they are stacked. The library neither sorts nor composes them.
 
 ### Fallback fonts
 
@@ -444,7 +473,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions, cursive attachment and the attachment of marks to ligatures or to other marks in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions, cursive attachment and the attachment of marks to the components of ligatures in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -499,7 +528,9 @@ The viewer checks the format of each face inside the file. For TrueType outlines
 - The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
 - `Attach to base glyphs` next to `Marks` in the side panel places [combining marks](#combining-marks) by the anchors for Latin text. It is off at first and after `Reset`. The note below it tells how many marks are attached, or that the font has no usable anchors. This needs text with separate marks, such as "e" followed by U+0301. Most keyboards type "é" as a single character, which stays as it is.
+- `Stack on other marks` below it also attaches marks to [each other](#stacked-marks). It is only available while marks are attached, so you can switch between both ways with one click. Paste `x̂́` (x followed by U+0302 and U+0301) in Segoe UI to see the difference. The note tells how many marks are attached to another one, or that the font has no usable anchors between marks.
 - `Mark attachments` under `Overlays` shows where marks and base glyphs meet. Hollow diamonds are the anchors of base glyphs, and filled ones those of their marks, both at the snapped positions where the glyphs are drawn. For the selected glyph, dashed lines connect them to the origins. If the diamonds are too crowded, only those of the selected glyph are shown. The side panel lists the base glyph of a selected mark, both anchors in font units, the mark class, the lookup and the subtable.
+- If marks are stacked, squares stand for the anchors between two marks instead of diamonds. Solid lines connect the anchors of each mark, so you can follow the chain from the base glyph to the last mark. Selecting any glyph emphasizes all attachments between it and its base glyph, and all marks that depend on it. The side panel lists the chain, such as "x → U+0302 → U+0301", with up to six marks at its end.
 - Click the ink of an attached mark to inspect it, even where it crosses the letter. Try `x̶` (x followed by U+0336) in Cambria. You can also use Alt+Left and Alt+Right to select overlapping glyphs.
 - `Kerning` in the side panel switches between `Off`, `Auto`, `GPOS` and `Legacy`, so that you can compare the results. The `GPOS` kerning is the one for Latin text. Kerning is off at first and after `Reset`, and keeps its state when you change the text, font or mode. The note below it tells which table was used, how many glyphs were adjusted and by how much in total, or why nothing changed. Positions of other features are not included. Single glyphs are not affected.
 - `Ligatures` in the side panel turns on the `Standard` (`liga`) and `Discretionary` (`dlig`) ones for Latin text, independently of each other. `Digit width` offers `Tabular (tnum)` and `Proportional (pnum)`, and `Digit style` offers `Lining (lnum)` and `Old-style (onum)`. `Small caps` has separate choices for `Lowercase` (`smcp`) and `Uppercase` (`c2sc`) letters. These are the choices of [`Substitutions`](#substitutions). Everything is off or `Font default` at first and after `Reset`, and keeps its state when you change the text, font or mode.
@@ -549,7 +580,7 @@ The default `check` and `build` tasks run the regular and viewer tests. To run a
 - The tests use generated fonts with random but reproducible `GPOS` and `GSUB` lookups, glyph classes and `kern` tables, and some common Windows fonts if they are installed. The features have substitutions, positions or both, next to kerning from either table. All 144 combinations of [`Substitutions`](#substitutions) are used for the generated fonts, and 14 of them for installed fonts such as Candara, Calibri and Palatino Linotype. To compare all `.ttf` and `.ttc` files of a directory instead, add `"-PcomparisonFonts=C:/Windows/Fonts"`.
 - A failure lists the differing glyphs with the subtables that adjusted them, and the command to repeat it. Generated fonts are kept in the temporary directory that is part of the command.
 
-HarfBuzz is a complete shaper, so all of its default features except for `kern`, and `rlig` and the selected features for lines with substitutions, are turned off. The `mark` feature only stays on in the tests of [combining marks](#combining-marks). The other texts have no combining characters, and none have characters that need shaping. Substitutions of installed fonts are not compared if these features use unsupported lookups, directly or in a context. In generated fonts, nested ligatures stay within the input of their context, and contexts that skip glyphs contain no other contexts that expand any, because HarfBuzz handles these cases differently, as described for `GsubSubstitution`. In the same way, lines of installed fonts are left out if a selected feature uses unsupported lookups in `GPOS`. The digits of Palatino Linotype with small capitals have a test of their own, with and without kerning.
+HarfBuzz is a complete shaper, so all of its default features except for `kern`, and `rlig` and the selected features for lines with substitutions, are turned off. The features `mark` and `mkmk` only stay on in the tests of [combining marks](#combining-marks), the latter only for stacked ones. The other texts have no combining characters, and none have characters that need shaping. Substitutions of installed fonts are not compared if these features use unsupported lookups, directly or in a context. In generated fonts, nested ligatures stay within the input of their context, and contexts that skip glyphs contain no other contexts that expand any, because HarfBuzz handles these cases differently, as described for `GsubSubstitution`. In the same way, lines of installed fonts are left out if a selected feature uses unsupported lookups in `GPOS`. The digits of Palatino Linotype with small capitals have a test of their own, with and without kerning.
 
 HarfBuzz can only turn kerning on or off, which corresponds to `AUTO` and `NONE`. The other modes are compared where they have the same result. It also applies required features without any selected ones, and a required `kern` feature with kerning turned off, unlike the library. The tests leave out these cases. The remaining known differences are not ignored, but calculated from the font:
 
@@ -562,14 +593,16 @@ Attached marks have tests of their own, with generated fonts and with installed 
 
 - HarfBuzz composes characters if the font has the result, and sorts marks. The library does neither. The texts for installed fonts therefore only have letters and marks that Unicode cannot compose or sort differently, such as "x" with an acute accent.
 - To also compare the anchors of common letters such as "e", the tests use temporary copies of the installed fonts. In these, private-use characters stand for the glyphs of the letters and marks, so HarfBuzz does not compose them.
-- Another test ensures that the comparison detects wrong marks.
+- [Stacked marks](#stacked-marks) are compared with chains of up to five marks in installed fonts, and with longer ones in generated fonts. The same fonts are also compared with attachments to base glyphs only. HarfBuzz uses all lookups in `mark` for this, so fonts that have attachments between marks there are left out.
+- Another test ensures that the comparison detects wrong marks, for every pair of modes.
 
 The tests leave out the following cases, where HarfBuzz is known to behave differently.
 
 - HarfBuzz looks for the base glyph once per mark and lookup, and the library for each subtable. This only matters if a character was expanded and different subtables list different parts of it as base glyphs.
 - HarfBuzz numbers the parts of an expanded character from the start again if one of them is expanded further. It does not number glyphs that a ligature skipped before they were expanded. It also does not treat the result as a ligature if a letter was only combined with marks. The choice of the part that a mark belongs to can therefore differ.
-- HarfBuzz ignores invisible format characters, such as the zero-width joiner and U+034F, when it looks for the base glyph.
+- HarfBuzz ignores invisible format characters, such as the zero-width joiner and U+034F, when it looks for the base glyph or an earlier mark.
 - Without glyph classes in `GDEF`, HarfBuzz derives marks from their Unicode category.
+- HarfBuzz uses single and pair adjustments in `mark` and `mkmk` even if these features do not attach any marks.
 - For fonts without a `mark` feature, HarfBuzz can place marks by their bounds. The library leaves them as they are.
 - With legacy kerning, HarfBuzz also looks up pairs of a mark and the next letter. The library skips all marks.
 

@@ -369,8 +369,10 @@ class MultipleSubstitutionTest {
                     lookup(MULTIPLE, 0, sequences(new int[] { 1, 2, 3 })),
                     lookup(LIGATURE, 0, ligatures(new int[] { 1, 2, 3 }))));
             List<SubstitutedGlyph> text = glyphs(ones(100));
-            // 4000 of 4896 new glyphs, or 6000
-            assertEquals(cycles == 40 ? Optional.of(text) : Optional.empty(), substitution.apply(text));
+            // 4000 of 4896 new glyphs, or 6000. The result still counts as ligatures.
+            assertEquals(cycles == 40 ? Optional.of(text) : Optional.empty(), substitution.apply(text).map(
+                    result -> result.stream().map(glyph -> new SubstitutedGlyph(
+                            glyph.glyphId(), glyph.characters(), glyph.isExpanded(), LigaturePart.NONE)).toList()));
         }
     }
 

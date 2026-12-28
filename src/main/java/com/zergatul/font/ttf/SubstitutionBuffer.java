@@ -134,7 +134,9 @@ final class SubstitutionBuffer {
             List<ResolvedGlyph> own = characters.get(glyphs.size());
             boolean isExpanded = !shared.isEmpty()
                     && own.stream().anyMatch(character -> shared.contains(character.textIndex()));
-            glyphs.add(new SubstitutedGlyph(items[position].glyphId, own, isExpanded));
+            Item item = items[position];
+            glyphs.add(new SubstitutedGlyph(item.glyphId, own, isExpanded, item.ligature == 0
+                    ? LigaturePart.NONE : new LigaturePart(item.ligature, item.component)));
         }
         return Optional.of(List.copyOf(glyphs));
     }

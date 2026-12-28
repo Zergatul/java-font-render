@@ -11,6 +11,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -27,6 +28,7 @@ class MarkRenderTest {
     private static final int SQUARE = 2; // 100,-200 to 600,300. It is the mark here.
 
     private static final String MARKED = "s\u0301";
+    private static final String STACKED = MARKED + "\u0301\u0301";
 
     // Rendering
 
@@ -128,6 +130,71 @@ class MarkRenderTest {
                 font(marks()).renderText(MARKED, settings(Kerning.NONE, MarkPositioning.GPOS))));
     }
 
+    // Marks on other marks
+
+    @Test
+    void stackedMarksAreDrawnAboveEachOther() throws FontFormatException {
+        ViewerFont font = font(stackedMarks());
+        TextRender overlapping = font.renderText(STACKED, settings(Kerning.NONE, MarkPositioning.GPOS));
+        TextRender render = font.renderText(STACKED, settings(Kerning.NONE, MarkPositioning.GPOS_STACKED));
+        // Every further mark is 6 pixels higher and 1 to the right.
+        assertEquals(Optional.of(new PixelBounds(0.5, -8, 5.5, -3)), overlapping.ink());
+        assertEquals(Optional.of(new PixelBounds(0.5, -20, 7.5, -3)), render.ink());
+        assertEquals(6, render.logical().right());
+        assertEquals(OptionalInt.of(3), overlapping.glyphAt(3, -5)); // hides the other ones
+        for (int i = 1; i <= 3; i++) {
+            assertEquals(OptionalInt.of(i), render.glyphAt(2 + i, 0.5 - 6 * i));
+        }
+        assertArrayEquals(new int[] { 0, 0, 0, 0 }, render.attachmentRoots());
+        assertEquals(List.of(false, false, true, true),
+                List.of(render.isStacked(0), render.isStacked(1), render.isStacked(2), render.isStacked(3)));
+    }
+
+    @Test
+    void explainsStackedMarks() throws FontFormatException {
+        RenderSettings settings = settings(Kerning.NONE, MarkPositioning.GPOS_STACKED);
+        ViewerFont font = font(stackedMarks());
+        TextRender render = font.renderText(STACKED, settings);
+        assertEquals("3 of 3 marks attached (GPOS), 2 of them to other marks.", MarkText.summary(render));
+        assertEquals("2 of 2 marks attached (GPOS), 1 of them to another mark.",
+                MarkText.summary(font.renderText(MARKED + "\u0301", settings)));
+        assertEquals("1 of 1 mark attached (GPOS), none of them to another mark.",
+                MarkText.summary(font.renderText(MARKED, settings)));
+        assertEquals("2 of 2 marks attached (GPOS). This font has no usable anchors between marks for Latin.",
+                MarkText.summary(font(marks()).renderText(MARKED + "\u0301", settings)));
+        assertEquals("3 of 3 marks attached (GPOS).",
+                MarkText.summary(font.renderText(STACKED, settings(Kerning.NONE, MarkPositioning.GPOS))));
+
+        assertEquals(Optional.of("3 marks attached, 2 of them to other marks."), MarkText.details(render, 0));
+        assertEquals(Optional.of("""
+                Attached to s, glyph 1 of 4.
+                Anchors:  base (300, 500), mark (350, −10)
+                Mark class 0, GPOS lookup 0, subtable 0
+                1 mark attached to this one."""), MarkText.details(render, 1));
+        assertEquals(Optional.of("""
+                Attached to mark U+0301, glyph 3 of 4.
+                Chain:  s → U+0301 → U+0301 → U+0301
+                Anchors:  earlier mark (400, 310), mark (300, −290)
+                Mark class 0, GPOS lookup 1, subtable 0"""), MarkText.details(render, 3));
+
+        // Without a base glyph, the first mark is the start.
+        TextRender alone = font.renderText("\u0301\u0301", settings);
+        assertEquals(Optional.of("Mark without anchors for the base glyph or mark before it.\n"
+                + "1 mark attached, 1 of them to another mark."), MarkText.details(alone, 0));
+    }
+
+    @Test
+    void longChainsAreShortened() throws FontFormatException {
+        TextRender render = font(stackedMarks()).renderText(
+                "s" + "\u0301".repeat(TextRender.MAX_LENGTH - 1), settings(Kerning.NONE, MarkPositioning.GPOS_STACKED));
+        String details = MarkText.details(render, TextRender.MAX_LENGTH - 1).orElseThrow();
+        assertTrue(details.contains("\nChain:  s → …" + " → U+0301".repeat(MarkText.MAX_CHAIN) + "\n"), details);
+        details = MarkText.details(render, MarkText.MAX_CHAIN).orElseThrow();
+        assertTrue(details.contains("\nChain:  s" + " → U+0301".repeat(MarkText.MAX_CHAIN) + "\n"), details);
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> paint(
+                render, OptionalInt.of(1000), new Viewport(1, 0, 120)));
+    }
+
     // Side panel
 
     @Test
@@ -158,6 +225,48 @@ class MarkRenderTest {
         assertEquals(MarkPositioning.NONE, panel.settings().marks());
     }
 
+    /** Both ways can be compared with a single click. */
+    @Test
+    void stackingIsAnOptionOfAttachedMarks() throws FontFormatException {
+        List<String> events = new ArrayList<>();
+        ControlPanel panel = panel(events);
+        panel.setMode(ViewMode.TEXT);
+        AbstractButton marks = button(panel, "Attach to base glyphs");
+        AbstractButton stacked = button(panel, "Stack on other marks");
+        assertFalse(stacked.isEnabled());
+        marks.doClick();
+        assertTrue(stacked.isEnabled());
+        assertEquals(MarkPositioning.GPOS, panel.settings().marks());
+        events.clear();
+        stacked.doClick();
+        assertEquals(List.of("settingsChanged"), events);
+        assertEquals(MarkPositioning.GPOS_STACKED, panel.settings().marks());
+        assertEquals(Kerning.NONE, panel.settings().kerning());
+        assertEquals(Substitutions.NONE, panel.settings().substitutions());
+        stacked.doClick();
+        assertEquals(MarkPositioning.GPOS, panel.settings().marks());
+
+        // The choice stays the same while no marks are attached at all.
+        stacked.doClick();
+        marks.doClick();
+        assertFalse(stacked.isEnabled());
+        assertEquals(MarkPositioning.NONE, panel.settings().marks());
+        marks.doClick();
+        assertEquals(MarkPositioning.GPOS_STACKED, panel.settings().marks());
+
+        TextRender render = font(stackedMarks()).renderText(STACKED, panel.settings());
+        panel.showLineGlyph(render, OptionalInt.of(2));
+        List<String> texts = components(panel, JTextArea.class).stream().map(JTextArea::getText).toList();
+        assertTrue(texts.contains("3 of 3 marks attached (GPOS), 2 of them to other marks."), texts.toString());
+        assertTrue(texts.stream().anyMatch(text -> text.contains("\nChain:  s → U+0301 → U+0301\n")),
+                texts.toString());
+
+        panel.reset();
+        assertFalse(stacked.isEnabled());
+        assertFalse(stacked.isSelected());
+        assertEquals(MarkPositioning.NONE, panel.settings().marks());
+    }
+
     // Overlay
 
     @Test
@@ -181,6 +290,44 @@ class MarkRenderTest {
         assertEquals(0, count(paint(off, OptionalInt.of(1), viewport), color));
     }
 
+    @Test
+    void chainsAreShownThroughAllMarks() throws FontFormatException {
+        TextRender render = font(stackedMarks()).renderText(
+                STACKED, settings(Kerning.NONE, MarkPositioning.GPOS_STACKED));
+        TextRender off = font(stackedMarks()).renderText(STACKED, settings(Kerning.NONE, MarkPositioning.GPOS));
+        Viewport viewport = new Viewport(10, 20, 220);
+        int color = Overlay.MARK_ATTACHMENTS.color.getRGB();
+        BufferedImage shown = paint(render, OptionalInt.empty(), viewport);
+        for (int i = 0; i < 3; i++) { // anchors of the base glyph at 3, -5, and of the marks at 3.5 + i, -8 - 6 * i
+            int x = (int) viewport.toScreenX(i == 0 ? 3 : 2.5 + i);
+            int y = (int) viewport.toScreenY(i == 0 ? -5 : -2 - 6 * i);
+            assertEquals(color, shown.getRGB(x, y), "anchor " + i);
+        }
+        // Halfway between both anchors of the first mark
+        int middleX = (int) viewport.toScreenX(3.25);
+        int middleY = (int) viewport.toScreenY(-6.5);
+        assertTrue(count(shown, color, middleX, middleY) > 0);
+        assertEquals(0, count(paint(off, OptionalInt.empty(), viewport), color, middleX, middleY));
+
+        // The chain leads from any selected mark to the base glyph. Lines to the origins show which part it is.
+        int originX = (int) viewport.toScreenX(1.5);
+        int originY = (int) viewport.toScreenY(-2.5);
+        assertEquals(0, count(shown, color, originX, originY));
+        for (int selected = 0; selected <= 3; selected++) {
+            assertTrue(count(paint(render, OptionalInt.of(selected), viewport), color, originX, originY) > 0);
+        }
+        assertEquals(0, count(paint(off, OptionalInt.empty(), viewport), color, originX, originY));
+    }
+
+    /** Marks above each other need no more room than a single one, so a long chain does not hide the anchors. */
+    @Test
+    void chainsAreNotCrowded() throws FontFormatException {
+        TextRender render = font(stackedMarks()).renderText(
+                "s" + "\u0301".repeat(100) + "s", settings(Kerning.NONE, MarkPositioning.GPOS_STACKED));
+        Viewport viewport = new Viewport(2, 20, 120);
+        assertTrue(count(paint(render, OptionalInt.empty(), viewport), Overlay.MARK_ATTACHMENTS.color.getRGB()) > 0);
+    }
+
     /** If there is no room for all of them, those of the selected glyph are still shown. */
     @Test
     void crowdedAnchorsAreHidden() throws FontFormatException {
@@ -197,6 +344,11 @@ class MarkRenderTest {
     /** Attaches the square to the empty glyph. */
     private static TestFont marks() {
         return new TestFont().mark(SQUARE, 350, -10, EMPTY, 300, 500);
+    }
+
+    /** Also attaches the square to itself. */
+    private static TestFont stackedMarks() {
+        return marks().stackedMark(SQUARE, 300, -290, SQUARE, 400, 310);
     }
 
     /** Opens a font where every glyph has an advance of 600, even the mark. */
@@ -222,6 +374,11 @@ class MarkRenderTest {
                     events.add(method.getName());
                     return null;
                 }));
+    }
+
+    private static AbstractButton button(ControlPanel panel, String text) {
+        return components(panel, AbstractButton.class).stream()
+                .filter(button -> button.getText().equals(text)).findFirst().orElseThrow();
     }
 
     private static <T extends Component> List<T> components(Container container, Class<T> type) {

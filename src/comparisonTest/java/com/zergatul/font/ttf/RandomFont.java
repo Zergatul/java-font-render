@@ -66,8 +66,14 @@ final class RandomFont {
     /** Classes of all glyphs in the last {@code GDEF} table. */
     private int[] glyphClasses = new int[NUM_GLYPHS];
 
-    /** Lookups that attach marks. Only the feature for marks can use them. */
+    /** Lookups that attach marks. Only the features for marks can use them. */
     private final BitSet attachments = new BitSet();
+
+    /** Those that attach marks to other marks. */
+    private final BitSet stacks = new BitSet();
+
+    /** Whether the feature for base glyphs can use them as well. */
+    private boolean sharesStacks;
 
     /** Whether lookups never skip any glyphs. */
     private boolean isUnfiltered;
@@ -276,6 +282,22 @@ final class RandomFont {
      *                 a mark, because HarfBuzz adjusts the next glyph for them, and only marks are attached.
      */
     byte[] markFont(boolean isLegacy) {
+        return markFont(isLegacy, false);
+    }
+
+    /**
+     * Creates a font like {@link #markFont(boolean)}, which also attaches marks to each other. Those lookups are at any
+     * place among the others. The feature for them can also have lookups for base glyphs.
+     *
+     * @param isShared whether the feature for base glyphs can have lookups for other marks too. HarfBuzz then uses them
+     *                 even without the other feature.
+     */
+    byte[] stackedMarkFont(boolean isLegacy, boolean isShared) {
+        sharesStacks = isShared;
+        return markFont(isLegacy, true);
+    }
+
+    private byte[] markFont(boolean isLegacy, boolean hasStacks) {
         Map<String, byte[]> tables = commonTables();
         common = List.copyOf(glyphIds.subList(0, 8));
         tables.put("GDEF", gdef(0, BASE, BASE, LIGATURE, MARK, MARK, MARK));
@@ -298,6 +320,10 @@ final class RandomFont {
             tags.add("kern");
         }
         tags.add("mark");
+        if (hasStacks) {
+            tags.add("mkmk");
+            common = commonGlyphsWithMarks();
+        }
         TreeSet<Integer> marks = new TreeSet<>();
         for (int glyph = 1; glyph < NUM_GLYPHS; glyph++) {
             if (glyphClasses[glyph] == MARK || !isLegacy && random.nextInt(10) == 0) {
@@ -306,11 +332,19 @@ final class RandomFont {
         }
         int count = 7 + random.nextInt(4);
         attachments.set(random.nextInt(count));
+        if (hasStacks) {
+            // Without any for base glyphs, the library would not use the other adjustments of their feature either.
+            stacks.set((attachments.nextSetBit(0) + random.nextInt(1, count)) % count);
+        }
         List<Object> positions = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            if (attachments.get(i) || random.nextInt(3) == 0) {
+            if (stacks.get(i) || hasStacks && !attachments.get(i) && random.nextInt(4) == 0) {
+                stacks.set(i);
                 attachments.set(i);
-                positions.add(markLookup(marks, hasSequences ? 1 : 1 + random.nextInt(3)));
+                positions.add(markLookup(6, marks, 1 + random.nextInt(3)));
+            } else if (attachments.get(i) || random.nextInt(3) == 0) {
+                attachments.set(i);
+                positions.add(markLookup(4, marks, hasSequences ? 1 : 1 + random.nextInt(3)));
             } else {
                 positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
             }
@@ -324,6 +358,11 @@ final class RandomFont {
      * the same combining class, and do not have any glyph for a letter with an accent.
      */
     byte[] unclassifiedMarkFont() {
+        return unclassifiedMarkFont(false);
+    }
+
+    /** @param hasStacks whether marks are also attached to each other */
+    byte[] unclassifiedMarkFont(boolean hasStacks) {
         characters = CHARACTERS.substring(0, CHARACTERS.length() - 10) + UNICODE_MARKS;
         isUnfiltered = true;
         Map<String, byte[]> tables = commonTables();
@@ -333,37 +372,64 @@ final class RandomFont {
         attachments.set(0, count);
         List<Object> positions = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            if (i > 0 && random.nextBoolean()) {
+            boolean isStack = hasStacks && i == 1; // at least one, just like for base glyphs
+            if (i > 0 && !isStack && random.nextBoolean()) {
                 attachments.clear(i);
                 positions.add(random.nextBoolean() ? lookup() : singlePositions(true));
+            } else if (isStack || hasStacks && i > 0 && random.nextBoolean()) {
+                stacks.set(i);
+                positions.add(markLookup(6, new TreeSet<>(marks), 1 + random.nextInt(3)));
             } else {
-                positions.add(markLookup(new TreeSet<>(marks), 1 + random.nextInt(3)));
+                positions.add(markLookup(4, new TreeSet<>(marks), 1 + random.nextInt(3)));
             }
         }
         // The first lookup has every mark, because the anchors are all that the library knows about them.
-        positions.set(0, lookup(4, 9, filter(), List.of(markSubtable(new TreeSet<>(marks)))));
-        tables.put("GPOS", layout(positions, positions.size(), List.of("kern", "mark"), false));
+        positions.set(0, lookup(4, 9, filter(), List.of(markSubtable(4, new TreeSet<>(marks)))));
+        tables.put("GPOS", layout(positions, positions.size(),
+                hasStacks ? List.of("kern", "mark", "mkmk") : List.of("kern", "mark"), false));
         return sfnt(tables, 0);
     }
 
-    /** @param marks glyphs to choose from, can be empty */
-    private byte[] markLookup(TreeSet<Integer> marks, int count) {
+    /** Returns the same number of common glyphs, where some more of them are marks if the font has enough. */
+    private List<Integer> commonGlyphsWithMarks() {
+        TreeSet<Integer> glyphs = new TreeSet<>(common);
+        List<Integer> marks = glyphIds.stream().filter(glyph -> glyphClasses[glyph] == MARK).limit(4).toList();
+        glyphs.addAll(marks);
+        for (int glyph : common) {
+            if (glyphs.size() > common.size() && !marks.contains(glyph)) {
+                glyphs.remove(glyph);
+            }
+        }
+        return List.copyOf(glyphs);
+    }
+
+    /**
+     * @param type  4 to attach them to base glyphs, or 6 for other marks
+     * @param marks glyphs to choose from, can be empty
+     */
+    private byte[] markLookup(int type, TreeSet<Integer> marks, int count) {
         List<byte[]> subtables = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             TreeSet<Integer> covered = new TreeSet<>(marks);
             covered.removeIf(_ -> random.nextInt(4) == 0);
-            subtables.add(markSubtable(covered));
+            subtables.add(markSubtable(type, covered));
         }
-        return lookup(4, 9, filter(), subtables);
+        return lookup(type, 9, filter(), subtables);
     }
 
-    /** Attaches all of the marks to random base glyphs, which lack some of the anchors. */
-    private byte[] markSubtable(TreeSet<Integer> marks) {
+    /** Attaches all of the marks to random base glyphs or most of the marks, which lack some of the anchors. */
+    private byte[] markSubtable(int type, TreeSet<Integer> marks) {
         int classCount = 1 + random.nextInt(3);
         List<Object> markArray = new ArrayList<>(List.of(marks.size()));
         marks.forEach(_ -> markArray.addAll(List.of(random.nextInt(classCount), anchor())));
         TreeSet<Integer> bases = glyphs(20);
         bases.addAll(commonGlyphs(8));
+        if (type == 6) {
+            if (isUnfiltered) { // Without classes, the library takes everything here for a mark.
+                bases.clear();
+            }
+            bases.addAll(marks);
+        }
         List<Object> baseArray = new ArrayList<>(List.of(bases.size()));
         for (int i = bases.size() * classCount; i > 0; i--) {
             baseArray.add(random.nextInt(4) == 0 ? (Object) 0 : anchor());
@@ -425,8 +491,11 @@ final class RandomFont {
             standard.add(2 * i);
             german.add(2 * i + 1);
             for (int j = 0; j < 2; j++) {
-                features.addAll(List.of(tags.get(i),
-                        tags.get(i).equals("mark") ? markFeature(count) : sparseFeature(count)));
+                features.addAll(List.of(tags.get(i), switch (tags.get(i)) {
+                    case "mark" -> markFeature(count, false);
+                    case "mkmk" -> markFeature(count, true);
+                    default -> sparseFeature(count);
+                }));
             }
         }
         if (hasRequired) {
@@ -451,11 +520,15 @@ final class RandomFont {
         return struct(indexes.toArray());
     }
 
-    /** Uses all lookups that attach marks, and some of the others, which can be shared with other features. */
-    private byte[] markFeature(int lookupCount) {
+    /**
+     * Uses all lookups that attach marks to base glyphs or to each other, and some of the others, which can be shared
+     * with other features. These can include attachments of the other kind, but see {@link #sharesStacks}.
+     */
+    private byte[] markFeature(int lookupCount, boolean isStacked) {
         List<Object> indexes = new ArrayList<>();
         for (int i = 0; i < lookupCount; i++) {
-            if (attachments.get(i) || random.nextInt(4) == 0) {
+            boolean isOwn = attachments.get(i) && stacks.get(i) == isStacked;
+            if (isOwn || random.nextInt(4) == 0 && (!stacks.get(i) || sharesStacks)) {
                 indexes.add(i);
             }
         }

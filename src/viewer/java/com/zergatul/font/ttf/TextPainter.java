@@ -16,6 +16,7 @@ import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -338,26 +339,67 @@ final class TextPainter extends CanvasPainter {
 
     // Marks
 
-    /** Paints the anchors of all visible marks. Those of the selected glyph are larger, and always visible. */
+    /**
+     * Paints the anchors of all visible marks. Those of the selected glyph are larger, and always visible. If marks are
+     * attached to each other, this includes the whole chain that leads to the glyph, and what is attached to it.
+     */
     private void paintAttachments() {
         List<Integer> marks = visible.stream()
                 .filter(i -> render.glyphs().get(i).glyph().attachment().isPresent()).toList();
-        if (isCrowded(MIN_ANCHOR_SPACING, (int) marks.stream().mapToInt(this::baseOf).distinct().count())) {
+        if (marks.isEmpty()) {
+            return;
+        }
+        BitSet selected = selectedAttachments();
+        int[] roots = render.attachmentRoots();
+        if (isCrowded(MIN_ANCHOR_SPACING, (int) marks.stream().mapToInt(i -> roots[i]).distinct().count())) {
             hiddenDetails.add("mark attachments");
         } else {
-            marks.stream().filter(i -> !isAttachmentSelected(i)).forEach(i -> paintAttachment(i, false));
+            paintAttachments(marks.stream().filter(i -> !selected.get(i)).toList(), false);
         }
-        marks.stream().filter(this::isAttachmentSelected).forEach(i -> paintAttachment(i, true));
+        paintAttachments(marks.stream().filter(selected::get).toList(), true);
+    }
+
+    private void paintAttachments(List<Integer> marks, boolean isSelected) {
+        marks.forEach(i -> paintChain(i, isSelected)); // below all of the anchors
+        marks.forEach(i -> paintAttachment(i, isSelected));
     }
 
     private int baseOf(int mark) {
         return render.glyphs().get(mark).glyph().attachment().orElseThrow().base();
     }
 
-    /** Tells whether the mark or its base glyph is selected. */
-    private boolean isAttachmentSelected(int mark) {
-        int selected = scene.selected().orElse(-1);
-        return selected == mark || selected == baseOf(mark);
+    /** Returns the marks between the selected glyph and its base glyph, and all marks that depend on it. */
+    private BitSet selectedAttachments() {
+        BitSet marks = new BitSet();
+        if (scene.selected().isEmpty()) {
+            return marks;
+        }
+        int selected = scene.selected().getAsInt();
+        marks.set(selected);
+        for (int i = selected + 1; i < render.glyphs().size(); i++) {
+            Optional<MarkAttachment> attachment = render.glyphs().get(i).glyph().attachment();
+            if (attachment.isPresent() && marks.get(attachment.get().base())) {
+                marks.set(i);
+            }
+        }
+        marks.clear(selected);
+        for (int i = selected; render.glyphs().get(i).glyph().attachment().isPresent(); i = baseOf(i)) {
+            marks.set(i);
+        }
+        return marks;
+    }
+
+    /** Connects both anchors of the mark that another one is attached to, so that a chain has no gaps. */
+    private void paintChain(int mark, boolean isSelected) {
+        int earlier = baseOf(mark);
+        Optional<MarkAttachment> attachment = render.glyphs().get(earlier).glyph().attachment();
+        if (render.isStacked(mark) && attachment.isPresent()) {
+            MarkAttachment.Anchors anchors = render.glyphs().get(mark).glyph().attachment().orElseThrow().anchors();
+            Point2D from = anchorOf(earlier, attachment.get().anchors().mark(), false);
+            Point2D to = anchorOf(earlier, anchors.base(), false);
+            paintLine(new Line2D.Double(from, to), Overlay.MARK_ATTACHMENTS.color,
+                    new BasicStroke(isSelected ? 2 : 1.25f));
+        }
     }
 
     private void paintAttachment(int mark, boolean isSelected) {
@@ -365,7 +407,9 @@ final class TextPainter extends CanvasPainter {
         // Where the glyphs are drawn. Snapping can move the anchors apart, just like later lookups.
         Point2D base = anchorOf(baseOf(mark), anchors.base(), isSelected);
         Point2D attached = anchorOf(mark, anchors.mark(), isSelected);
-        paintAnchors(base.getX(), base.getY(), attached.getX(), attached.getY(), isSelected, graphics);
+        paintAnchors(
+                base.getX(), base.getY(), attached.getX(), attached.getY(), render.isStacked(mark), isSelected,
+                graphics);
     }
 
     /** Returns the position of an anchor on the screen, and can connect it to the origin of its glyph. */
@@ -389,20 +433,26 @@ final class TextPainter extends CanvasPainter {
     }
 
     /**
-     * Paints a hollow diamond at the anchor of a base glyph and a filled one at that of a mark. The legend uses the
-     * same markers.
+     * Paints a hollow diamond at the anchor of a base glyph and a filled one at that of a mark. If both glyphs are
+     * marks, these are squares instead. The legend uses the same markers.
      */
     static void paintAnchors(
-            double baseX, double baseY, double markX, double markY, boolean isLarge, Graphics2D graphics) {
+            double baseX, double baseY, double markX, double markY, boolean isStacked, boolean isLarge,
+            Graphics2D graphics) {
         double size = isLarge ? 7 : 5;
         graphics.setColor(Color.WHITE);
-        graphics.fill(diamond(baseX, baseY, size + 1.5));
-        graphics.fill(diamond(markX, markY, size / 2 + 1.5));
+        graphics.fill(anchor(baseX, baseY, size + 1.5, isStacked));
+        graphics.fill(anchor(markX, markY, size / 2 + 1.5, isStacked));
         graphics.setColor(Overlay.MARK_ATTACHMENTS.color);
         graphics.setStroke(new BasicStroke(isLarge ? 2 : 1.5f));
-        graphics.draw(diamond(baseX, baseY, size));
+        graphics.draw(anchor(baseX, baseY, size, isStacked));
         graphics.draw(new Line2D.Double(baseX, baseY, markX, markY));
-        graphics.fill(diamond(markX, markY, size / 2));
+        graphics.fill(anchor(markX, markY, size / 2, isStacked));
+    }
+
+    private static Shape anchor(double x, double y, double radius, boolean isSquare) {
+        double side = 1.6 * radius; // about as large as the diamond
+        return isSquare ? new Rectangle2D.Double(x - side / 2, y - side / 2, side, side) : diamond(x, y, radius);
     }
 
     private static Shape diamond(double x, double y, double radius) {

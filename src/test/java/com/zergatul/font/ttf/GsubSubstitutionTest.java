@@ -366,7 +366,7 @@ class GsubSubstitutionTest {
                 () -> substitution.apply(glyphs(text)).orElseThrow());
         assertEquals(count / 2, result.size());
         assertEquals(new SubstitutedGlyph(20, glyphs(text).subList(2, 4).stream()
-                .flatMap(glyph -> glyph.characters().stream()).toList()), result.get(1));
+                .flatMap(glyph -> glyph.characters().stream()).toList(), false, new LigaturePart(2, 0)), result.get(1));
     }
 
     // Helpers

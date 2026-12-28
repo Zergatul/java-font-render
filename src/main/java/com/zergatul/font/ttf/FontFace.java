@@ -246,6 +246,21 @@ final class FontFace {
     }
 
     /**
+     * Reads the {@code mkmk} feature in {@code GPOS}, which attaches marks to other marks. Like {@link #gposMarks}, the
+     * result can be empty, and is read again on every call. Neither depends on the other.
+     *
+     * @param script   see {@link LayoutTable#languageSystem}, which also describes the fallbacks
+     * @param language see {@link LayoutTable#languageSystem}
+     * @throws IllegalArgumentException if a tag is not valid
+     */
+    Optional<GposPositioning> gposStackedMarks(String script, String language) {
+        LayoutTable.parseTag(script); // also without a table
+        LayoutTable.parseTag(language);
+        return gpos.flatMap(table -> optional(() -> GposPositioning.readStackedMarks(table, gdef, script, language)))
+                .flatMap(marks -> marks);
+    }
+
+    /**
      * Reads the substitutions of {@link Substitutions#STANDARD}, see
      * {@link #gsubSubstitution(String, String, Substitutions)}.
      */

@@ -177,8 +177,17 @@ final class TestFont {
      */
     TestFont mark(int mark, int markX, int markY, int base, int baseX, int baseY) {
         tables.put("GDEF", shorts(1, 0, 12, 0, 0, 0, 1, mark, 1, 3)); // version, offset of the classes, one of them
-        return feature("GPOS", positions, "mark", shorts(
-                4, 0, 1, 8, // one subtable for marks and base glyphs
+        return attach("mark", 4, mark, markX, markY, base, baseX, baseY);
+    }
+
+    /** Attaches a mark to another mark, or to the same one, in Latin text. This does not classify any glyphs. */
+    TestFont stackedMark(int mark, int markX, int markY, int earlier, int earlierX, int earlierY) {
+        return attach("mkmk", 6, mark, markX, markY, earlier, earlierX, earlierY);
+    }
+
+    private TestFont attach(String tag, int type, int mark, int markX, int markY, int base, int baseX, int baseY) {
+        return feature("GPOS", positions, tag, shorts(
+                type, 0, 1, 8, // one subtable for marks and the glyphs that they are attached to
                 1, 12, 18, 1, 24, 36, // format 1 with one class
                 1, 1, mark, 1, 1, base, // coverage tables
                 1, 0, 6, 1, markX, markY, // one mark with its class and anchor

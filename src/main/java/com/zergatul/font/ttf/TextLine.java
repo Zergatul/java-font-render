@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,9 +23,9 @@ import java.util.function.Consumer;
  * characters are treated like any others. They also separate the glyphs around them for substitutions and kerning,
  * except where a lookup of the font skips them.
  *
- * <p>If {@link MarkPositioning} is enabled, combining marks are attached to the glyph that they belong to and do not
- * take up any space. The text is never normalized, so a letter and its accent stay two characters with a glyph each,
- * even if the font also has a single one for both.
+ * <p>If {@link MarkPositioning} is enabled, combining marks are attached to the glyph that they belong to, or also to
+ * each other, and do not take up any space. The text is never normalized, so a letter and its accent stay two characters
+ * with a glyph each, even if the font also has a single one for both.
  *
  * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
  * same size in pixels per em and share the baseline. Consecutive glyphs of the same font form a {@link Run}. Every run
@@ -56,7 +57,9 @@ final class TextLine {
      * @param effectivePositioning tags of those that adjusted any glyph of the run, see
      *                      {@link GposPositioning.Adjustments#effectiveFeatures()}
      * @param marks         source of the positions of marks that was used. Like the kerning, it does not depend on the
-     *                      text, and is {@link MarkPositioning#NONE} if the font has nothing usable.
+     *                      text, and is {@link MarkPositioning#NONE} if the font has nothing usable. If marks can be
+     *                      attached to each other, it is {@link MarkPositioning#GPOS_STACKED}, even if the font has no
+     *                      usable anchors of base glyphs. If they cannot, it is {@link MarkPositioning#GPOS} at most.
      */
     record Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
                boolean substitutionLimitReached, Set<String> positioningFeatures,
@@ -93,7 +96,7 @@ final class TextLine {
      * @param isZeroWidthMark whether the glyph is a mark that takes up no space, regardless of its advance width. This
      *                     needs {@link MarkPositioning}, but the mark is not necessarily attached. It has neither
      *                     kerning nor any other adjustment of its advance.
-     * @param attachment   attachment to a base glyph, or empty if there is none
+     * @param attachment   attachment to a base glyph or an earlier mark, or empty if there is none
      */
     record LineGlyph(
             Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, GlyphOutline outline,
@@ -322,12 +325,17 @@ final class TextLine {
     /**
      * Lays out a text like
      * {@link #layOut(ScaledFont, FontFallback, String, Kerning, Substitutions, String, String, Consumer)}, and
-     * optionally attaches marks to their base glyphs.
+     * optionally attaches marks to their base glyphs, and to each other.
      *
      * <p>This applies to the glyphs after substitutions. The base glyph of a mark is the closest one before it in the
      * same run that is not a mark itself. If the font has no anchors for both of them, the mark is not attached. Its
      * origin then stays at the pen position, which is behind the base glyph. An attached mark follows all horizontal
      * adjustments of its base glyph, but only those vertical ones that come before the attachment, as in HarfBuzz.
+     *
+     * <p>With {@link MarkPositioning#GPOS_STACKED}, a mark can also be attached to the mark before it, except for those
+     * that the lookup skips. If the font has anchors for both kinds of attachments, the later lookup decides, which is
+     * usually the one for marks. A mark follows the other one like a base glyph. If this one is not attached itself,
+     * both stay behind the base glyph.
      *
      * <p>If the font has any usable anchors for marks, none of its marks has a width, and the legacy kerning skips them
      * so that it applies to the glyphs around them. In {@code GPOS}, the font itself decides this.
@@ -375,13 +383,17 @@ final class TextLine {
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
             int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
-            BitSet parts = source.marks() == MarkPositioning.GPOS ? continuations(resolved.glyphs()) : new BitSet();
-            GposPositioning.Adjustments adjustments = source.adjustments(glyphIds, parts,
+            MarkPositioning mode = source.marks();
+            BitSet parts = mode == MarkPositioning.NONE ? new BitSet() : continuations(resolved.glyphs());
+            List<LigaturePart> ligatureParts = mode == MarkPositioning.GPOS_STACKED
+                    ? resolved.glyphs().stream().map(SubstitutedGlyph::ligaturePart).toList()
+                    : Collections.nCopies(glyphIds.length, LigaturePart.NONE);
+            GposPositioning.Adjustments adjustments = source.adjustments(glyphIds, parts, ligatureParts,
                     start == 0 ? trace : pair -> trace.accept(pair.shift(start)));
             Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
                     start, start + glyphIds.length, runX, resolved.substitutionLimitReached(),
                     source.gpos().map(GposPositioning::features).orElse(Set.of()), adjustments.effectiveFeatures(),
-                    source.marks());
+                    mode);
             runs.add(run);
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
@@ -396,7 +408,7 @@ final class TextLine {
                 int yPlacement = kern.yPlacement() + positioning.yPlacement();
                 Optional<MarkAttachment> attachment = Optional.empty();
                 if (adjustments.attachments()[i] != null) {
-                    // The base glyph comes first, so all of its adjustments and attachments are already known.
+                    // The other glyph comes first, so all of its adjustments and attachments are already known.
                     MarkAttachment attached = attach(adjustments.attachments()[i], glyphs, start, x);
                     attachment = Optional.of(attached);
                     xPlacement = checkedPlacement((long) xPlacement + attached.xPlacement());
@@ -431,7 +443,7 @@ final class TextLine {
     }
 
     /**
-     * Moves the anchor of a mark to that of its base glyph.
+     * Moves the anchor of a mark to that of its base glyph, or of the mark that it is attached to.
      *
      * @param glyphs all glyphs of the line before the mark
      * @param start  index of the first glyph of the run
@@ -446,7 +458,7 @@ final class TextLine {
                 checkedPlacement(attachment.yPlacement()));
     }
 
-    /** Only malicious fonts can exceed the range, with extreme advances or by attaching glyphs to each other. */
+    /** Only malicious fonts can exceed the range, with extreme advances or by long chains of attached glyphs. */
     private static int checkedPlacement(long placement) {
         if (placement != (int) placement) {
             throw new IllegalArgumentException("Cannot represent the position of a mark");
@@ -472,22 +484,31 @@ final class TextLine {
             // Other features do not replace a missing kerning.
             boolean usesLegacy = gposKerning.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
                     && face.hasLegacyKerning();
-            return new FontPositioning(
-                    font, gposKerning.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE,
-                    GposPositioning.combine(
-                            GposPositioning.combine(gposKerning, face.gposPositioning(script, language, features)),
-                            marks == MarkPositioning.GPOS ? face.gposMarks(script, language) : Optional.empty()));
+            Optional<GposPositioning> gpos = GposPositioning.combine(
+                    gposKerning, face.gposPositioning(script, language, features));
+            if (marks != MarkPositioning.NONE) {
+                gpos = GposPositioning.combine(gpos, face.gposMarks(script, language));
+            }
+            if (marks == MarkPositioning.GPOS_STACKED) {
+                gpos = GposPositioning.combine(gpos, face.gposStackedMarks(script, language));
+            }
+            return new FontPositioning(font,
+                    gposKerning.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE, gpos);
         }
 
         MarkPositioning marks() {
-            return gpos.isPresent() && gpos.get().attachesMarks() ? MarkPositioning.GPOS : MarkPositioning.NONE;
+            if (gpos.isEmpty() || !gpos.get().attachesMarks()) {
+                return MarkPositioning.NONE;
+            }
+            return gpos.get().stacksMarks() ? MarkPositioning.GPOS_STACKED : MarkPositioning.GPOS;
         }
 
         /** Returns the adjustments of a run, which are all zero if there is nothing to apply. */
         GposPositioning.Adjustments adjustments(
-                int[] glyphIds, BitSet continuations, Consumer<PairAdjustment> trace) throws FontFormatException {
+                int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts,
+                Consumer<PairAdjustment> trace) throws FontFormatException {
             GposPositioning.Adjustments adjustments = gpos.isPresent()
-                    ? gpos.get().adjustments(glyphIds, continuations, trace)
+                    ? gpos.get().adjustments(glyphIds, continuations, ligatureParts, trace)
                     : GposPositioning.Adjustments.none(glyphIds.length);
             if (kerning == Kerning.LEGACY) {
                 addLegacyKerning(font.face(), glyphIds, adjustments, trace);

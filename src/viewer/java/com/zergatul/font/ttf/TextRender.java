@@ -275,6 +275,25 @@ record TextRender(
         return !placed.glyph().positioning().equals(ValueRecord.ZERO);
     }
 
+    /**
+     * Returns the index of the glyph where the chain of attachments of each glyph starts. This is a base glyph, a mark
+     * that is not attached, or the glyph itself.
+     */
+    int[] attachmentRoots() {
+        int[] roots = new int[glyphs().size()];
+        for (int i = 0; i < roots.length; i++) {
+            Optional<MarkAttachment> attachment = glyphs().get(i).glyph().attachment();
+            roots[i] = attachment.isPresent() ? roots[attachment.get().base()] : i; // The other glyph comes first.
+        }
+        return roots;
+    }
+
+    /** Tells whether a glyph is attached to a mark instead of a base glyph. */
+    boolean isStacked(int index) {
+        return glyphs().get(index).glyph().attachment()
+                .filter(attachment -> glyphs().get(attachment.base()).glyph().isZeroWidthMark()).isPresent();
+    }
+
     /** Returns the part of the advance width of the line that comes from kerning, in pixels. */
     double kerning() {
         return glyphs().stream().mapToDouble(PlacedGlyph::kerning).sum();
@@ -331,7 +350,7 @@ record TextRender(
         if (y < area.top() || y > area.bottom()) {
             return OptionalInt.empty();
         }
-        if (settings.marks() == MarkPositioning.GPOS) {
+        if (settings.marks() != MarkPositioning.NONE) {
             // Test the outline in reverse drawing order. A diagonal stroke can cover the whole letter
             // with its bounding box while leaving most of the letter visible.
             for (int i = glyphs().size() - 1; i >= 0; i--) {

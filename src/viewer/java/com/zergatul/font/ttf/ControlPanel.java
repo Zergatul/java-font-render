@@ -133,6 +133,7 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JCheckBox uppercaseSmallCaps = checkBox("Uppercase");
     private final JTextArea substitutionNote = note();
     private final JCheckBox attachMarks = checkBox("Attach to base glyphs");
+    private final JCheckBox stackMarks = checkBox("Stack on other marks");
     private final JTextArea markNote = note(1);
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
@@ -240,8 +241,15 @@ final class ControlPanel extends JPanel implements Scrollable {
                 pixelsPerEm.intValue(), samples.intValue(),
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
-                kerning(), substitutions(), attachMarks.isSelected() ? MarkPositioning.GPOS : MarkPositioning.NONE,
+                kerning(), substitutions(), marks(),
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()));
+    }
+
+    private MarkPositioning marks() {
+        if (!attachMarks.isSelected()) {
+            return MarkPositioning.NONE;
+        }
+        return stackMarks.isSelected() ? MarkPositioning.GPOS_STACKED : MarkPositioning.GPOS;
     }
 
     Color inkColor() {
@@ -361,6 +369,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         lowercaseSmallCaps.setSelected(false);
         uppercaseSmallCaps.setSelected(false);
         attachMarks.setSelected(false);
+        stackMarks.setSelected(false);
+        stackMarks.setEnabled(false);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
         stepsY.setSelectedItem(DEFAULT_STEPS_Y);
@@ -700,8 +710,17 @@ final class ControlPanel extends JPanel implements Scrollable {
         Theme.describe(attachMarks, "Attach marks to base glyphs",
                 "Place accents and other marks by the anchors of the GPOS mark feature for Latin. They have no width"
                         + " then. This needs text with separate marks, such as e and U+0301");
-        attachMarks.addActionListener(_ -> settingsChanged());
+        attachMarks.addActionListener(_ -> {
+            stackMarks.setEnabled(attachMarks.isSelected());
+            settingsChanged();
+        });
         addRow("Marks", attachMarks, 6);
+        Theme.describe(stackMarks, "Stack marks on other marks",
+                "Also attach marks to the mark before them by the anchors of the GPOS mkmk feature for Latin, so that"
+                        + " several accents do not overlap. Try x, U+0302 and U+0301");
+        stackMarks.setEnabled(false);
+        stackMarks.addActionListener(_ -> settingsChanged());
+        addRow("", stackMarks, 2);
         markNote.setForeground(Theme.MUTED);
         addWide(markNote, 2);
 
@@ -1157,7 +1176,7 @@ final class ControlPanel extends JPanel implements Scrollable {
                     graphics.draw(new Line2D.Double(x - 12, y, x - 8, y + 4));
                 }
                 case LINE_ORIGINS -> TextPainter.paintOrigins(x - 4, y, x + 6, y, graphics);
-                case MARK_ATTACHMENTS -> TextPainter.paintAnchors(x - 4, y, x + 6, y, false, graphics);
+                case MARK_ATTACHMENTS -> TextPainter.paintAnchors(x - 4, y, x + 6, y, false, false, graphics);
                 case MISSING_GLYPHS, FALLBACK_GLYPHS -> {
                     graphics.setColor(new Color(
                             overlay.color.getRed(), overlay.color.getGreen(), overlay.color.getBlue(), 110));

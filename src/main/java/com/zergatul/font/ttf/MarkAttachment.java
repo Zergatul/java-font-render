@@ -1,17 +1,22 @@
 package com.zergatul.font.ttf;
 
 /**
- * How a mark is attached to its base glyph. The mark is moved so that both anchors are at the same place. If later
- * lookups move the mark again, or the base glyph up or down, the anchors are apart by exactly this distance. Several
- * marks can have the same base, and do not take each other into account.
+ * How a mark is attached to its base glyph, or to another mark with {@link MarkPositioning#GPOS_STACKED}. The mark is
+ * moved so that both anchors are at the same place. If later lookups move the mark again, or the other glyph up or
+ * down, the anchors are apart by exactly this distance. Several marks can be attached to the same glyph, and do not
+ * take each other into account.
  *
- * @param base       index of the base glyph in the line, which always comes earlier in the same run
+ * <p>Marks that are attached to each other form a chain. It leads to a base glyph, or to a mark that is not attached.
+ * The glyph with the given index is a mark if {@link TextLine.LineGlyph#isZeroWidthMark()} is true for it.
+ *
+ * @param base       index in the line of the glyph that the mark is attached to, which always comes earlier in the same
+ *                   run
  * @param anchors    where the glyphs meet
  * @param xPlacement distance from the pen position of the mark to its origin due to the attachment alone, usually to
- *                   the left. It makes up for all advances since the base glyph, and includes the placement of the
+ *                   the left. It makes up for all advances since the other glyph, and includes the placement of the
  *                   latter.
  * @param yPlacement distance from the baseline to the origin due to the attachment alone, positive up. It includes the
- *                   placement of the base glyph before the attachment.
+ *                   placement of the other glyph before the attachment.
  */
 record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement) {
 
@@ -40,7 +45,8 @@ record MarkAttachment(int base, Anchors anchors, int xPlacement, int yPlacement)
     /**
      * Anchors of both glyphs and the place in {@code GPOS} where they come from.
      *
-     * @param markClass   class of the mark in the subtable, which selects one of several anchors of the base glyph
+     * @param base        anchor of the glyph that the mark is attached to, even if it is a mark as well
+     * @param markClass   class of the mark in the subtable, which selects one of several anchors of the other glyph
      * @param lookup      index in the lookup list
      * @param subtable    index in the lookup
      * @param isExtension whether the lookup refers to its subtables through extensions

@@ -10,12 +10,14 @@ import java.util.List;
  *                   one has the glyph from before the substitutions.
  * @param isExpanded whether other glyphs stand for any of these characters as well, because a glyph was replaced by
  *                   several ones. Those can still have been combined with different characters afterwards.
+ * @param ligaturePart relation to a ligature in the same run, which decides whether marks belong together
  */
-record SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters, boolean isExpanded) {
+record SubstitutedGlyph(
+        int glyphId, List<ResolvedGlyph> characters, boolean isExpanded, LigaturePart ligaturePart) {
 
     /** Creates a glyph that has its characters for itself. */
     SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters) {
-        this(glyphId, characters, false);
+        this(glyphId, characters, false, LigaturePart.NONE);
     }
 
     /** Creates the glyph of a character without any substitution. */

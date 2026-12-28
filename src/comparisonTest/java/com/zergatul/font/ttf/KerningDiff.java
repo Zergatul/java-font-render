@@ -19,7 +19,7 @@ import java.util.Optional;
  * </ul>
  *
  * <p>The placement of an attached mark makes up for all advances since its base glyph, so it changes together with
- * them.
+ * them. If it is attached to another mark, it follows the correction of that one.
  *
  * <p>HarfBuzz also divides legacy adjustments between both glyphs of a pair and moves the origin of the right one to
  * make up for it, while the library only adjusts the left advance. The result looks the same, so lines with legacy
@@ -141,7 +141,7 @@ final class KerningDiff {
 
     /** Returns the advance that HarfBuzz should have if the adjustments are the same. */
     private long expectedAdvance(LineGlyph glyph) {
-        if (glyph.run().marks() == MarkPositioning.GPOS && glyph.isZeroWidthMark()) {
+        if (glyph.run().marks() != MarkPositioning.NONE && glyph.isZeroWidthMark()) {
             return glyph.advance(); // supposed to be 0 as well
         }
         if (glyph.run().marks() == MarkPositioning.NONE && gdef.isPresent()
