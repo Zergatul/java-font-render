@@ -292,9 +292,13 @@ class FontFaceTest {
     }
 
     static FontFace face(Map<String, byte[]> tables) throws FontFormatException {
+        return file(tables).face(0);
+    }
+
+    static FontFile file(Map<String, byte[]> tables) throws FontFormatException {
         ByteBuffer file = ByteBuffer.allocate(size(tables));
         write(file, tables);
-        return new FontFile(new FontReader(file.array())).face(0);
+        return new FontFile(new FontReader(file.array()));
     }
 
     /**
@@ -352,7 +356,7 @@ class FontFaceTest {
     }
 
     @SafeVarargs
-    private static byte[] collection(Map<String, byte[]>... faces) {
+    static byte[] collection(Map<String, byte[]>... faces) {
         int offset = 12 + 4 * faces.length;
         int size = offset;
         for (Map<String, byte[]> face : faces) {

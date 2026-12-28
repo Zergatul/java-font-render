@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`).
+A standalone Java 25 library for TrueType parsing and rendering. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), and color layers with their palettes (`COLR` version 0, `CPAL`). A separate parser reads the raw outline data of `CFF` version 1, which is not used for rendering yet.
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -79,6 +79,23 @@ A glyph can also be resolved into a flat, unhinted outline that combines all nes
 An outline can be traced as closed paths of straight lines and quadratic curves, one per contour, still in unhinted font units. This is where implied points are added. Closing a path draws the last straight edge, while a last curve is always explicit. Contours keep their order and direction, and degenerate ones are not filtered out.
 
 `GlyphOutline.bounds()` computes the smallest axis-aligned box around the paths in fractional font units. It accounts for the extrema of quadratic curves and includes single points and other zero-area contours. An outline without contours returns `Optional.empty()`. The calculation runs on each call, independently of the integer bounds stored in the glyph header. Pixel rounding, hinting and antialiasing are outside its scope.
+
+The `CFF` parser reads the parts of a version 1 table that describe outlines. It is a separate step, so opening a face neither runs it nor depends on its result.
+
+```java
+CffTable cff = CffTable.read(file.directory(0));
+FontReader charString = cff.charString(glyphId);           // raw Type 2 charstring
+CffFontDict dict = cff.fontDict(glyphId);                  // FontMatrix, defaultWidthX, nominalWidthX
+FontReader local = dict.localSubrs().get(operand);         // adds the bias
+FontReader global = cff.globalSubrs().get(operand);
+```
+
+- Charstrings and subroutines are returned as independent readers, each bounded to its own data. They are not interpreted, so there are no outlines, and widths inside charstrings are not read. `FontFace` still reports CFF outlines as unsupported without an `OutlineProvider`.
+- CID-keyed fonts have up to 256 font dictionaries with their own matrix, widths and local subroutines, which `FDSelect` assigns to glyphs in format 0 or 3. If both the font and such a dictionary have a `FontMatrix`, the one of the dictionary applies first. If only one of them has it, that one is used, and otherwise the default of 1/1000. The matrix is not compared with `unitsPerEm`.
+- The header and each nonempty INDEX specify an offset size of 1 to 4 bytes independently. The number of charstrings has to match `maxp`. The structures referenced by the dictionaries must follow the global subroutines. Each Private DICT is required but can be empty. Its local subroutine INDEX must follow it.
+- The parser checks the first and last offsets of an INDEX up front. It checks the remaining charstring and subroutine offsets on demand, so a damaged offset only affects entries that use it.
+- Dictionaries of more than 65,535 bytes are rejected, which bounds the work when all of them share the same data. The syntax of a dictionary is checked completely, while unknown operators are ignored. If an operator is repeated, the last one counts.
+- Names, strings, charsets, encodings and hints are not available. Sets of several fonts, synthetic and multiple master fonts, Type 1 charstrings, standalone `.cff` files and CFF2 are not supported.
 
 `SupersamplingRasterizer` renders an unhinted outline into an 8-bit coverage mask. It is a correctness baseline for later renderers, so it favors simplicity over speed.
 
@@ -672,6 +689,16 @@ The tests leave out the following cases, where HarfBuzz is known to behave diffe
 - HarfBuzz uses single and pair adjustments in `mark` and `mkmk` even if these features do not attach any marks.
 - For fonts without a `mark` feature, HarfBuzz can place marks by their bounds. The library leaves them as they are.
 - With legacy kerning, HarfBuzz also looks up pairs of a mark and the next letter. The library skips all marks.
+
+### Comparison with fontTools
+
+The parser of `CFF` tables is compared with [fontTools](https://github.com/fonttools/fonttools) if you have a checkout of it and `python` is on the path. Nothing is downloaded or installed, and without the property these tests are skipped.
+
+```powershell
+.\gradlew.bat comparisonTest --tests "*CffComparisonTest" "-PfontTools=../fontTools"
+```
+
+The tests compare every charstring and subroutine, the assignment of font dictionaries, widths and matrices, without any tolerance except for rounding in combined matrices. They use generated tables, including CID-keyed ones, the installed fonts with a `CFF` table, or those in the directory of `comparisonFonts`, and the test fonts in the checkout.
 
 ## Source layout
 
