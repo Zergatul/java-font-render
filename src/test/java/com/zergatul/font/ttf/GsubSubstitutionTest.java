@@ -30,10 +30,10 @@ class GsubSubstitutionTest {
     private static final int SINGLE = 1;
     private static final int MULTIPLE = 2;
     private static final int LIGATURE = 4;
-    private static final int CHAINED_CONTEXT = 6;
+    private static final int REVERSE_CHAINED_CONTEXT = 8;
     private static final int EXTENSION = 7;
 
-    private static final int NUM_GLYPHS = 1000;
+    static final int NUM_GLYPHS = 1000;
 
     // Single substitutions
 
@@ -128,12 +128,12 @@ class GsubSubstitutionTest {
     void leavesOutOtherTypesOfLookups() throws FontFormatException {
         byte[] garbage = words(0xFFFF, 0xFFFF, 0xFFFF);
         assertResult("5[0]", read(gsub(
-                lookup(CHAINED_CONTEXT, 0, garbage),
+                lookup(REVERSE_CHAINED_CONTEXT, 0, garbage),
                 lookup(MULTIPLE, Lookup.USE_MARK_FILTERING_SET, garbage),
-                lookup(EXTENSION, 0, words(1, CHAINED_CONTEXT, 0xFFFF, 0xFFFF), garbage),
+                lookup(EXTENSION, 0, words(1, REVERSE_CHAINED_CONTEXT, 0xFFFF, 0xFFFF), garbage),
                 lookup(EXTENSION, 0, extension(EXTENSION, extension(SINGLE, singles(5, 6)))),
                 lookup(SINGLE, 0, singles(1, 5)))), 1);
-        assertEquals(Optional.empty(), tryRead(gsub(lookup(CHAINED_CONTEXT, 0, garbage))));
+        assertEquals(Optional.empty(), tryRead(gsub(lookup(REVERSE_CHAINED_CONTEXT, 0, garbage))));
         assertEquals(Optional.empty(), tryRead(gsub(lookup(SINGLE, 0), lookup(LIGATURE, 0, ligatures()))));
         assertEquals(Optional.empty(), tryRead(gsub()));
     }
@@ -381,15 +381,15 @@ class GsubSubstitutionTest {
         return gsub(lookup.put(subtable).array());
     }
 
-    private static GsubSubstitution read(byte[] gsub) throws FontFormatException {
+    static GsubSubstitution read(byte[] gsub) throws FontFormatException {
         return tryRead(gsub).orElseThrow();
     }
 
-    private static Optional<GsubSubstitution> tryRead(byte[] gsub) throws FontFormatException {
+    static Optional<GsubSubstitution> tryRead(byte[] gsub) throws FontFormatException {
         return read(LayoutTable.read(new FontReader(gsub)), "latn", "dflt");
     }
 
-    private static GsubSubstitution readWithClasses(byte[] gsub) throws FontFormatException {
+    static GsubSubstitution readWithClasses(byte[] gsub) throws FontFormatException {
         return GsubSubstitution.read(
                 LayoutTable.read(new FontReader(gsub)), Optional.of(gdef()), NUM_GLYPHS, "latn", "dflt").orElseThrow();
     }
@@ -404,7 +404,12 @@ class GsubSubstitutionTest {
 
     /** Creates a table where the standard ligatures for Latin text use all of the lookups. */
     static byte[] gsub(byte[]... lookups) {
-        int[] indexes = new int[lookups.length];
+        return gsubWithNested(lookups.length, lookups);
+    }
+
+    /** Creates a table where the standard ligatures for Latin text only use a number of lookups at the start. */
+    static byte[] gsubWithNested(int count, byte[]... lookups) {
+        int[] indexes = new int[count];
         Arrays.setAll(indexes, i -> i);
         return table(list(script("latn", langSys(NONE, 0))), list(tagged("liga", feature(indexes))),
                 offsets(lookups));
@@ -448,15 +453,15 @@ class GsubSubstitutionTest {
         return table.bytes(data.toArray()).toArray();
     }
 
-    private static byte[] extension(int type, byte[] subtable) {
+    static byte[] extension(int type, byte[] subtable) {
         return new Data().bytes(words(1, type, 0, 8)).bytes(subtable).toArray();
     }
 
-    private static byte[] coverage(int... glyphs) {
+    static byte[] coverage(int... glyphs) {
         return new Data().int16(1).int16(glyphs.length).bytes(words(glyphs)).toArray();
     }
 
-    private static List<SubstitutedGlyph> glyphs(int... glyphIds) {
+    static List<SubstitutedGlyph> glyphs(int... glyphIds) {
         List<SubstitutedGlyph> glyphs = new ArrayList<>();
         for (int i = 0; i < glyphIds.length; i++) {
             glyphs.add(SubstitutedGlyph.of(new ResolvedGlyph('a', Optional.empty(), i, null, glyphIds[i])));
@@ -472,7 +477,7 @@ class GsubSubstitutionTest {
                 .collect(Collectors.joining(" "));
     }
 
-    private static void assertResult(String expected, GsubSubstitution substitution, int... glyphIds) {
+    static void assertResult(String expected, GsubSubstitution substitution, int... glyphIds) {
         assertEquals(expected, result(substitution, glyphIds), () -> Arrays.toString(glyphIds));
     }
 
@@ -482,7 +487,7 @@ class GsubSubstitutionTest {
         assertTrue(actual.contains(message), actual);
     }
 
-    private static void assertError(String message, Executable executable) {
+    static void assertError(String message, Executable executable) {
         String actual = assertThrows(FontFormatException.class, executable).getMessage();
         assertTrue(actual.replaceAll(" \\(file offset \\d+\\)", "").startsWith(message), actual);
     }

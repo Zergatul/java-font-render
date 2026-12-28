@@ -137,6 +137,20 @@ final class TestFont {
         return this;
     }
 
+    /** Adds a GSUB table that replaces a glyph before another one in Latin text, with a chained context. */
+    TestFont replaceBefore(int glyph, int following, int replacement) {
+        tables.put("GSUB", shorts(
+                1, 0, 10, 30, 44, // version, offsets of the scripts, features and lookups
+                1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0, // latn with the first feature by default
+                1, 0x6C69, 0x6761, 8, 0, 1, 0, // liga with the first lookup
+                2, 6, 46, // the second lookup is only used by the first one
+                6, 0, 1, 8, // one subtable for chained contexts
+                3, 0, 1, 20, 1, 26, 1, 0, 1, // format 3 with one glyph of input, one after it and one action
+                0, 1, 1, glyph, 1, 1, following, // padding and coverage tables
+                1, 0, 1, 8, 2, 8, 1, replacement, 1, 1, glyph));
+        return this;
+    }
+
     /**
      * Adds color layers and palettes with two entries each. The records for compatibility are in a table of version 1.
      *

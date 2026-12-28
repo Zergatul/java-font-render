@@ -133,6 +133,21 @@ class SubstitutionRenderTest {
     }
 
     @Test
+    void contextualReplacementsAreSingleGlyphs() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600, new TestFont().replaceBefore(EMPTY, SQUARE, SQUARE));
+        TextRender render = font.renderText("ssps", ON);
+        assertEquals(List.of(EMPTY, SQUARE, SQUARE, EMPTY),
+                render.glyphs().stream().map(glyph -> glyph.glyph().glyphId()).toList());
+        assertEquals("1 single glyph substituted (GSUB).", SubstitutionText.summary(render));
+        ControlPanel panel = new ControlPanel((ControlPanel.Listener) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { ControlPanel.Listener.class }, (_, _, _) -> null));
+        panel.showLineGlyph(render, OptionalInt.of(1));
+        assertTrue(texts(panel).contains("s U+0073  LATIN SMALL LETTER S\nSubstituted for glyph 1."),
+                texts(panel).toString());
+        assertEquals(new GlyphSelection(SQUARE, OptionalInt.of('p')), font.select(render.glyphs().get(1).glyph()));
+    }
+
+    @Test
     void selectionFollowsTheCharacters() throws FontFormatException {
         ViewerFont font = TextRenderTest.font(600, builder());
         TextRender off = font.renderText("pssp", OFF);

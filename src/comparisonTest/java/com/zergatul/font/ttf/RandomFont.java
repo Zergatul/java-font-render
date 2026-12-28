@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -34,11 +35,27 @@ final class RandomFont {
     private static final int[] LEFT_FORMATS = { 4, 4, 4, 4, 5, 7, 0xF, 1, 2, 8, 0, 0x44 };
     private static final int[] RIGHT_FORMATS = { 0, 0, 0, 0, 4, 1, 7, 0xF, 8, 0x44 };
 
+    /** Parts of contextual lookups that can be left out to see whether they matter. */
+    enum ContextPart {
+        /** All contextual lookups of features. */
+        LOOKUP,
+        BEFORE, AFTER, NESTED_SINGLE, NESTED_LIGATURE, NESTED_CONTEXT,
+        /** Contexts without actions, which protect their input from other subtables. */
+        PROTECTION
+    }
+
+    /** Flags of a lookup and the index of its mark filtering set, which counts only with the flag for it. */
+    private record Filter(int flags, int markSet) {}
+
+    private static final int[] FILTER_FLAGS = { 0, 0, 2, 4, 8, 8, 8, 0x100, 0x200, 0x10 };
+
     private final Random random;
     private final List<Integer> glyphIds = new ArrayList<>(); // of the characters in the last font
 
     /** Few glyphs that substitutions prefer, so that they often match and often use the result of each other. */
     private List<Integer> common = List.of();
+
+    private Set<ContextPart> omitted = Set.of();
 
     RandomFont(long seed) {
         random = new Random(seed);
@@ -79,6 +96,26 @@ final class RandomFont {
         return sfnt(tables, 0);
     }
 
+    /**
+     * Creates a font like {@link #gsubFont}, where most lookups are contextual.
+     *
+     * @param omitted parts that are left out. Everything else is the same as with other parts for the same seed.
+     */
+    byte[] contextualFont(Set<ContextPart> omitted) {
+        this.omitted = omitted;
+        Map<String, byte[]> tables = commonTables();
+        common = List.copyOf(glyphIds.subList(0, 6));
+        tables.put("GDEF", gdef());
+        tables.put("GPOS", gpos());
+        int count = 2 + random.nextInt(4);
+        List<Object> lookups = new ArrayList<>(Collections.nCopies(count, 0)); // nested ones follow
+        for (int i = 0; i < count; i++) {
+            lookups.set(i, random.nextInt(4) == 0 ? substitutionLookup() : contextualLookup(lookups, filter(), 4, 0));
+        }
+        tables.put("GSUB", gsub(lookups, count));
+        return sfnt(tables, 0);
+    }
+
     /** Creates a font with nothing but a {@code kern} table to position the glyphs. */
     byte[] legacyFont() {
         Map<String, byte[]> tables = commonTables();
@@ -111,7 +148,7 @@ final class RandomFont {
         return text.toString();
     }
 
-    /** Creates a text for {@link #gsubFont}, which mostly has characters that are substituted. */
+    /** Creates a text for {@link #gsubFont} or {@link #contextualFont}, where most characters are substituted. */
     String commonText(int length) {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < length; i++) {
@@ -122,26 +159,31 @@ final class RandomFont {
 
     // Substitutions
 
-    /**
-     * Selects the required feature, {@code liga} and {@code rlig} for the default language, and a second {@code liga}
-     * for German. HarfBuzz applies a required feature with another tag before the lookups of all other features.
-     */
     private byte[] gsub() {
         List<Object> lookups = new ArrayList<>();
         for (int i = 3 + random.nextInt(4); i > 0; i--) {
             lookups.add(substitutionLookup());
         }
-        int count = lookups.size();
+        return gsub(lookups, lookups.size());
+    }
+
+    /**
+     * Selects the required feature, {@code liga} and {@code rlig} for the default language, and a second {@code liga}
+     * for German. HarfBuzz applies a required feature with another tag before the lookups of all other features.
+     *
+     * @param count number of lookups at the start that the features can use
+     */
+    private byte[] gsub(List<Object> lookups, int count) {
         byte[] features = struct(4, "liga", feature(count), "liga", feature(count), "rlig", feature(count),
                 "rlig", feature(count));
         int required = random.nextBoolean() ? 3 : 0xFFFF;
         byte[] script = struct(struct(0, required, 2, 0, 2), 1, "DEU ", struct(0, 0xFFFF, 1, 1));
-        lookups.addFirst(count);
+        lookups.addFirst(lookups.size());
         return struct(1, 0, struct(1, "latn", script), features, struct(lookups.toArray()));
     }
 
     private byte[] substitutionLookup() {
-        int flags = pick(new int[] { 0, 0, 2, 4, 8, 8, 8, 0x100, 0x200, 0x10 });
+        int flags = pick(FILTER_FLAGS);
         boolean extension = random.nextInt(3) == 0;
         boolean single = random.nextInt(3) == 0;
         int count = 1 + random.nextInt(2);
@@ -169,13 +211,17 @@ final class RandomFont {
     }
 
     private byte[] ligatures() {
+        return ligatures(4);
+    }
+
+    private byte[] ligatures(int maxComponents) {
         TreeSet<Integer> covered = commonGlyphs(5);
         List<Object> fields = new ArrayList<>(List.of(1, coverage(covered), covered.size()));
         for (int i = 0; i < covered.size(); i++) {
             int count = 1 + random.nextInt(4);
             List<Object> set = new ArrayList<>(List.of(count));
             for (int j = 0; j < count; j++) {
-                int components = pick(new int[] { 1, 2, 2, 2, 2, 3, 3, 4 });
+                int components = Math.min(maxComponents, pick(new int[] { 1, 2, 2, 2, 2, 3, 3, 4 }));
                 List<Object> ligature = new ArrayList<>(List.of(result(), components));
                 for (int k = 1; k < components; k++) {
                     ligature.add(commonGlyph());
@@ -185,6 +231,104 @@ final class RandomFont {
             fields.add(struct(set.toArray()));
         }
         return struct(fields.toArray());
+    }
+
+    private Filter filter() {
+        return new Filter(pick(FILTER_FLAGS), random.nextInt(2));
+    }
+
+    /** Creates a lookup from subtables of the same type, sometimes with extensions. */
+    private byte[] lookup(int type, Filter filter, List<byte[]> subtables) {
+        boolean extension = random.nextInt(3) == 0;
+        List<Object> fields = new ArrayList<>(List.of(extension ? 7 : type, filter.flags, subtables.size()));
+        for (byte[] subtable : subtables) {
+            fields.add(extension ? concat(words(1, type, 0, 8), subtable) : subtable);
+        }
+        if ((filter.flags & 0x10) != 0) {
+            fields.add(filter.markSet);
+        }
+        return struct(fields.toArray());
+    }
+
+    /**
+     * Creates a contextual lookup, and adds the lookups that it uses to the list.
+     *
+     * @param maxInput greatest number of input glyphs
+     * @param level    number of contextual lookups that this one is nested in
+     */
+    private byte[] contextualLookup(List<Object> lookups, Filter filter, int maxInput, int level) {
+        boolean isChained = random.nextInt(3) != 0;
+        List<byte[]> subtables = new ArrayList<>();
+        for (int i = 1 + random.nextInt(3); i > 0; i--) {
+            byte[] subtable = context(lookups, filter, isChained, maxInput, level);
+            if (subtable != null) {
+                subtables.add(subtable);
+            }
+        }
+        if (level == 0 && omitted.contains(ContextPart.LOOKUP)) {
+            subtables.clear();
+        }
+        return lookup(isChained ? 6 : 5, filter, subtables);
+    }
+
+    /**
+     * Creates a context in format 3, or returns null if it is omitted.
+     *
+     * <p>If a nested ligature removes glyphs that are not a part of the input, HarfBuzz still assumes that they were,
+     * so later actions can apply to other glyphs, and the lookup can even match its own result. The library follows the
+     * glyphs instead. Nested ligatures and contexts therefore stay within the input here. They skip the same glyphs as
+     * the outer lookup, and as long as any are skipped, they do not follow an action that can change their classes.
+     */
+    private byte[] context(List<Object> lookups, Filter filter, boolean isChained, int maxInput, int level) {
+        int inputCount = 1 + random.nextInt(maxInput);
+        List<Object> actions = new ArrayList<>();
+        int minCount = inputCount; // that is left after the actions so far
+        boolean isChanged = false;
+        for (int i = pick(new int[] { 0, 1, 1, 1, 2, 2, 3 }); i > 0; i--) {
+            int index = random.nextInt(inputCount);
+            int remaining = filter.flags != 0 && isChanged ? 0 : minCount - index;
+            int kind = remaining <= 0 ? 0 : random.nextInt(level < 2 ? 3 : 2);
+            ContextPart part = switch (kind) {
+                case 0 -> ContextPart.NESTED_SINGLE;
+                case 1 -> ContextPart.NESTED_LIGATURE;
+                default -> ContextPart.NESTED_CONTEXT;
+            };
+            byte[] nested = switch (kind) {
+                case 0 -> lookup(1, filter(), List.of(singleSubstitutions()));
+                case 1 -> lookup(4, filter, List.of(ligatures(remaining), ligatures(remaining)));
+                default -> contextualLookup(lookups, filter, remaining, level + 1);
+            };
+            if (!omitted.contains(part)) {
+                actions.addAll(List.of(index, lookups.size()));
+            }
+            lookups.add(nested);
+            minCount = kind == 0 ? minCount : Math.min(minCount, index + 1);
+            isChanged = true;
+        }
+        boolean isProtection = actions.isEmpty();
+        List<Object> fields = new ArrayList<>(List.of(3));
+        if (isChained) {
+            addCoverages(fields, omitted.contains(ContextPart.BEFORE), random.nextInt(3));
+            addCoverages(fields, false, inputCount);
+            addCoverages(fields, omitted.contains(ContextPart.AFTER), random.nextInt(3));
+            fields.add(actions.size() / 2);
+        } else {
+            addCoverages(fields, false, inputCount);
+            fields.add(2, actions.size() / 2); // follows the number of input glyphs
+        }
+        fields.addAll(actions);
+        return isProtection && omitted.contains(ContextPart.PROTECTION) ? null : struct(fields.toArray());
+    }
+
+    /** Adds a number and as many coverage tables, or none if they are omitted. */
+    private void addCoverages(List<Object> fields, boolean isOmitted, int count) {
+        fields.add(isOmitted ? 0 : count);
+        for (int i = 0; i < count; i++) {
+            byte[] coverage = coverage(commonGlyphs(6));
+            if (!isOmitted) {
+                fields.add(coverage);
+            }
+        }
     }
 
     private int commonGlyph() {

@@ -656,7 +656,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
         int first = getComponentCount();
         Theme.describe(substitutions, "Standard ligatures and substitutions",
-                "Apply the required feature, rlig and liga from the GSUB table for Latin, such as fi ligatures");
+                "Apply the required feature, rlig and liga from the GSUB table for Latin, "
+                        + "such as fi ligatures and letters that change next to certain others");
         substitutions.addActionListener(_ -> settingsChanged());
         addRow("Ligatures", substitutions, 6);
         substitutionNote.setForeground(Theme.MUTED);

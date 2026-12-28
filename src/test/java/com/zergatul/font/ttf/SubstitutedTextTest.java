@@ -11,6 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static com.zergatul.font.ttf.ContextualSubstitutionTest.action;
+import static com.zergatul.font.ttf.ContextualSubstitutionTest.chain;
+import static com.zergatul.font.ttf.ContextualSubstitutionTest.context;
 import static com.zergatul.font.ttf.GlyphPositioning.UNRESTRICTED;
 import static com.zergatul.font.ttf.GposKerningTest.gpos;
 import static com.zergatul.font.ttf.GposKerningTest.pairs;
@@ -149,6 +152,38 @@ class SubstitutedTextTest {
         }
         assertEquals(List.of(List.of(3, 4)),
                 trace.stream().map(pair -> List.of(pair.left(), pair.right())).toList());
+    }
+
+    /** The box becomes the wide glyph before a hook, and nothing else changes. */
+    @Test
+    void contextsReplaceGlyphsWithinARun() throws FontFormatException {
+        byte[] gsub = gsubWithNested(1,
+                lookup(6, LayoutTable.Lookup.IGNORE_MARKS, chain(new int[0][], new int[][] { { BOX } },
+                        new int[][] { { HOOK } }, action(0, 1))),
+                lookup(1, 0, singles(BOX, WIDE)));
+        Map<String, byte[]> primary = tables(gsub);
+        primary.put("cmap", TextLineTest.cmap(new int[][] { { 'b', BOX }, { 'j', HOOK }, { 0x301, MARK } }));
+        primary.put("GPOS", gpos(lookup(2, 0, pairs(BOX, WIDE, -1, BOX, BOX, 100))));
+        Map<String, byte[]> other = tables(gsub);
+        other.put("cmap", TextLineTest.cmap(new int[][] { { 'J', HOOK } }));
+        TextLine line = TextLine.layOut(font(primary), FontFallback.of(FontFaceTest.face(other)),
+                "bb" + TEXT_SELECTOR + MARK_TEXT + "jbJ", Kerning.GPOS, Substitutions.STANDARD);
+        // The last box is next to a hook of another font, which is not a part of its context.
+        assertGlyphs(line, new Expected("0-1", BOX, 0), new Expected("1-3", WIDE, 5), new Expected("3-4", MARK, 9),
+                new Expected("4-5", HOOK, 9), new Expected("5-6", BOX, 12), new Expected("6-7", HOOK, 0));
+        LineGlyph replaced = line.glyphs().get(1);
+        assertTrue(replaced.isSubstituted() && !replaced.isLigature() && replaced.isText());
+        assertEquals(BOX, replaced.characters().getFirst().glyphId());
+    }
+
+    @Test
+    void endlessContextsLeaveTheRunUnchanged() throws FontFormatException {
+        ScaledFont font = font(tables(gsub(lookup(1, 0, singles(HOOK, WIDE)),
+                lookup(5, 0, context(new int[][] { { BOX } }, action(0, 1))))));
+        TextLine line = layOut(font, "jb");
+        assertGlyphs(line, new Expected("0-1", HOOK, 0), new Expected("1-2", BOX, 3));
+        assertTrue(line.runs().getFirst().substitutionLimitReached());
+        assertGlyphs(layOut(font, "j"), new Expected("0-1", WIDE, 0));
     }
 
     @Test

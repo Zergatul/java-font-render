@@ -1,5 +1,6 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.RandomFont.ContextPart;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -128,6 +129,49 @@ class HarfBuzzComparisonTest {
         assertEquals(EnumSet.allOf(SubstitutionCase.class), covered);
     }
 
+    static LongStream contextSeeds() {
+        return LongStream.rangeClosed(1, 400);
+    }
+
+    @ParameterizedTest(name = "seed {0}")
+    @MethodSource("contextSeeds")
+    void generatedContexts(long seed) throws IOException {
+        RandomFont random = new RandomFont(seed);
+        Path file = Files.write(directory.resolve("context-" + seed + ".ttf"), random.contextualFont(Set.of()));
+        List<String> texts = commonTexts(random);
+        Comparison comparison = new Comparison(file, new FontFile(FontReader.open(file)), 0);
+        comparison.compare(texts, Kerning.GPOS, Substitutions.STANDARD, "en", LayoutTable.DEFAULT_LANGUAGE);
+        comparison.compare(texts, Kerning.NONE, Substitutions.STANDARD, "de", "DEU ");
+    }
+
+    /** Leaves out one part of the contextual lookups after the other. Each of them has to matter for some fonts. */
+    @Test
+    void generatedFontsCoverAllPartsOfContexts() throws IOException {
+        for (ContextPart part : ContextPart.values()) {
+            int affected = 0;
+            for (long seed : contextSeeds().toArray()) {
+                RandomFont random = new RandomFont(seed);
+                FontFace complete = new FontFile(new FontReader(random.contextualFont(Set.of()))).face(0);
+                List<String> texts = commonTexts(random);
+                FontFace reduced = new FontFile(new FontReader(
+                        new RandomFont(seed).contextualFont(Set.of(part)))).face(0);
+                for (String text : texts) {
+                    if (!glyphs(complete, text).equals(glyphs(reduced, text))) {
+                        affected++;
+                        break;
+                    }
+                }
+            }
+            assertTrue(affected >= 10, part + " matters only for " + affected + " fonts");
+        }
+    }
+
+    private static List<Integer> glyphs(FontFace face, String text) throws FontFormatException {
+        TextLine line = TextLine.layOut(new ScaledFont(face, 16), text, Kerning.NONE, Substitutions.STANDARD);
+        assertTrue(line.runs().stream().noneMatch(TextLine.Run::substitutionLimitReached));
+        return line.glyphs().stream().map(TextLine.LineGlyph::glyphId).toList();
+    }
+
     private static void addCases(TextLine.LineGlyph glyph, Set<SubstitutionCase> covered) {
         List<ResolvedGlyph> characters = glyph.characters();
         if (!glyph.isLigature()) {
@@ -253,7 +297,23 @@ class HarfBuzzComparisonTest {
         Assumptions.assumeTrue(compared, "No TrueType face maps any of the test characters");
     }
 
-    /** The library leaves out contextual lookups, so lines cannot be compared if a font uses them for ligatures. */
+    /** Cambria has no ligature here, but another f before "i". It comes from a lookup that no feature uses. */
+    @Test
+    void cambriaReplacesGlyphsInContext() throws IOException {
+        Path file = installedFonts().stream().filter(path -> path.endsWith("cambria.ttc")).findFirst().orElse(null);
+        Assumptions.assumeTrue(file != null && Files.exists(file), "Cambria is not installed");
+        FontFile font = new FontFile(FontReader.open(file));
+        assertTrue(hasOnlySupportedSubstitutions(font.directory(0)));
+        List<TextLine.LineGlyph> glyphs = TextLine.layOut(
+                new ScaledFont(font.face(0), 16), "office", Kerning.NONE, Substitutions.STANDARD).glyphs();
+        assertEquals(List.of(0, 1, 2, 3, 4, 5), glyphs.stream().map(TextLine.LineGlyph::textIndex).toList());
+        assertEquals(List.of(false, false, true, false, false, false),
+                glyphs.stream().map(TextLine.LineGlyph::isSubstituted).toList());
+        new Comparison(file, font, 0).compare(
+                List.of("office", "fi", "of fi", "iffif"), Kerning.AUTO, Substitutions.STANDARD, "en", "ENG ");
+    }
+
+    /** The library leaves out some lookups, so lines cannot be compared if a font uses them for ligatures. */
     private static boolean hasOnlySupportedSubstitutions(TableDirectory font) throws FontFormatException {
         if (font.find(LayoutTable.GSUB_TAG).isEmpty()) {
             return true;
@@ -266,16 +326,51 @@ class HarfBuzzComparisonTest {
         BitSet lookups = system.get().requiredLookupIndexes();
         lookups.or(system.get().lookupIndexes("rlig"));
         lookups.or(system.get().lookupIndexes("liga"));
-        for (int index : lookups.stream().toArray()) {
-            LayoutTable.Lookup lookup = gsub.lookup(index);
+        BitSet checked = new BitSet();
+        while (!lookups.isEmpty()) {
+            int index = lookups.nextSetBit(0);
+            lookups.clear(index);
+            checked.set(index);
+            BitSet nested = new BitSet();
+            if (!isSupported(gsub.lookup(index), nested)) {
+                return false;
+            }
+            nested.andNot(checked);
+            lookups.or(nested);
+        }
+        return true;
+    }
+
+    /** @param nested receives the lookups that a contextual one uses */
+    private static boolean isSupported(LayoutTable.Lookup lookup, BitSet nested) throws FontFormatException {
+        for (int i = 0; i < lookup.subtableCount(); i++) {
+            FontReader table = lookup.subtable(i);
             int type = lookup.type();
             if (type == 7) {
-                FontReader extension = lookup.subtable(0);
-                extension.readUInt16(); // format
-                type = extension.readUInt16();
+                table.readUInt16(); // format
+                type = table.readUInt16();
+                table = table.sliceFrom(table.readUInt32(), "extension");
             }
-            if (type != 1 && type != 4) {
+            if (type == 1 || type == 4) {
+                continue;
+            }
+            if (type != 5 && type != 6 || table.readUInt16() != 3) {
                 return false;
+            }
+            int actions;
+            if (type == 5) {
+                int input = table.readUInt16();
+                actions = table.readUInt16();
+                table.skip(2 * input);
+            } else {
+                for (int part = 0; part < 3; part++) {
+                    table.skip(2 * table.readUInt16());
+                }
+                actions = table.readUInt16();
+            }
+            for (int j = 0; j < actions; j++) {
+                table.readUInt16(); // sequence index
+                nested.set(table.readUInt16());
             }
         }
         return true;

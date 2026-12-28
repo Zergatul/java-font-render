@@ -1,23 +1,33 @@
 package com.zergatul.font.ttf;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 
 /**
  * Standard substitutions in {@code GSUB} for one script and language, see {@link Substitutions#STANDARD}.
  *
- * <p>Lookups that replace a single glyph (type 1) or combine several into a ligature (type 4) are used, including those
- * in extension subtables (type 7). Lookups of other types, such as contextual ones, are left out, while the remaining
- * ones still apply.
+ * <p>These lookups are used, including those in extension subtables (type 7):
  *
- * <p>The lookups that are used are checked in advance. If any part of them is malformed or refers to a glyph that does
- * not exist, reading fails instead of returning a part of the substitutions. Applying them cannot fail afterwards, but
- * is given up as a whole if it takes too many steps.
+ * <ul>
+ * <li>Single substitutions (type 1) replace one glyph.
+ * <li>Ligatures (type 4) combine several glyphs.
+ * <li>Contextual (type 5) and chained contextual ones (type 6) in format 3 apply other lookups to certain glyphs of a
+ *     sequence. These nested lookups do not have to belong to a feature, and do not apply anywhere else then.
+ * </ul>
+ *
+ * <p>Other types, and contextual lookups with a subtable in format 1 or 2, are left out, while the remaining lookups
+ * still apply. If a context needs such a lookup, it matches as usual and hides later subtables, but changes nothing.
+ *
+ * <p>The lookups that are used are checked in advance, including nested ones. If any part of them is malformed or
+ * refers to a glyph that does not exist, reading fails instead of returning a part of the substitutions. Applying them
+ * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups.
  */
 final class GsubSubstitution {
 
@@ -26,6 +36,8 @@ final class GsubSubstitution {
 
     private static final int SINGLE = 1;
     private static final int LIGATURE = 4;
+    private static final int CONTEXT = 5;
+    private static final int CHAINED_CONTEXT = 6;
     private static final int EXTENSION = 7;
 
     static final int MAX_SUBTABLES = 1 << 12;
@@ -34,15 +46,24 @@ final class GsubSubstitution {
     static final int MAX_BYTES = 1 << 22;
 
     /**
-     * Limits the work for a run in proportion to its length. Trying a subtable, a ligature or one of its components is
-     * a step. Icon fonts can have hundreds of ligatures with the same first glyph, but not as many as this.
+     * Limits the work for a run in proportion to its length. Trying a subtable, a ligature, or a glyph of a ligature or
+     * context is a step, and so is skipping a glyph during this or applying a nested lookup. Icon fonts can have
+     * hundreds of ligatures with the same first glyph, but not as many as this.
      */
     static final int MAX_STEPS_PER_GLYPH = 1 << 12;
 
-    private final List<Lookup> lookups; // in the order of application, each with at least one subtable
+    /**
+     * Number of levels below a lookup of a feature. Contextual lookups can refer to each other in a cycle, which is
+     * fine as long as it ends at some glyph. HarfBuzz has the same limit.
+     */
+    static final int MAX_NESTING = 64;
 
-    private GsubSubstitution(List<Lookup> lookups) {
+    private final List<Lookup> lookups; // in the order of application, each with at least one subtable
+    private final Map<Integer, Lookup> lookupsByIndex; // includes nested ones
+
+    private GsubSubstitution(List<Lookup> lookups, Map<Integer, Lookup> lookupsByIndex) {
         this.lookups = lookups;
+        this.lookupsByIndex = lookupsByIndex;
     }
 
     /**
@@ -63,253 +84,311 @@ final class GsubSubstitution {
         for (String feature : FEATURES) {
             indexes.or(system.get().lookupIndexes(feature));
         }
-        LayoutBudget budget = new LayoutBudget("standard substitutions", MAX_SUBTABLES, MAX_BYTES);
-        List<Lookup> lookups = new ArrayList<>();
-        for (int index : indexes.stream().toArray()) {
-            LayoutTable.Lookup lookup = gsub.lookup(index);
-            budget.useHeader(lookup);
-            List<Subtable> subtables = readSubtables(lookup, numGlyphs, budget);
-            if (!subtables.isEmpty()) {
-                lookups.add(new Lookup(GlyphFilter.create(lookup, gdef, budget), subtables));
-            }
-        }
-        return lookups.isEmpty() ? Optional.empty() : Optional.of(new GsubSubstitution(lookups));
-    }
-
-    /** Returns the subtables that can match any glyph, or an empty list if the type is not supported. */
-    private static List<Subtable> readSubtables(LayoutTable.Lookup lookup, int numGlyphs, LayoutBudget budget)
-            throws FontFormatException {
-        Optional<LookupSubtables> opened = LookupSubtables.open(
-                lookup, EXTENSION, type -> type == SINGLE || type == LIGATURE, budget);
-        if (opened.isEmpty()) {
-            return List.of();
-        }
-        List<Subtable> subtables = new ArrayList<>();
-        for (FontReader reader : opened.get().readers()) {
-            Subtable subtable = opened.get().type() == SINGLE
-                    ? SingleSubstitution.read(reader, numGlyphs, budget)
-                    : LigatureSubstitution.read(reader, numGlyphs, budget);
-            if (subtable.coverage().size() > 0) {
-                subtables.add(subtable);
-            }
-        }
-        return subtables;
+        Map<Integer, Lookup> lookupsByIndex = new LookupReader(gsub, gdef, numGlyphs).read(indexes);
+        List<Lookup> lookups = indexes.stream().mapToObj(lookupsByIndex::get).filter(Objects::nonNull).toList();
+        return lookups.isEmpty() ? Optional.empty() : Optional.of(new GsubSubstitution(lookups, lookupsByIndex));
     }
 
     /**
      * Applies all lookups to the glyphs of a run, which are listed from left to right. Each lookup goes over the result
-     * of the previous ones once, and does not look at its own output again.
+     * of the previous ones once, and does not look at its own output again, except as the context before a glyph.
      *
-     * @return empty if this would take more than {@link #MAX_STEPS_PER_GLYPH} for each glyph on average. The run should
-     *         then be used without any substitutions.
+     * @return empty if this would take more than {@link #MAX_STEPS_PER_GLYPH} for each glyph on average, or more than
+     *         {@link #MAX_NESTING}. The run should then be used without any substitutions.
      */
     Optional<List<SubstitutedGlyph>> apply(List<SubstitutedGlyph> glyphs) {
-        Buffer buffer = new Buffer(glyphs);
+        Application application = new Application(glyphs);
         for (Lookup lookup : lookups) {
-            if (!buffer.apply(lookup)) {
+            if (!application.apply(lookup)) {
                 return Optional.empty();
             }
         }
-        return Optional.of(buffer.glyphs());
+        return Optional.of(application.buffer.glyphs());
     }
 
     private record Lookup(GlyphFilter filter, List<Subtable> subtables) {}
 
-    /** What a subtable replaces the current glyph with, together with the ones after it that are not skipped. */
-    private record Match(int glyphId, int length) {}
-
-    // Application
-
     /**
-     * Glyph while the lookups are applied. Marks that a ligature skips stay behind it and belong to the component that
-     * they followed. This matters for later lookups, see {@link Buffer#canJoin}.
+     * What a subtable does with the current glyph and the ones after it that are not skipped.
      *
-     * @param ligature       number of the ligature that the glyph is or belongs to, or 0 if there is none
-     * @param component      number of the component that the glyph belongs to, or 0 for the ligature itself
-     * @param componentCount number of components of a ligature, or 1 for any other glyph
+     * @param length  number of these glyphs, including the current one
+     * @param glyphId the glyph that replaces all of them, unless there are actions
+     * @param actions nested lookups to apply instead, or null
      */
-    private record Item(
-            int glyphId, List<ResolvedGlyph> characters, int ligature, int component, int componentCount) {
+    private record Match(int length, int glyphId, Action[] actions) {
 
-        boolean isLigature() {
-            return ligature != 0 && component == 0;
-        }
-
-        boolean belongsToComponent() {
-            return ligature != 0 && component != 0;
-        }
-
-        Item withGlyph(int glyphId) {
-            return new Item(glyphId, characters, ligature, component, componentCount);
-        }
-
-        /**
-         * Moves a glyph that belongs to a component to a new ligature, of which this component became a part.
-         *
-         * @param before number of components in the new ligature before the part
-         * @param count  number of components in the part. A glyph that did not belong to any of them follows the last.
-         */
-        Item moveTo(int ligature, int before, int count) {
-            int component = this.component == 0 ? count : Math.min(this.component, count);
-            return new Item(glyphId, characters, ligature, before + component, 1);
+        static Match replacement(int length, int glyphId) {
+            return new Match(length, glyphId, null);
         }
     }
 
-    /** Glyphs of a run. Lookups remove glyphs only after a complete pass, so the effort for each is linear. */
-    private static final class Buffer {
+    /**
+     * Application of a nested lookup.
+     *
+     * @param sequenceIndex index of the glyph in the input, as the previous actions have left it
+     */
+    private record Action(int sequenceIndex, int lookupIndex) {}
 
-        private final Item[] items; // null for glyphs that the current lookup has removed
-        private int size;
-        private long remainingSteps;
-        private int ligatureCount;
+    // Application
 
-        // For the current lookup
-        private final int[] positions; // of the glyphs that are not skipped
-        private int count;
-        private GlyphFilter filter;
-        private final BitSet skippedLigatures = new BitSet();
+    /** Application of all lookups to one run. */
+    private final class Application {
 
-        Buffer(List<SubstitutedGlyph> glyphs) {
-            items = glyphs.stream().map(glyph -> new Item(glyph.glyphId(), glyph.characters(), 0, 0, 1))
-                    .toArray(Item[]::new);
-            size = items.length;
-            positions = new int[size];
-            remainingSteps = (long) MAX_STEPS_PER_GLYPH * size;
+        private static final int NO_MATCH = -1;
+
+        private final SubstitutionBuffer buffer;
+        private final List<SubstitutionBuffer.Cursor> cursors = new ArrayList<>(); // by level of nesting
+
+        Application(List<SubstitutedGlyph> glyphs) {
+            buffer = new SubstitutionBuffer(glyphs, (long) MAX_STEPS_PER_GLYPH * glyphs.size());
         }
 
-        List<SubstitutedGlyph> glyphs() {
-            List<SubstitutedGlyph> glyphs = new ArrayList<>(size);
-            for (int i = 0; i < size; i++) {
-                glyphs.add(new SubstitutedGlyph(items[i].glyphId, items[i].characters));
-            }
-            return List.copyOf(glyphs);
-        }
-
-        /** Returns false if there are too many steps. The glyphs are not usable then. */
+        /** Goes over the run once. Returns false if it has to be given up. */
         boolean apply(Lookup lookup) {
-            filter = lookup.filter;
-            count = 0;
-            skippedLigatures.clear();
-            for (int i = 0; i < size; i++) {
-                if (!filter.skips(items[i].glyphId)) {
-                    positions[count++] = i;
-                } else if (items[i].isLigature()) {
-                    skippedLigatures.set(items[i].ligature);
-                }
-            }
             int next;
-            for (int current = 0; current < count; current = next) {
-                next = current + 1;
-                for (Subtable subtable : lookup.subtables) {
-                    if (--remainingSteps < 0) {
-                        return false;
-                    }
-                    Match match = subtable.find(this, current);
-                    if (match != null) {
-                        next = current + match.length;
-                        replace(current, match);
-                        break;
-                    }
-                }
-                if (remainingSteps < 0) {
+            for (int position = buffer.first(); position != buffer.end(); position = next) {
+                int matchEnd = lookup.filter.skips(buffer.glyphId(position)) ? NO_MATCH : apply(lookup, position, 0);
+                if (buffer.isExhausted()) {
                     return false;
                 }
-            }
-            removeEmptyItems();
-            return true;
-        }
-
-        private void removeEmptyItems() {
-            int kept = 0;
-            for (int i = 0; i < size; i++) {
-                if (items[i] != null) {
-                    items[kept++] = items[i];
-                }
-            }
-            size = kept;
-        }
-
-        /** Returns a glyph that is not skipped. */
-        Item item(int index) {
-            return items[positions[index]];
-        }
-
-        /** Tells whether the glyphs after the current one, apart from skipped ones, are the given components. */
-        boolean matches(int current, char[] components) {
-            if (components.length >= count - current) {
-                return false;
-            }
-            for (int i = 0; i < components.length; i++) {
-                if (--remainingSteps < 0) {
-                    return false;
-                }
-                Item next = item(current + 1 + i);
-                if (next.glyphId != components[i] || !canJoin(item(current), next)) {
-                    return false;
-                }
+                // Nested lookups can also remove glyphs after the match.
+                next = matchEnd == NO_MATCH ? buffer.next(position) : buffer.remaining(matchEnd);
             }
             return true;
         }
 
         /**
-         * Tells whether two glyphs can become parts of the same ligature. Marks that belong to different components of
-         * an earlier ligature cannot, even if they are now next to each other. HarfBuzz has the same rules.
+         * Applies the first subtable that matches at a position.
+         *
+         * @return the position after the last glyph of the match, which may have been removed since
          */
-        private boolean canJoin(Item first, Item other) {
-            if (first.belongsToComponent()) {
-                return first.ligature == other.ligature && first.component == other.component
-                        || skippedLigatures.get(first.ligature);
+        private int apply(Lookup lookup, int position, int level) {
+            if (level > MAX_NESTING) {
+                buffer.giveUp();
+                return NO_MATCH;
             }
-            return !other.belongsToComponent() || first.ligature == other.ligature;
+            if (level == cursors.size()) {
+                cursors.add(buffer.new Cursor());
+            }
+            SubstitutionBuffer.Cursor cursor = cursors.get(level);
+            cursor.moveTo(position, lookup.filter);
+            for (Subtable subtable : lookup.subtables) {
+                Match match = buffer.useStep() ? subtable.find(buffer, cursor) : null;
+                if (buffer.isExhausted()) {
+                    return NO_MATCH;
+                }
+                if (match != null) {
+                    int matchEnd = buffer.next(cursor.positionAfter(match.length - 1));
+                    if (match.actions != null) {
+                        applyActions(match, cursor, level);
+                    } else if (match.length == 1) {
+                        cursor.replace(match.glyphId);
+                    } else {
+                        cursor.combine(match.glyphId, match.length);
+                    }
+                    return matchEnd;
+                }
+            }
+            return NO_MATCH;
         }
 
-        /** Replaces the current glyph and removes the others of the match. Skipped glyphs stay behind the new one. */
-        private void replace(int current, Match match) {
-            Item first = item(current);
-            if (match.length == 1) {
-                items[positions[current]] = first.withGlyph(match.glyphId);
+        private void applyActions(Match match, SubstitutionBuffer.Cursor cursor, int level) {
+            if (match.actions.length == 0) {
                 return;
             }
-            // Marks that are combined with each other or with their base do not make up a ligature with components.
-            boolean hasOnlyMarks = true;
-            for (int i = 1; i < match.length; i++) {
-                hasOnlyMarks &= filter.classOf(item(current + i).glyphId) == GdefTable.MARK;
+            int[] input = new int[match.length];
+            for (int i = 0; i < input.length; i++) {
+                input[i] = cursor.positionAfter(i);
             }
-            int firstClass = filter.classOf(first.glyphId);
-            boolean isMark = hasOnlyMarks && firstClass == GdefTable.MARK;
-            boolean isLigature = !isMark && !(hasOnlyMarks && firstClass == GdefTable.BASE);
-            int ligature = isLigature ? ++ligatureCount : 0;
+            int count = input.length;
+            for (Action action : match.actions) {
+                if (!buffer.useStep()) {
+                    return;
+                }
+                Lookup lookup = lookupsByIndex.get(action.lookupIndex);
+                if (lookup == null || action.sequenceIndex >= count) {
+                    continue; // It cannot match anything, or ligatures have shortened the input.
+                }
+                int size = buffer.size();
+                // The outer lookup chose this glyph, so it does not matter whether the nested one would skip it.
+                apply(lookup, input[action.sequenceIndex], level + 1);
+                if (buffer.isExhausted()) {
+                    return;
+                }
+                if (buffer.size() != size) {
+                    if (!buffer.useSteps(count)) {
+                        return;
+                    }
+                    count = buffer.retain(input, count);
+                }
+            }
+        }
+    }
 
-            List<ResolvedGlyph> characters = new ArrayList<>(first.characters);
-            Item last = first;
-            int before = 0; // number of components before the last part
-            for (int i = 1; i < match.length; i++) {
-                int position = positions[current + i];
-                if (isLigature) {
-                    for (int j = positions[current + i - 1] + 1; j < position; j++) {
-                        items[j] = items[j].moveTo(ligature, before, last.componentCount);
+    // Reading
+
+    private record Header(LayoutTable.Lookup lookup, LookupSubtables subtables) {}
+
+    /** Reads lookups and those nested in them, each of them once. */
+    private static final class LookupReader {
+
+        private final LayoutTable gsub;
+        private final Optional<GdefTable> gdef;
+        private final int numGlyphs;
+        private final LayoutBudget budget = new LayoutBudget("standard substitutions", MAX_SUBTABLES, MAX_BYTES);
+
+        private final Map<Integer, Optional<Header>> headers = new HashMap<>(); // empty for those that are left out
+        private final BitSet requested = new BitSet();
+        private final Queue<Integer> pending = new ArrayDeque<>();
+
+        LookupReader(LayoutTable gsub, Optional<GdefTable> gdef, int numGlyphs) {
+            this.gsub = gsub;
+            this.gdef = gdef;
+            this.numGlyphs = numGlyphs;
+        }
+
+        /** Returns the lookups by their index, except for those that are not supported or cannot match any glyph. */
+        Map<Integer, Lookup> read(BitSet indexes) throws FontFormatException {
+            Map<Integer, Lookup> lookups = new HashMap<>();
+            indexes.stream().forEach(this::request);
+            while (!pending.isEmpty()) {
+                int index = pending.remove();
+                Optional<Header> header = open(index);
+                if (header.isPresent()) {
+                    List<Subtable> subtables = readSubtables(header.get().subtables);
+                    if (!subtables.isEmpty()) {
+                        lookups.put(index, new Lookup(
+                                GlyphFilter.create(header.get().lookup, gdef, budget), subtables));
                     }
                 }
-                before += last.componentCount;
-                last = items[position];
-                characters.addAll(last.characters);
-                items[position] = null;
             }
-            // Glyphs that belong to the last part can follow it, if this was a ligature itself.
-            if (!isMark && last.ligature != 0) {
-                for (int j = positions[current + match.length - 1] + 1; j < size; j++) {
-                    if (items[j].ligature != last.ligature || items[j].component == 0) {
-                        break;
-                    }
-                    items[j] = items[j].moveTo(ligature, before, last.componentCount);
+            return lookups;
+        }
+
+        private void request(int index) {
+            if (!requested.get(index)) {
+                requested.set(index);
+                pending.add(index);
+            }
+        }
+
+        /** Opens the subtables of a lookup, or returns empty if it is not supported. */
+        private Optional<Header> open(int index) throws FontFormatException {
+            Optional<Header> known = headers.get(index);
+            if (known != null) {
+                return known;
+            }
+            LayoutTable.Lookup lookup = gsub.lookup(index);
+            budget.useHeader(lookup);
+            Optional<LookupSubtables> subtables = LookupSubtables.open(lookup, EXTENSION, type -> switch (type) {
+                case SINGLE, LIGATURE, CONTEXT, CHAINED_CONTEXT -> true;
+                default -> false;
+            }, budget);
+            Optional<Header> header = subtables.isEmpty() || hasUnsupportedContext(subtables.get())
+                    ? Optional.empty()
+                    : Optional.of(new Header(lookup, subtables.get()));
+            headers.put(index, header);
+            return header;
+        }
+
+        /**
+         * Tells whether any subtable is contextual in format 1 or 2. The others cannot be used without it, because they
+         * could replace glyphs that it protects.
+         */
+        private static boolean hasUnsupportedContext(LookupSubtables subtables) throws FontFormatException {
+            if (subtables.type() != CONTEXT && subtables.type() != CHAINED_CONTEXT) {
+                return false;
+            }
+            for (FontReader reader : subtables.readers()) {
+                int format = reader.sliceFrom(0, "contextual substitution").readUInt16();
+                if (format == 1 || format == 2) {
+                    return true;
                 }
             }
-            // A mark can be combined with a ligature that has a later component.
-            characters.sort(Comparator.comparingInt(ResolvedGlyph::textIndex));
-            items[positions[current]] = isLigature
-                    ? new Item(match.glyphId, List.copyOf(characters), ligature, 0, before + last.componentCount)
-                    : new Item(match.glyphId, List.copyOf(characters),
-                            first.ligature, first.component, first.componentCount);
+            return false;
+        }
+
+        /** Returns the subtables that can match any glyph. */
+        private List<Subtable> readSubtables(LookupSubtables opened) throws FontFormatException {
+            List<Subtable> subtables = new ArrayList<>();
+            for (FontReader reader : opened.readers()) {
+                Subtable subtable = switch (opened.type()) {
+                    case SINGLE -> SingleSubstitution.read(reader, numGlyphs, budget);
+                    case LIGATURE -> LigatureSubstitution.read(reader, numGlyphs, budget);
+                    default -> readContext(reader, opened.type() == CHAINED_CONTEXT);
+                };
+                if (subtable.coverage().size() > 0) {
+                    subtables.add(subtable);
+                }
+            }
+            return subtables;
+        }
+
+        private ContextualSubstitution readContext(FontReader table, boolean isChained) throws FontFormatException {
+            int format = table.readUInt16();
+            if (format != 3) {
+                throw table.error(0, "unsupported contextual substitution format " + format);
+            }
+            // Only the numbers are in a different order without a chain.
+            FontReader before = isChained ? readOffsets(table, table.readUInt16(), "backtrack") : null;
+            int inputCount = table.readUInt16();
+            if (inputCount == 0) {
+                throw table.error(table.position() - 2, "context without input glyphs");
+            }
+            int actionCount = isChained ? 0 : table.readUInt16();
+            FontReader input = readOffsets(table, inputCount, "input");
+            FontReader after = isChained ? readOffsets(table, table.readUInt16(), "lookahead") : null;
+            if (isChained) {
+                actionCount = table.readUInt16();
+            }
+            FontReader records = table.readSlice(actionCount * 4L, "sequence lookup records");
+            budget.useBytes(table.position());
+            return new ContextualSubstitution(
+                    isChained ? readCoverages(table, before, "backtrack") : new CoverageTable[0],
+                    readCoverages(table, input, "input"),
+                    isChained ? readCoverages(table, after, "lookahead") : new CoverageTable[0],
+                    new Match(inputCount, 0, readActions(records, actionCount, inputCount)));
+        }
+
+        private static FontReader readOffsets(FontReader table, int count, String name) throws FontFormatException {
+            return table.readSlice(count * 2L, name + " coverage offsets");
+        }
+
+        private CoverageTable[] readCoverages(FontReader table, FontReader offsets, String name)
+                throws FontFormatException {
+            CoverageTable[] coverages = new CoverageTable[offsets.length() / 2];
+            for (int i = 0; i < coverages.length; i++) {
+                coverages[i] = budget.readCoverage(LayoutTable.open(
+                        table, offsets.readUInt16(), table.position(), name + " coverage " + i));
+            }
+            return coverages;
+        }
+
+        /** Returns no actions if any of the lookups is not supported. Requests the lookups otherwise. */
+        private Action[] readActions(FontReader records, int count, int inputCount) throws FontFormatException {
+            Action[] actions = new Action[count];
+            for (int i = 0; i < count; i++) {
+                int sequenceIndex = records.readUInt16();
+                if (sequenceIndex >= inputCount) {
+                    throw records.error(records.position() - 2, "sequence index " + sequenceIndex
+                            + " is out of range, input glyph count is " + inputCount);
+                }
+                int lookupIndex = records.readUInt16();
+                if (lookupIndex >= gsub.lookupCount()) {
+                    throw records.error(records.position() - 2, "lookup index " + lookupIndex
+                            + " is out of range, lookup count is " + gsub.lookupCount());
+                }
+                actions[i] = new Action(sequenceIndex, lookupIndex);
+            }
+            for (Action action : actions) {
+                if (open(action.lookupIndex).isEmpty()) {
+                    return new Action[0];
+                }
+            }
+            for (Action action : actions) {
+                request(action.lookupIndex);
+            }
+            return actions;
         }
     }
 
@@ -320,8 +399,11 @@ final class GsubSubstitution {
         /** Returns the covered first glyphs. */
         CoverageTable coverage();
 
-        /** Returns the replacement for a glyph that is not skipped, or null if the next subtable should be tried. */
-        Match find(Buffer buffer, int current);
+        /**
+         * Returns what to do with the glyph at the cursor, or null if the next subtable should be tried. The latter is
+         * also the case if there were too many steps.
+         */
+        Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor);
     }
 
     private static int checkGlyph(FontReader reader, int glyphId, int numGlyphs) throws FontFormatException {
@@ -406,11 +488,11 @@ final class GsubSubstitution {
         }
 
         @Override
-        public Match find(Buffer buffer, int current) {
-            int glyphId = buffer.item(current).glyphId;
+        public Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            int glyphId = cursor.glyphId();
             int index = coverage.index(glyphId);
             return index == CoverageTable.NOT_COVERED ? null
-                    : new Match(substitutes == null ? glyphId + delta & 0xFFFF : substitutes[index], 1);
+                    : Match.replacement(1, substitutes == null ? glyphId + delta & 0xFFFF : substitutes[index]);
         }
     }
 
@@ -467,15 +549,15 @@ final class GsubSubstitution {
         }
 
         @Override
-        public Match find(Buffer buffer, int current) {
-            int index = coverage.index(buffer.item(current).glyphId);
+        public Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            int index = coverage.index(cursor.glyphId());
             if (index != CoverageTable.NOT_COVERED) {
                 for (Ligature ligature : sets[index]) {
-                    if (--buffer.remainingSteps < 0) {
+                    if (!buffer.useStep()) {
                         return null;
                     }
-                    if (buffer.matches(current, ligature.components)) {
-                        return new Match(ligature.glyphId, 1 + ligature.components.length);
+                    if (ligature.matches(buffer, cursor)) {
+                        return Match.replacement(1 + ligature.components.length, ligature.glyphId);
                     }
                 }
             }
@@ -499,6 +581,60 @@ final class GsubSubstitution {
                 components[i] = (char) reader.readUInt16();
             }
             return new Ligature(glyphId, components);
+        }
+
+        /** Tells whether the glyphs after the current one, apart from skipped ones, are the components. */
+        boolean matches(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            for (int i = 0; i < components.length; i++) {
+                if (!buffer.useStep() || cursor.glyphAfter(i + 1) != components[i] || !cursor.canJoin(i + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Types 5 and 6 in format 3: a sequence of glyphs, where every glyph has its own coverage table.
+     *
+     * @param before glyphs before the input, from the nearest one
+     * @param input  at least one glyph, starting with the current one
+     * @param after  glyphs after the input
+     * @param match  the result, which is the same for all sequences and can have no actions
+     */
+    private record ContextualSubstitution(
+            CoverageTable[] before, CoverageTable[] input, CoverageTable[] after, Match match) implements Subtable {
+
+        @Override
+        public CoverageTable coverage() {
+            return input[0];
+        }
+
+        @Override
+        public Match find(SubstitutionBuffer buffer, SubstitutionBuffer.Cursor cursor) {
+            if (!covers(input[0], cursor.glyphId())) {
+                return null;
+            }
+            for (int i = 1; i < input.length; i++) {
+                if (!buffer.useStep() || !covers(input[i], cursor.glyphAfter(i)) || !cursor.canJoin(i)) {
+                    return null;
+                }
+            }
+            for (int i = 0; i < after.length; i++) {
+                if (!buffer.useStep() || !covers(after[i], cursor.glyphAfter(input.length + i))) {
+                    return null;
+                }
+            }
+            for (int i = 0; i < before.length; i++) {
+                if (!buffer.useStep() || !covers(before[i], cursor.glyphBefore(i + 1))) {
+                    return null;
+                }
+            }
+            return match;
+        }
+
+        private static boolean covers(CoverageTable coverage, int glyphId) {
+            return coverage.index(glyphId) != CoverageTable.NOT_COVERED;
         }
     }
 }
