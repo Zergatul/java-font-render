@@ -113,9 +113,11 @@ final class ViewerFont {
 
     private GlyphRender render(int glyphId, boolean isText, List<Double> axisValues, RenderSettings settings)
             throws FontFormatException {
-        ScaledFont font = new ScaledFont(face, settings.pixelsPerEm());
-        GlyphData glyph = GlyphData.read(axes.instance(axisValues), glyphId);
-        ColorGlyph color = isText ? face.textGlyph(glyphId, glyph.outline()) : face.colorGlyph(glyphId);
+        FontInstance instance = axes.instance(axisValues);
+        ScaledFont font = new ScaledFont(instance, settings.pixelsPerEm());
+        GlyphData glyph = GlyphData.read(instance, glyphId);
+        ColorGlyph color = isText
+                ? instance.textGlyph(glyphId, glyph.outline()) : instance.colorGlyph(glyphId, glyph.outline());
         try {
             return GlyphRender.createAtScale(glyph, color, font.scale(), settings);
         } catch (FontFormatException e) { // The outline itself has already been read.

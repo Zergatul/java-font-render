@@ -18,8 +18,9 @@ enum Overlay {
             "Unhinted contours at the resolved position. For a glyph in color, those of all layers.",
             ViewMode.GLYPH),
     POINTS("On-curve and off-curve points", new Color(0x1D66D6), true,
-            "Points stored in the font. Off-curve points are hollow, and lines connect those of cubic curves to the"
-                    + " ends of the curve. Not shown for a glyph in color.", ViewMode.GLYPH),
+            "Outline points at the selected axis values. Off-curve points are hollow. Lines connect cubic control"
+                    + " points to their curve endpoints. Hidden when drawing color layers.",
+            ViewMode.GLYPH),
     IMPLIED_POINTS("Implied points", new Color(0x0B7F73), true,
             "On-curve points halfway between two consecutive off-curve points. CFF and CFF2 outlines have none.",
             ViewMode.GLYPH),
@@ -33,7 +34,8 @@ enum Overlay {
             "Smallest box around the curves, or around all layers in color",
             ViewMode.GLYPH),
     DECLARED_BOUNDS("Declared bounds", new Color(0xA35A00), false,
-            "Box stored in the glyph header. CFF and CFF2 glyphs have none. Not shown for a glyph in color.",
+            "Box stored in the TrueType glyph header for the default outline. Hidden when varying the outline"
+                    + " or drawing color layers.",
             ViewMode.GLYPH),
 
     LINE_BASELINE("Baseline", new Color(0xC22F63), true, "Resolved baseline where the glyphs are drawn",

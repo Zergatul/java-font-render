@@ -31,6 +31,16 @@ class FontAxesTest {
     }
 
     @Test
+    void trueTypeOutlinesCanBeAdjusted() throws FontFormatException {
+        FontAxes axes = TestFont.variableTrueType(new Instance("Bold", 900, 100)).open().axes();
+        assertTrue(axes.isVariable() && axes.isAdjustable());
+        assertEquals("", axes.explanation());
+        assertEquals(List.of("Default", "Bold"), axes.instances().stream().map(FontAxes.Instance::label).toList());
+        assertEquals(new NormalizedCoordinates(NormalizedCoordinates.ONE, 0),
+                axes.instance(axes.instances().get(1).values()).coordinates());
+    }
+
+    @Test
     void namedInstancesIncludeTheDefaultOne() throws FontFormatException {
         FontAxes axes = TestFont.variable(new Instance("Bold", 700, 100), new Instance(null, 2000, 0),
                 new Instance("Bold", 700, 100)).open().axes();
@@ -51,6 +61,11 @@ class FontAxesTest {
                 TestFont.variable().hvar(false).open().axes().effect());
         assertEquals("Using the default advance (the font has no 'HVAR' table).",
                 TestFont.variable().open().axes().effect());
+        TestFont trueType = TestFont.variableTrueType(); // The outlines provide the advances.
+        assertEquals("The outline and its advance can change.", trueType.open().axes().effect());
+        trueType.tables.remove("hmtx");
+        assertEquals("Only the outline changes. This font has no usable horizontal metrics.",
+                trueType.open().axes().effect());
         TestFont broken = TestFont.variable();
         broken.tables.put("HVAR", ByteBuffer.allocate(3));
         assertTrue(broken.open().axes().isAdjustable());
@@ -86,7 +101,9 @@ class FontAxesTest {
         assertUnsupported("the outlines, horizontal metrics and positions of this font do not vary. Axes: wght, wdth.",
                 trueType);
         trueType.tables.put("gvar", ByteBuffer.allocate(1));
-        assertUnsupported("variations of TrueType outlines ('gvar') are not supported", trueType);
+        assertUnsupported("table 'gvar'", trueType);
+        trueType.tables.put("gvar", ByteBuffer.wrap(GvarBuilder.table(1, true, new double[0][])));
+        assertUnsupported("there are regions for 1 axes, but the font has 2", trueType);
         assertUnsupported("do not vary", new TestFont().cff("CFF ").axes(TestFont.AXES));
         assertUnsupported("do not vary", new TestFont().cff("CFF2").axes(TestFont.AXES));
 

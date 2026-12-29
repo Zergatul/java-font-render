@@ -9,6 +9,8 @@ import java.util.Optional;
  *
  * @param instance       instance of the font that the outline belongs to, or empty if it does not come from a font
  * @param declaredBounds bounds from the glyph header, or empty if the glyph has no data. Only TrueType glyphs have one.
+ *                       It describes the default outline, so this is also empty for other instances of a font whose
+ *                       outlines vary.
  * @param metrics        metrics that apply to the outline, or empty if the font has no usable ones. They are for the
  *                       same instance, unless the font cannot adjust them.
  */
@@ -75,7 +77,8 @@ record GlyphData(
             case SimpleGlyph simple -> Optional.of(simple.bounds());
             case CompositeGlyph composite -> Optional.of(composite.bounds());
         };
-        return create(instance, glyphId, kind, outline, declaredBounds);
+        boolean usesDefaultOutline = instance.coordinates().isDefault() || !instance.face().hasVaryingOutlines();
+        return create(instance, glyphId, kind, outline, usesDefaultOutline ? declaredBounds : Optional.empty());
     }
 
     private static GlyphData create(

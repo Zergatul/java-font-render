@@ -1,5 +1,8 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.GvarBuilder.Tuple;
+
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -227,6 +230,29 @@ final class TestFont {
         return feature("GPOS", positions, "mark", shorts(table));
     }
 
+    /**
+     * Adds a value in {@code GPOS} for Latin text that varies with the first of the {@link #AXES}. It is either a
+     * kerning of -50, which is 30 greater at the greatest weight, or the anchor of the left glyph for the right one,
+     * which is then a mark. The mark is 70 units to the right of the left glyph, and 40 more at the greatest weight.
+     */
+    TestFont varyingPosition(boolean isMark, int left, int right) {
+        byte[] store = VariationBuilder.store(2, new double[][] { { 0, 1, 1, 0, 0, 0 } },
+                VariationBuilder.list(1, new int[] { 0 }, new int[] { 30 }, new int[] { 40 }));
+        byte[] gdef = isMark ? shortArray(1, 2, 14, 0, 0, 0, 0, 1, right, 1, 3) : shortArray(1, 2, 0, 0, 0, 0, 0);
+        tables.put("GDEF", ByteBuffer.wrap(VariationBuilder.withStore(gdef, store)));
+        return isMark
+                ? feature("GPOS", positions, "mark", shorts(
+                        4, 0, 1, 8, // as in the method below
+                        1, 12, 18, 1, 24, 36,
+                        1, 1, right, 1, 1, left,
+                        1, 0, 6, 1, 20, 0,
+                        1, 4, 3, 90, 0, 10, 0, 0, 1, 0x8000)) // anchor with the second delta set for x
+                : feature("GPOS", positions, "kern", shorts(
+                        2, 0, 1, 8, // one subtable for pairs
+                        1, 12, 0x44, 0, 1, 18, // format 1, with an advance and its variation
+                        1, 1, left, 1, right, -50, 8, 0, 0, 0x8000));
+    }
+
     private TestFont attach(String tag, int type, int mark, int markX, int markY, int base, int baseX, int baseY) {
         return feature("GPOS", positions, tag, shorts(
                 type, 0, 1, 8, // one subtable for marks and the glyphs that they are attached to
@@ -362,6 +388,86 @@ final class TestFont {
     }
 
     /**
+     * Creates a variable TrueType font with the {@link #AXES} and six glyphs. The deltas are in {@code gvar} only, and
+     * all advances are 600 by default. At the greatest weight:
+     *
+     * <pre>
+     * 1  a  a box from 0 to 100, 200 units high, whose origin moves: it is from -20 to 180, with an advance of 750
+     * 2  b  a contour with two control points and an implied one between them, from 0 to 300: it ends at 500
+     * 3  c  a square with malformed variations, but only above the default weight
+     * 4  d  1 as a component from 50 to 150: it is from 80 to 280, with an advance of 640
+     * 5  e  an empty glyph
+     * </pre>
+     *
+     * The box is 60 wide at the least weight. In the narrowest design it is 50 less, with an advance of 499.
+     */
+    static TestFont variableTrueType(Instance... instances) {
+        TestFont font = new TestFont().map('a', 'e', 1);
+        byte[] component = shortArray(-1, 50, 0, 150, 200, 3, 1, 50, 0); // offsets as words
+        font.glyphs(new byte[0], contour(0, 0, 1, 0, 200, 1, 100, 200, 1, 100, 0, 1),
+                contour(0, 0, 1, 0, 600, 0, 300, 600, 0, 300, 0, 1),
+                contour(0, 0, 1, 0, 100, 1, 100, 100, 1, 100, 0, 1), component, new byte[0]);
+        double[] bold = { 1, 0 };
+        Tuple malformed = new Tuple(GvarBuilder.EMBEDDED_PEAK | GvarBuilder.PRIVATE_POINTS, bold, new byte[] { 0, 7 });
+        font.tables.put(GvarTable.TAG, ByteBuffer.wrap(GvarBuilder.table(AXES.size(), true, new double[0][],
+                new byte[0],
+                GvarBuilder.glyph(null, horizontal(bold, 0, 0, 100, 100, 20, 170),
+                        horizontal(new double[] { -1, 0 }, 0, 0, -40, -40, 0, 0),
+                        horizontal(new double[] { 0, -1 }, 0, 0, -50, -50, 0, -101)),
+                GvarBuilder.glyph(null, horizontal(bold, 0, 0, 200, 200, 0, 0)),
+                GvarBuilder.glyph(null, malformed),
+                GvarBuilder.glyph(null, horizontal(bold, 30, 0, 40)), new byte[0])));
+        return font.axes(AXES, instances);
+    }
+
+    /** Variation of all points or components in horizontal direction, followed by the origin and the advance. */
+    private static Tuple horizontal(double[] peak, int... deltas) {
+        ByteBuffer data = ByteBuffer.allocate(4 + 2 * deltas.length);
+        data.put((byte) 0).put((byte) (0x40 | deltas.length - 1)).put(shorts(deltas)); // 16 bits each
+        data.put((byte) 0x81).put((byte) (0x80 | deltas.length + 1)); // zeros for the vertical phantom points and y
+        return new Tuple(GvarBuilder.EMBEDDED_PEAK | GvarBuilder.PRIVATE_POINTS, peak, data.array());
+    }
+
+    /** Replaces the TrueType glyphs. All of them have an advance width of 600, and a bearing that fits. */
+    private void glyphs(byte[]... glyphs) {
+        ByteArrayOutputStream glyf = new ByteArrayOutputStream();
+        int[] loca = new int[glyphs.length + 1];
+        int[] hmtx = new int[glyphs.length + 1];
+        hmtx[0] = 600;
+        for (int i = 0; i < glyphs.length; i++) {
+            glyf.writeBytes(glyphs[i]);
+            loca[i + 1] = glyf.size() / 2;
+            hmtx[i + 1] = glyphs[i].length == 0 ? 0 : ByteBuffer.wrap(glyphs[i]).getShort(2);
+        }
+        tables.put("glyf", ByteBuffer.wrap(glyf.toByteArray()));
+        tables.put("loca", shorts(loca));
+        tables.put("hmtx", shorts(hmtx));
+        tables.get("maxp").putShort(4, (short) glyphs.length);
+    }
+
+    /** Writes a glyph with one contour. Each point has its coordinates, and 1 if it is on the curve or else 0. */
+    private static byte[] contour(int... points) {
+        int count = points.length / 3;
+        int[] bounds = { Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE };
+        ByteBuffer glyph = ByteBuffer.allocate(14 + 5 * count);
+        glyph.putShort(0, (short) 1).putShort(10, (short) (count - 1)).position(14);
+        for (int i = 0; i < count; i++) {
+            glyph.put((byte) points[3 * i + 2]);
+        }
+        for (int axis = 0; axis < 2; axis++) {
+            int previous = 0;
+            for (int i = 0; i < count; i++) {
+                int value = points[3 * i + axis];
+                glyph.putShort((short) (value - previous));
+                previous = value;
+                bounds[axis] = Math.min(bounds[axis], value);
+                bounds[axis + 2] = Math.max(bounds[axis + 2], value);
+            }
+        }
+        return glyph.put(2, shortArray(bounds)).array();
+    }
+
+    /**
      * Adds adjustments of the metrics to {@link #variable()}. The greatest weight adds 150 to the advance width, and
      * the narrowest design subtracts 101. The left side bearings do not vary unless the font has data for them, which
      * adds 20 at the greatest weight.
@@ -469,6 +575,10 @@ final class TestFont {
             glyph.putShort((short) delta);
         }
         return glyph.flip();
+    }
+
+    private static byte[] shortArray(int... values) {
+        return shorts(values).array();
     }
 
     private static ByteBuffer shorts(int... values) {
