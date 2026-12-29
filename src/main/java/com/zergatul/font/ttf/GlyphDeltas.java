@@ -171,4 +171,14 @@ final class GlyphDeltas {
     double y(int point) {
         return ys[point];
     }
+
+    /** Returns the horizontal delta of the first phantom point, which is the origin of the glyph. */
+    double leftSideX() {
+        return xs[xs.length - GlyphVariations.PHANTOM_POINTS];
+    }
+
+    /** Returns the horizontal delta of the second phantom point, which is at the end of the advance width. */
+    double rightSideX() {
+        return xs[xs.length - GlyphVariations.PHANTOM_POINTS + 1];
+    }
 }

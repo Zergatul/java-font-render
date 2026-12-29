@@ -179,19 +179,8 @@ class GvarInstanceComparisonTest {
         FontVariations variations = face.variations().orElseThrow();
         int axisCount = variations.axes().size();
         Set<NormalizedCoordinates> positions = new LinkedHashSet<>();
-        positions.add(variations.defaultCoordinates());
-        addCorners(positions, axisCount, random);
-        try {
-            for (int i = 0; i < variations.instances().size(); i++) {
-                positions.add(variations.normalizeInstance(i));
-            }
-        } catch (FontFormatException _) {
+        if (!addPositions(positions, variations, randomPositions, random)) {
             counts.skippedMappings++; // VariationComparisonTest makes sure that this is correct.
-        }
-        for (int i = 0; i < randomPositions; i++) {
-            // Regions often begin or end at simple values.
-            positions.add(new NormalizedCoordinates(IntStream.range(0, axisCount).map(_ -> random.nextInt(4) == 0
-                    ? 0x2000 * random.nextInt(-2, 3) : random.nextInt(-0x4000, 0x4001)).toArray()));
         }
         TableDirectory tables = file.directory(index);
         FontReader outlines = tables.open(GlyfTable.TAG);
@@ -204,6 +193,32 @@ class GvarInstanceComparisonTest {
                 : random.ints(0, glyphs.length).distinct().limit(maxGlyphs).map(i -> glyphs[i]).toArray())).toList();
         return new Request(name, GvarTable.read(tables.open(GvarTable.TAG), axisCount, face.numGlyphs()), glyf, face,
                 selection);
+    }
+
+    /**
+     * Adds the default position, ends of axes, named instances and random coordinates.
+     *
+     * @return whether the font has a mapping that is supported. Otherwise, some named instances are missing.
+     */
+    static boolean addPositions(Set<NormalizedCoordinates> positions, FontVariations variations, int randomPositions,
+                                Random random) {
+        int axisCount = variations.axes().size();
+        boolean isSupported = true;
+        positions.add(variations.defaultCoordinates());
+        addCorners(positions, axisCount, random);
+        try {
+            for (int i = 0; i < variations.instances().size(); i++) {
+                positions.add(variations.normalizeInstance(i));
+            }
+        } catch (FontFormatException _) {
+            isSupported = false;
+        }
+        for (int i = 0; i < randomPositions; i++) {
+            // Regions often begin or end at simple values.
+            positions.add(new NormalizedCoordinates(IntStream.range(0, axisCount).map(_ -> random.nextInt(4) == 0
+                    ? 0x2000 * random.nextInt(-2, 3) : random.nextInt(-0x4000, 0x4001)).toArray()));
+        }
+        return isSupported;
     }
 
     /** Adds both ends of every axis, and the combinations of all ends, or some of them if there are too many. */
@@ -223,7 +238,7 @@ class GvarInstanceComparisonTest {
     }
 
     /** Returns all glyphs that the library can read with their components. */
-    private static int[] glyphs(FontFace face) throws FontFormatException {
+    static int[] glyphs(FontFace face) throws FontFormatException {
         List<Integer> glyphs = new ArrayList<>();
         for (int i = 0; i < face.numGlyphs(); i++) {
             try {

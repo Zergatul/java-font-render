@@ -2,7 +2,6 @@ package com.zergatul.font.ttf;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalDouble;
 
 /**
  * Outlines, horizontal metrics and glyph positioning of a face at one position in its design space, see
@@ -17,25 +16,21 @@ final class FontInstance {
     private final FontFace face;
     private final NormalizedCoordinates coordinates;
     private final Optional<CharStringTable> charStrings; // unless the outlines are those of the face itself
-    private final Optional<HvarTable> hvar;
-    private final Optional<RegionScalars> metricScalars; // for the table
+    private final Optional<MetricVariations> metricVariations; // unless the metrics are those of the face itself
     private final GposVariations gposVariations;
 
     private FontInstance(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
-                         Optional<HvarTable> hvar, Optional<RegionScalars> metricScalars,
-                         GposVariations gposVariations) {
+                         Optional<MetricVariations> metricVariations, GposVariations gposVariations) {
         this.face = face;
         this.coordinates = coordinates;
         this.charStrings = charStrings;
-        this.hvar = hvar;
-        this.metricScalars = metricScalars;
+        this.metricVariations = metricVariations;
         this.gposVariations = gposVariations;
     }
 
     /** Creates the default instance, where everything comes from the face. */
     static FontInstance ofDefault(FontFace face, NormalizedCoordinates coordinates) {
-        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), Optional.empty(),
-                GposVariations.NONE);
+        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), GposVariations.NONE);
     }
 
     /**
@@ -47,9 +42,8 @@ final class FontInstance {
      */
     static FontInstance of(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
                            Optional<HvarTable> hvar, GposVariations gposVariations) throws FontFormatException {
-        return new FontInstance(face, coordinates, charStrings, hvar,
-                hvar.isPresent() ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty(),
-                gposVariations);
+        return new FontInstance(face, coordinates, charStrings, Optional.of(MetricVariations.of(
+                coordinates, hvar, face.advanceVariationProblem(), Optional.empty())), gposVariations);
     }
 
     FontFace face() {
@@ -80,7 +74,8 @@ final class FontInstance {
      *
      * <p>Values are rounded to whole units, where a tie goes to the greater number, and are limited to the range that
      * {@code hmtx} can have. If the font cannot adjust one of them, or if its data for this glyph is malformed, the
-     * result has the value of the default instance and the reason. See {@link InstanceMetrics}.
+     * result has the value of the default instance and the reason. See {@link InstanceMetrics} and
+     * {@link MetricVariations}.
      *
      * @throws FontFormatException       if the font has metrics, but the TrueType glyph is malformed
      * @throws IndexOutOfBoundsException if the font has no such glyph
@@ -96,44 +91,8 @@ final class FontInstance {
     }
 
     private Optional<InstanceMetrics> ownMetrics(int glyphId) {
-        return face.ownMetrics(glyphId).map(defaults ->
-                coordinates.isDefault() ? InstanceMetrics.ofDefault(defaults) : adjust(defaults, glyphId));
-    }
-
-    private InstanceMetrics adjust(GlyphMetrics defaults, int glyphId) {
-        if (hvar.isEmpty()) {
-            Optional<String> problem = face.advanceVariationProblem();
-            return new InstanceMetrics(defaults, problem, problem, OptionalDouble.empty());
-        }
-        HvarTable table = hvar.get();
-        RegionScalars scalars = metricScalars.orElseThrow();
-        int advanceWidth = defaults.advanceWidth();
-        Optional<String> advanceProblem = Optional.empty();
-        try {
-            advanceWidth = add(advanceWidth, table.advanceWidthDelta(glyphId, scalars), 0, 0xFFFF);
-        } catch (FontFormatException e) {
-            advanceProblem = Optional.of(e.getMessage());
-        }
-        int leftSideBearing = defaults.leftSideBearing();
-        Optional<String> bearingProblem = Optional.empty();
-        try {
-            OptionalDouble delta = table.leftSideBearingDelta(glyphId, scalars);
-            if (delta.isPresent()) {
-                leftSideBearing = add(leftSideBearing, delta.getAsDouble(), Short.MIN_VALUE, Short.MAX_VALUE);
-            } else {
-                bearingProblem = Optional.of("the font has no variations of left side bearings");
-            }
-        } catch (FontFormatException e) {
-            bearingProblem = Optional.of(e.getMessage());
-        }
-        OptionalDouble rightSideBearingDelta;
-        try {
-            rightSideBearingDelta = table.rightSideBearingDelta(glyphId, scalars);
-        } catch (FontFormatException _) {
-            rightSideBearingDelta = OptionalDouble.empty();
-        }
-        return new InstanceMetrics(new GlyphMetrics(advanceWidth, leftSideBearing), advanceProblem, bearingProblem,
-                rightSideBearingDelta);
+        return face.ownMetrics(glyphId).map(defaults -> metricVariations.isPresent()
+                ? metricVariations.get().metrics(defaults, glyphId) : InstanceMetrics.ofDefault(defaults));
     }
 
     /**
@@ -167,10 +126,5 @@ final class FontInstance {
 
     private Optional<GposPositioning> vary(Optional<GposPositioning> positioning) {
         return positioning.map(lookups -> lookups.at(gposVariations));
-    }
-
-    /** Only rounds the difference, because the sum could already be rounded to a tie. */
-    private static int add(int value, double delta, int min, int max) {
-        return Math.clamp(value + Math.round(delta), min, max);
     }
 }

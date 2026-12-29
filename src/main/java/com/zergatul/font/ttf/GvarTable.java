@@ -176,10 +176,7 @@ final class GvarTable {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     GlyphOutline outline(GlyfTable glyf, int glyphId, NormalizedCoordinates coordinates) throws FontFormatException {
-        if (glyf.numGlyphs() != numGlyphs) {
-            throw new IllegalArgumentException("There are outlines of " + glyf.numGlyphs()
-                    + " glyphs, but the variations are for a font with " + numGlyphs);
-        }
+        check(glyf);
         check(glyphId, coordinates);
         if (coordinates.isDefault()) {
             return glyf.outline(glyphId);
@@ -215,8 +212,32 @@ final class GvarTable {
         };
     }
 
+    /**
+     * Returns the horizontal metrics at a position in the design space. Glyphs are only read when they are requested.
+     *
+     * @param glyf descriptions of all glyphs of the same font
+     * @throws IllegalArgumentException for the same reasons as
+     *                                  {@link #outline(GlyfTable, int, NormalizedCoordinates)}
+     */
+    GvarMetrics metrics(GlyfTable glyf, NormalizedCoordinates coordinates) {
+        check(glyf);
+        check(coordinates);
+        return new GvarMetrics(this, glyf, coordinates);
+    }
+
+    private void check(GlyfTable glyf) {
+        if (glyf.numGlyphs() != numGlyphs) {
+            throw new IllegalArgumentException("There are outlines of " + glyf.numGlyphs()
+                    + " glyphs, but the variations are for a font with " + numGlyphs);
+        }
+    }
+
     private void check(int glyphId, NormalizedCoordinates coordinates) {
         Objects.checkIndex(glyphId, numGlyphs);
+        check(coordinates);
+    }
+
+    private void check(NormalizedCoordinates coordinates) {
         if (coordinates.axisCount() != axisCount) {
             throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
                     + " axes, but the font has " + axisCount);

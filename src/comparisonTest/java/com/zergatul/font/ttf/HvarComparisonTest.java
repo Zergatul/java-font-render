@@ -308,7 +308,8 @@ class HvarComparisonTest {
         return tables;
     }
 
-    private static byte[] hvar(int axisCount, Random random, RandomCharStrings generator) {
+    /** Creates a random table, in which any of the maps can be missing and some glyphs have no delta set. */
+    static byte[] hvar(int axisCount, Random random, RandomCharStrings generator) {
         double[][] regions = new double[1 + random.nextInt(8)][];
         Arrays.setAll(regions, _ -> generator.randomRegion(axisCount));
         int[] sizes = random.ints(1 + random.nextInt(4), 1, 40).toArray(); // Some glyphs have no delta sets.

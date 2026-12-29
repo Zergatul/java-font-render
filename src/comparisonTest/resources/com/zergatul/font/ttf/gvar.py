@@ -1,7 +1,7 @@
 """Describes the variations of TrueType outlines in fonts with fontTools, one JSON object per line.
 
-The first argument is the directory with the fontTools package. The second one is "variations", "instances" or
-"compile". The standard input has a path per line.
+The first argument is the directory with the fontTools package. The second one is "variations", "instances", "metrics"
+or "compile". The standard input has a path per line.
 
 - For "variations", the third argument is the maximum number of glyphs for each face. If a face has more, they are
   selected at regular intervals. The output has a list with an element for each face, which is null without the table.
@@ -14,6 +14,12 @@ The first argument is the directory with the fontTools package. The second one i
   the metrics are replaced, so neither they nor phantom points can have an influence. Components are combined by
   Glyph.getCoordinates, which gets the varied glyphs. Drawing composite glyphs with the glyph set would not support
   components that are attached to points, and would never scale offsets.
+- For "metrics", the third argument has a list of positions for each path, whose files have a single face. The output
+  has the horizontal metrics for each glyph before any rounding, both those from the phantom points and those from
+  HVAR, if there is such a table. They are those of the component that provides them. The phantom points are the ones
+  that the glyph set calculates. It rounds the bounds before it calculates the bearing, and measures composite glyphs
+  with the components of the default instance, so the script measures the varied outline itself. The output also has
+  the metrics of the glyph set, but the bearing only for simple glyphs with contours.
 - For "compile", the paths are those of XML dumps. The tables that matter are written to fonts with nothing else in the
   directory of the third argument, and the output has their paths. Dumps without the table or axes are left out.
 """
@@ -30,9 +36,10 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, sys.argv[1])
 
-from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib import TTFont, newTable, ttGlyphSet
 from fontTools.ttLib.tables._g_l_y_f import OVERLAP_COMPOUND, USE_MY_METRICS, flagOverlapSimple
 from fontTools.varLib.models import supportScalar
+from fontTools.varLib.varStore import VarStoreInstancer
 
 TABLES = ("GlyphOrder", "head", "maxp", "loca", "glyf", "fvar", "gvar")
 
@@ -159,6 +166,62 @@ def instances(font, positions):
     return [instance(font, position) for position in positions]
 
 
+class PhantomPoints:
+    """Records the horizontal phantom points of glyph sets, which otherwise only return rounded metrics."""
+
+    def __init__(self):
+        self.last = None
+        self.original = ttGlyphSet._setCoordinates
+        ttGlyphSet._setCoordinates = self.record
+
+    def record(self, glyph, coordinates, *arguments, **options):
+        self.last = coordinates[-4][0], coordinates[-3][0]
+        return self.original(glyph, coordinates, *arguments, **options)
+
+
+def metrics(font, position, phantom_points):
+    axes = font["fvar"].axes
+    location = {axis.axisTag: value / 16384 for axis, value in zip(axes, position["coordinates"])}
+    location = location if any(location.values()) else {}
+    names = font.getGlyphOrder()
+    stored = font["HVAR"].table if "HVAR" in font else None
+    stored_glyphs = font.getGlyphSet(location=location, normalized=True, recalcBounds=False)
+    variations = VarStoreInstancer(stored.VarStore, axes, location) if stored else None
+    derived_glyphs = font.getGlyphSet(location=location, normalized=True)
+    derived_glyphs.hvarTable = None
+    glyphs = VariedGlyphs(font, location)
+    result = []
+    for glyph in position["glyphs"]:
+        name = glyphs.metrics(names[glyph])
+        width, bearing = font["hmtx"].metrics[name]
+        default = font["glyf"][name]
+        is_simple = not default.isComposite() and default.numberOfContours > 0
+        # The declared bounds. Without any points, this is where they stay.
+        minimum = getattr(default, "xMin", 0)
+        left, right = minimum - bearing, minimum - bearing + width
+        output = {"glyph": font.getGlyphID(name), "setWidth": width}
+        if location and font["gvar"].variations.get(name):
+            # Measuring composite glyphs would replace the declared bounds of their components in the font.
+            derived_glyphs.recalcBounds = is_simple
+            varied = derived_glyphs[name]
+            output["setWidth"] = varied.width
+            left, right = phantom_points.last
+            if is_simple:
+                output["setBearing"] = varied.lsb
+        coordinates = glyphs[name].getCoordinates(glyphs)[0]
+        if location and len(coordinates):
+            minimum = coordinates.calcBounds()[0]
+        output["advanceWidth"] = right - left
+        output["leftSideBearing"] = minimum - left
+        if stored:
+            output["storedAdvanceWidth"] = stored_glyphs[name].width
+            if stored.LsbMap:
+                output["storedLeftSideBearing"] = bearing + (
+                    variations[stored.LsbMap.mapping[name]] if location else 0)
+        result.append(output)
+    return result
+
+
 def faces(path):
     with open(path, "rb") as file:
         header = file.read(12)
@@ -193,7 +256,9 @@ mode = sys.argv[2]
 if mode == "variations":
     # Use the source even in a checkout with a compiled extension, which would convert fractions to doubles.
     iup_delta = runpy.run_path(os.path.join(sys.argv[1], "fontTools", "varLib", "iup.py"))["iup_delta"]
-if mode == "instances":
+if mode == "metrics":
+    phantom_points = PhantomPoints()
+if mode in ("instances", "metrics"):
     with open(sys.argv[3], encoding="utf-8") as file:
         requests = json.load(file)
 for number, line in enumerate(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")):
@@ -202,5 +267,8 @@ for number, line in enumerate(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8
         compile_tables(path, sys.argv[3], number)
     elif mode == "instances":
         print(json.dumps([instances(*face) for face in zip(faces(path), requests[number])], separators=(",", ":")))
+    elif mode == "metrics":
+        font, = faces(path)
+        print(json.dumps([metrics(font, position, phantom_points) for position in requests[number]]))
     else:
         print(json.dumps([variations(font, int(sys.argv[3])) for font in faces(path)], separators=(",", ":")))
