@@ -256,6 +256,29 @@ class VariableTextTest {
         assertSame(bold, line.runs().getLast().font().instance());
     }
 
+    /** Glyph IDs are the same in all instances, but neither the outlines nor the metrics are. */
+    @Test
+    void glyphsAreSharedWithinAnInstance() throws FontFormatException {
+        FontFace face = face("abc");
+        FontInstance bold = face.instance(BOLD);
+        TextLine line = layOut(face("xyz").defaultInstance(), FontFallback.ofInstances(bold), "axbxa");
+        assertSame(line.glyphs().get(0).outline(), line.glyphs().get(4).outline());
+        assertSame(line.glyphs().get(1).outline(), line.glyphs().get(3).outline());
+        // Both fonts use glyph ID 1, but at different weights.
+        assertNotSame(line.glyphs().get(0).outline(), line.glyphs().get(1).outline());
+        assertEquals(List.of(700, 600, 540, 600, 700),
+                line.glyphs().stream().map(LineGlyph::advanceWidth).toList());
+
+        LayoutGlyphs glyphs = new LayoutGlyphs();
+        for (FontInstance instance : List.of(face.defaultInstance(), bold)) {
+            LayoutGlyphs.Entry entry = glyphs.get(instance, 1);
+            assertSame(entry, glyphs.get(instance, 1));
+            assertEquals(instance == bold ? 700 : 600, entry.advanceWidth());
+            assertEquals(instance == bold ? 200 : 100, entry.outline().bounds().orElseThrow().xMax());
+        }
+        assertNotSame(glyphs.get(face.defaultInstance(), 1), glyphs.get(bold, 1));
+    }
+
     /** The library keeps nothing between lines. */
     @Test
     void linesDoNotAffectEachOther() throws FontFormatException {

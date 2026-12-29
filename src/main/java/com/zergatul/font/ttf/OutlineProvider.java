@@ -4,8 +4,14 @@ package com.zergatul.font.ttf;
  * Supplies outlines instead of the {@code CFF} or {@code CFF2} table of a font, see {@link FontFace#withOutlines}.
  * Nothing else is taken from it, so characters, metrics and layout still come from the tables of the font.
  *
- * <p>A face keeps its provider and asks it again for every request, without caching the results. The provider must
- * therefore always return the same outline for a glyph. If the face is used by several threads, so is the provider.
+ * <p>A face keeps its provider and asks it again for every request, without caching the results. The only exception is
+ * the layout of a {@link TextLine}, which asks once for each different glyph that remains after substitutions. All of
+ * its occurrences in this line share the result, while the next line asks again. A failure ends the layout and is not
+ * remembered.
+ *
+ * <p>The provider must therefore always return an equivalent outline for a glyph, and must not depend on the number or
+ * the order of requests. It can return the same object several times. Lines keep the outlines, so the arrays in them
+ * must not be changed afterward. If the face is used by several threads, so is the provider.
  */
 @FunctionalInterface
 interface OutlineProvider {

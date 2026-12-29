@@ -40,7 +40,10 @@ record TextRender(
      */
     static final int MAX_LENGTH = 2000;
 
-    /** Limits the memory for outlines. The line keeps a separate one for each occurrence of a glyph. */
+    /**
+     * Limits the work for measuring and drawing outlines, which is repeated for each occurrence of a glyph. The points
+     * therefore count every time, although all occurrences share the outline.
+     */
     static final int MAX_POINTS = 1 << 20;
 
     /** Limits the {@link GlyphShape#complexity} of all different color glyphs, whose outlines are kept for painting. */
@@ -78,11 +81,12 @@ record TextRender(
                 .with(settings.fallbackStrategy());
         List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, settings.substitutions(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
-        checkOutlines(instance.face(), runs);
+        LayoutGlyphs glyphs = checkOutlines(instance.face(), runs);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
-                new ScaledFont(instance, settings.pixelsPerEm()), runs, settings.kerning(), settings.substitutions(),
-                settings.marks(), TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, step -> {
+                new ScaledFont(instance, settings.pixelsPerEm()), runs, glyphs, settings.kerning(),
+                settings.substitutions(), settings.marks(), TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE,
+                step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
                     }
@@ -158,31 +162,29 @@ record TextRender(
     }
 
     /**
-     * Reads every different glyph once, before the layout keeps an outline for each occurrence. Only the glyphs after
-     * substitutions count, which can be more or less complex than those of the characters.
+     * Reads every different glyph once before the layout, to explain which character uses a malformed one and to stop
+     * early if there are too many points. Only the glyphs after substitutions count, which can be more or less complex
+     * than those of the characters.
+     *
+     * @return all glyphs of the line, so that the layout does not have to read them again
      */
-    private static void checkOutlines(FontFace primary, List<ResolvedRun> runs) throws FontFormatException {
-        Map<GlyphKey, Integer> pointCounts = new HashMap<>();
+    private static LayoutGlyphs checkOutlines(FontFace primary, List<ResolvedRun> runs) throws FontFormatException {
+        LayoutGlyphs glyphs = new LayoutGlyphs();
         long points = 0;
         for (ResolvedRun run : runs) {
             for (SubstitutedGlyph glyph : run.glyphs()) {
-                GlyphKey key = new GlyphKey(run.instance(), glyph.glyphId(), false); // Color does not matter here.
-                Integer count = pointCounts.get(key);
-                if (count == null) {
-                    try {
-                        count = run.instance().outline(glyph.glyphId()).pointCount();
-                    } catch (FontFormatException e) {
-                        throw new FontFormatException(GlyphInput.describe(glyph.characters())
-                                + (run.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
-                    }
-                    pointCounts.put(key, count);
+                try {
+                    points += glyphs.get(run.instance(), glyph.glyphId()).outline().pointCount();
+                } catch (FontFormatException e) {
+                    throw new FontFormatException(GlyphInput.describe(glyph.characters())
+                            + (run.face() == primary ? "" : " from the fallback font") + " uses " + e.getMessage());
                 }
-                points += count;
                 if (points > MAX_POINTS) {
                     throw new IllegalArgumentException("The outlines of this text are too complex. Shorten the text");
                 }
             }
         }
+        return glyphs;
     }
 
     private static Optional<String> checkWorkload(PixelBounds ink, List<GlyphShape> shapes) {

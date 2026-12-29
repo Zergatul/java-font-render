@@ -83,7 +83,8 @@ final class TextLine {
      *                     unless the glyph is a ligature, or comes from one.
      * @param isExpanded   whether other glyphs of the line stand for any of these characters as well
      * @param glyphId      glyph after substitutions, or 0 (.notdef) of the primary font if no font has the character
-     * @param outline      outline relative to the glyph origin, which already includes the left side bearing
+     * @param outline      outline relative to the glyph origin, which already includes the left side bearing. All
+     *                     occurrences of a glyph in the line share it.
      * @param x            distance from the start of the run to the pen position of the glyph, negative if
      *                     adjustments move it there
      * @param advanceWidth advance width from the font without any adjustments, can be 0. It is that of the instance,
@@ -236,6 +237,9 @@ final class TextLine {
     /**
      * Lays out a text and reads the outlines of its glyphs. The text can be empty.
      *
+     * <p>Every different glyph of a font that remains after substitutions is read once, no matter how often it occurs.
+     * The line keeps these outlines, but the next layout reads them again.
+     *
      * <p>Line breaks and other control characters, including tabs, are not accepted. Split or expand them first.
      * Characters missing from the font and unpaired surrogates are shown as glyph 0 (.notdef). Variation selectors
      * never have a glyph of their own.
@@ -373,7 +377,7 @@ final class TextLine {
     }
 
     /**
-     * Lays out the exact runs that a caller has already checked, without selecting or substituting glyphs again.
+     * Lays out the exact runs that a caller has already resolved, without selecting or substituting glyphs again.
      *
      * @param requested the same as for the runs, which do not tell what was requested if a font has no substitutions
      */
@@ -381,6 +385,19 @@ final class TextLine {
             ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, Substitutions requested,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
+        return layOutResolved(
+                font, resolvedRuns, new LayoutGlyphs(), kerning, requested, marks, script, language, trace);
+    }
+
+    /**
+     * Lays out the same line as the method above, without reading the glyphs again that the caller has already checked.
+     *
+     * @param shared glyphs of this line that are already known. The others are added.
+     */
+    static TextLine layOutResolved(
+            ScaledFont font, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, Kerning kerning,
+            Substitutions requested, MarkPositioning marks, String script, String language,
+            Consumer<PairAdjustment> trace) throws FontFormatException {
         // The adjustments are read only once for each instance, no matter how many runs it has.
         Map<FontInstance, FontPositioning> positioningByInstance = new HashMap<>();
         FontPositioning primary = FontPositioning.select(font, kerning, requested, marks, script, language);
@@ -410,10 +427,8 @@ final class TextLine {
             runs.add(run);
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
-                FaceOutline outline = instance.outline(glyphIds[i]);
-                int advanceWidth = instance.metrics(outline)
-                        .orElseThrow(() -> new FontFormatException("Font has no usable horizontal metrics"))
-                        .advanceWidth();
+                LayoutGlyphs.Entry entry = shared.get(instance, glyphIds[i]);
+                int advanceWidth = entry.advanceWidth();
                 ValueRecord positioning = adjustments.positioning()[i];
                 ValueRecord kern = adjustments.kerning()[i];
                 SubstitutedGlyph substituted = resolved.glyphs().get(i);
@@ -428,8 +443,9 @@ final class TextLine {
                     yPlacement = checkedPlacement((long) yPlacement + attached.yPlacement());
                 }
                 LineGlyph glyph = new LineGlyph(
-                        run, substituted.characters(), substituted.isExpanded(), glyphIds[i], outline, x, advanceWidth,
-                        kern.xAdvance(), xPlacement, yPlacement, positioning, adjustments.marks().get(i), attachment);
+                        run, substituted.characters(), substituted.isExpanded(), glyphIds[i], entry.outline(), x,
+                        advanceWidth, kern.xAdvance(), xPlacement, yPlacement, positioning, adjustments.marks().get(i),
+                        attachment);
                 glyphs.add(glyph);
                 x += glyph.advance();
             }

@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -176,6 +177,85 @@ class TextRenderTest {
         ViewerFont font = builder.open();
         assertEquals(1000, font.renderText("a".repeat(1000), SETTINGS).glyphs().size());
         assertThrows(IllegalArgumentException.class, () -> font.renderText("a".repeat(1100), SETTINGS));
+    }
+
+    /** Checking the outlines in advance does not make the layout or the overlays read them again. */
+    @Test
+    void readsEveryGlyphOnce() throws FontFormatException {
+        List<Integer> primary = new ArrayList<>();
+        List<Integer> other = new ArrayList<>();
+        ViewerFont font = countingFont(primary, 4, 'p', 'p', 2, 's', 's', 1);
+        ViewerFont fallback = countingFont(other, 4, 'q', 'q', 2, 'x', 'x', 3);
+        primary.clear(); // The viewer looks for a glyph to show first.
+        other.clear();
+        TextRender render = font.renderText("pqspqps?q", SETTINGS, Optional.of(fallback));
+        assertEquals(List.of(2, 1, 0), primary);
+        assertEquals(List.of(2), other);
+        assertEquals(Optional.empty(), render.problem());
+        assertTrue(render.placed().mask().width() > 0);
+        assertSame(render.glyphs().get(0).glyph().outline(), render.glyphs().get(3).glyph().outline());
+        assertSame(render.glyphs().get(1).glyph().outline(), render.glyphs().get(8).glyph().outline());
+        assertNotSame(render.glyphs().get(0).glyph().outline(), render.glyphs().get(1).glyph().outline());
+
+        // The next line starts from scratch.
+        font.renderText("pp", SETTINGS);
+        assertEquals(List.of(2, 1, 0, 2), primary);
+
+        // The first character that uses a malformed glyph is reported, and nothing after it is read.
+        primary.clear();
+        other.clear();
+        String message = assertThrows(FontFormatException.class,
+                () -> font.renderText("pqxxs", SETTINGS, Optional.of(fallback))).getMessage();
+        assertEquals("x U+0078 from the fallback font uses glyph 3: malformed", message);
+        assertEquals(List.of(2), primary);
+        assertEquals(List.of(2, 3), other);
+    }
+
+    @Test
+    void pointLimitCountsEveryOccurrence() throws FontFormatException {
+        List<Integer> requests = new ArrayList<>();
+        int points = 1 << 12;
+        ViewerFont font = countingFont(requests, points, 'p', 'p', 2);
+        requests.clear();
+        int count = TextRender.MAX_POINTS / points;
+        assertEquals(count, font.renderText("p".repeat(count), SETTINGS).glyphs().size()); // exactly the limit
+        assertEquals("The outlines of this text are too complex. Shorten the text",
+                assertThrows(IllegalArgumentException.class,
+                        () -> font.renderText("p".repeat(count + 1), SETTINGS)).getMessage());
+        assertEquals(List.of(2, 2), requests); // once for each line
+    }
+
+    /** The outlines are checked first, so a missing table does not hide a malformed glyph. */
+    @Test
+    void malformedGlyphsAreReportedBeforeMissingMetrics() throws FontFormatException {
+        TestFont builder = new TestFont().map('p', 'p', 2, 'x', 'x', 3);
+        builder.tables.remove("hmtx");
+        ViewerFont font = builder.open();
+        assertEquals("Font has no usable horizontal metrics", assertThrows(
+                FontFormatException.class, () -> font.renderText("p", SETTINGS)).getMessage());
+        String message = assertThrows(FontFormatException.class, () -> font.renderText("px", SETTINGS)).getMessage();
+        assertTrue(message.startsWith("x U+0078 uses "), message);
+    }
+
+    /**
+     * Creates a font that records the ID of every outline that is read. Glyph 3 is malformed, and the others are
+     * squares with additional points at the same place.
+     */
+    private static ViewerFont countingFont(List<Integer> requests, int points, int... characters)
+            throws FontFormatException {
+        ViewerFont font = new TestFont().map(characters).cff("CFF ").open();
+        return new ViewerFont(font.file(), 0, font.face().withOutlines(id -> {
+            requests.add(id);
+            if (id == 3) {
+                throw new FontFormatException("glyph 3: malformed");
+            }
+            boolean[] onCurve = new boolean[points];
+            Arrays.fill(onCurve, true);
+            double[] xs = new double[points];
+            double[] ys = new double[points];
+            xs[1] = xs[2] = ys[2] = ys[3] = 500;
+            return new GlyphOutline(new int[] { points - 1 }, onCurve, xs, ys, false, id);
+        }));
     }
 
     @Test
