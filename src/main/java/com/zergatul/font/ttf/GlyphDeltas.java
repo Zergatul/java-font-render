@@ -1,8 +1,9 @@
 package com.zergatul.font.ttf;
 
 /**
- * Deltas of a {@link TupleVariation} for every point of a glyph, in font units and before the scalar of the region
- * applies. Instances are immutable.
+ * Deltas for every point of a glyph in font units. They are either those of a single {@link TupleVariation} before the
+ * scalar of its region applies, or the {@linkplain #sum sum} of all variations at a position in the design space.
+ * Instances are immutable.
  *
  * <p>Explicit deltas are those of the font. In a simple glyph, the others are inferred from the closest points of the
  * same contour that have explicit deltas, so they can be fractional, and they are not rounded. If a contour has no such
@@ -14,6 +15,7 @@ final class GlyphDeltas {
     private final double[] xs;
     private final double[] ys;
 
+    /** Creates deltas of 0 for all points. */
     private GlyphDeltas(int pointCount) {
         xs = new double[pointCount];
         ys = new double[pointCount];
@@ -27,23 +29,67 @@ final class GlyphDeltas {
      * @throws IllegalArgumentException if the deltas are for another number of points
      */
     static GlyphDeltas infer(Glyph glyph, PointDeltas explicit) {
-        int pointCount = GlyphVariations.pointCount(glyph);
-        if (explicit.pointCount() != pointCount) {
-            throw new IllegalArgumentException("The deltas are for " + explicit.pointCount()
-                    + " points, but the glyph has " + pointCount + " including the phantom points");
-        }
-        GlyphDeltas deltas = new GlyphDeltas(pointCount);
-        for (int i = 0; i < explicit.size(); i++) {
-            deltas.xs[explicit.point(i)] = explicit.x(i);
-            deltas.ys[explicit.point(i)] = explicit.y(i);
-        }
-        if (glyph instanceof SimpleGlyph simple) {
-            deltas.inferContours(simple, explicit);
-        }
+        GlyphDeltas deltas = zero(glyph);
+        deltas.add(glyph, explicit, 1);
         return deltas;
     }
 
-    private void inferContours(SimpleGlyph glyph, PointDeltas explicit) {
+    /** Returns the deltas of a glyph that does not vary. */
+    static GlyphDeltas zero(Glyph glyph) {
+        return new GlyphDeltas(GlyphVariations.pointCount(glyph));
+    }
+
+    static void checkPointCount(Glyph glyph, int expectedPointCount) {
+        int count = GlyphVariations.pointCount(glyph);
+        if (expectedPointCount != count) {
+            throw new IllegalArgumentException("The deltas are for " + expectedPointCount
+                    + " points, but the glyph has " + count + " including the phantom points");
+        }
+    }
+
+    /**
+     * Adds up the deltas of all variations that apply at a position in the design space, each multiplied by the scalar
+     * of its region. As the specification requires, missing ones are inferred separately for each variation and always
+     * from the default outline. Nothing is rounded.
+     *
+     * <p>Variations whose scalar is 0 stay packed, so they can also be malformed. The others are unpacked one after
+     * another and not kept. This takes time in proportion to the number of variations and of the points in the contours
+     * that they affect, but memory only for two numbers per point and the explicit deltas of one variation.
+     *
+     * <p>Like {@link TupleRegion#scalar}, this has no exception for the default position, where regions without any
+     * peak would apply. See {@link GvarTable#deltas} for that.
+     *
+     * @param variations  those of the same glyph
+     * @param coordinates coordinates for the axes of the font
+     * @throws FontFormatException      if a variation that applies is malformed
+     * @throws IllegalArgumentException if the variations are for another number of points or axes
+     */
+    static GlyphDeltas sum(Glyph glyph, GlyphVariations variations, NormalizedCoordinates coordinates)
+            throws FontFormatException {
+        checkPointCount(glyph, variations.pointCount());
+        GlyphDeltas sum = zero(glyph);
+        for (TupleVariation tuple : variations.tuples()) {
+            double scalar = tuple.region().scalar(coordinates);
+            if (scalar != 0) {
+                sum.add(glyph, tuple.deltas(), scalar);
+            }
+        }
+        return sum;
+    }
+
+    /** Only called before the instance is returned to anyone. */
+    private void add(Glyph glyph, PointDeltas explicit, double scalar) {
+        checkPointCount(glyph, explicit.pointCount());
+        for (int i = 0; i < explicit.size(); i++) {
+            xs[explicit.point(i)] += scalar * explicit.x(i);
+            ys[explicit.point(i)] += scalar * explicit.y(i);
+        }
+        if (glyph instanceof SimpleGlyph simple) {
+            addInferred(simple, explicit, scalar);
+        }
+    }
+
+    private void addInferred(SimpleGlyph glyph, PointDeltas explicit, double scalar) {
         int start = 0;
         int first = 0; // index of the first explicit deltas that are not before the contour
         for (int contour = 0; contour < glyph.contourCount(); contour++) {
@@ -54,7 +100,7 @@ final class GlyphDeltas {
             }
             for (int i = first; i < next; i++) {
                 // The last one is followed by the first one, which can be the same.
-                inferBetween(glyph, start, end, explicit, i, i + 1 < next ? i + 1 : first);
+                addBetween(glyph, start, end, explicit, i, i + 1 < next ? i + 1 : first, scalar);
             }
             start = end + 1;
             first = next;
@@ -62,12 +108,13 @@ final class GlyphDeltas {
     }
 
     /** Infers the deltas after one point with explicit deltas and before the next one, in the order of the contour. */
-    private void inferBetween(SimpleGlyph glyph, int start, int end, PointDeltas explicit, int before, int after) {
+    private void addBetween(SimpleGlyph glyph, int start, int end, PointDeltas explicit, int before, int after,
+                            double scalar) {
         int from = explicit.point(before);
         int to = explicit.point(after);
         for (int i = from == end ? start : from + 1; i != to; i = i == end ? start : i + 1) {
-            xs[i] = infer(glyph.x(i), glyph.x(from), explicit.x(before), glyph.x(to), explicit.x(after));
-            ys[i] = infer(glyph.y(i), glyph.y(from), explicit.y(before), glyph.y(to), explicit.y(after));
+            xs[i] += scalar * infer(glyph.x(i), glyph.x(from), explicit.x(before), glyph.x(to), explicit.x(after));
+            ys[i] += scalar * infer(glyph.y(i), glyph.y(from), explicit.y(before), glyph.y(to), explicit.y(after));
         }
     }
 

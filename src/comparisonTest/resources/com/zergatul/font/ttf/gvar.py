@@ -1,12 +1,17 @@
 """Describes the variations of TrueType outlines in fonts with fontTools, one JSON object per line.
 
-The first argument is the directory with the fontTools package. The second one is "variations" or "compile". The
-standard input has a path per line.
+The first argument is the directory with the fontTools package. The second one is "variations", "instances" or
+"compile". The standard input has a path per line.
 
 - For "variations", the third argument is the maximum number of glyphs for each face. If a face has more, they are
   selected at regular intervals. The output has a list with an element for each face, which is null without the table.
   Coordinates are 2.14 numbers. Points without explicit deltas are listed separately with the deltas that iup_delta
   infers for them. It calculates with fractions, so only the conversion to the output rounds.
+- For "instances", the third argument is a JSON file with a list for each path. It has an element for each face, which
+  is null or a list of positions, each with coordinates as 2.14 numbers for all axes and IDs of glyphs that are not
+  composite. The output has the same structure with the scalars of all variations and the outline for each glyph. The
+  outlines are those that the glyph set of fontTools draws, but before it moves them to their left side bearing. They
+  are not rounded, and the metrics are replaced, so neither they nor phantom points can have an influence.
 - For "compile", the paths are those of XML dumps. The tables that matter are written to fonts with nothing else in the
   directory of the third argument, and the output has their paths. Dumps without the table or axes are left out.
 """
@@ -24,6 +29,7 @@ from xml.etree import ElementTree
 sys.path.insert(0, sys.argv[1])
 
 from fontTools.ttLib import TTFont, newTable
+from fontTools.varLib.models import supportScalar
 
 TABLES = ("GlyphOrder", "head", "maxp", "loca", "glyf", "fvar", "gvar")
 
@@ -87,6 +93,42 @@ def variations(font, limit):
     }
 
 
+def instance(font, position):
+    tags = [axis.axisTag for axis in font["fvar"].axes]
+    # Without a location, fontTools does not apply any variations, not even those without a peak.
+    location = {tag: value / 16384 for tag, value in zip(tags, position["coordinates"])}
+    location = location if any(location.values()) else {}
+    names = font.getGlyphOrder()
+    glyphs = font.getGlyphSet(preferCFF=False, location=location, normalized=True, recalcBounds=False)
+    result = []
+    for glyph in position["glyphs"]:
+        name = names[glyph]
+        sources = font["gvar"].variations.get(name, [])
+        outline = glyphs[name]._getGlyphAndOffset()[0] if sources else font["glyf"][name]
+        hasPoints = outline.numberOfContours > 0
+        flags = outline.flags if hasPoints else []
+        result.append({
+            "scalars": [supportScalar(location, source.axes) for source in sources],
+            "contourEnds": list(outline.endPtsOfContours) if hasPoints else [],
+            "onCurve": [flag & 1 != 0 for flag in flags],
+            "overlap": hasPoints and flags[0] & 0x40 != 0,
+            "coordinates": list(outline.coordinates.array) if hasPoints else [],
+        })
+    return result
+
+
+def instances(font, positions):
+    if positions is None:
+        return None
+    # Generated fonts do not have metrics, and those of others are not needed. This includes their variations.
+    for tag in ("HVAR", "VVAR", "VARC", "vmtx"):
+        if tag in font:
+            del font[tag]
+    font["hmtx"] = newTable("hmtx")
+    font["hmtx"].metrics = dict.fromkeys(font.getGlyphOrder(), (0, 0))
+    return [instance(font, position) for position in positions]
+
+
 def faces(path):
     with open(path, "rb") as file:
         header = file.read(12)
@@ -121,9 +163,14 @@ mode = sys.argv[2]
 if mode == "variations":
     # Use the source even in a checkout with a compiled extension, which would convert fractions to doubles.
     iup_delta = runpy.run_path(os.path.join(sys.argv[1], "fontTools", "varLib", "iup.py"))["iup_delta"]
+if mode == "instances":
+    with open(sys.argv[3], encoding="utf-8") as file:
+        requests = json.load(file)
 for number, line in enumerate(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")):
     path = line.rstrip("\r\n")
     if mode == "compile":
         compile_tables(path, sys.argv[3], number)
+    elif mode == "instances":
+        print(json.dumps([instances(*face) for face in zip(faces(path), requests[number])], separators=(",", ":")))
     else:
         print(json.dumps([variations(font, int(sys.argv[3])) for font in faces(path)], separators=(",", ":")))

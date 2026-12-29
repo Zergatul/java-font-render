@@ -126,7 +126,7 @@ class GvarComparisonTest {
         assertTrue(counts.tuples > 0 && counts.partial > 0 && counts.fractional > 0, counts::toString);
     }
 
-    private static boolean isVariable(TableDirectory tables) throws FontFormatException {
+    static boolean isVariable(TableDirectory tables) throws FontFormatException {
         return tables.find(GvarTable.TAG).isPresent() && tables.find(GlyfTable.TAG).isPresent()
                 && FvarTable.hasAxes(tables);
     }
@@ -245,7 +245,8 @@ class GvarComparisonTest {
 
     // Generated fonts
 
-    private static Map<String, byte[]> tables(Random random) {
+    /** Returns the tables of a font with up to three axes and at least five glyphs. */
+    static Map<String, byte[]> tables(Random random) {
         int axisCount = 1 + random.nextInt(3);
         int numGlyphs = 5 + random.nextInt(20);
         ByteArrayOutputStream glyf = new ByteArrayOutputStream();

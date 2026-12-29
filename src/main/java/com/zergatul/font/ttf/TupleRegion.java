@@ -62,4 +62,26 @@ final class TupleRegion {
         int peak = peak(axis);
         return bounds.isPresent() ? bounds.get()[axisCount + axis] : Math.max(peak, 0);
     }
+
+    /**
+     * Returns the factor from 0 to 1 for the deltas of this region at a position in the design space. It is 0 if they
+     * do not apply there.
+     *
+     * <p>Axes whose peak is 0 or whose coordinates are invalid have no influence, as the specification requires. If
+     * this is the case for all of them, the result is 1 everywhere.
+     *
+     * @throws IllegalArgumentException if the coordinates are for another number of axes
+     */
+    double scalar(NormalizedCoordinates coordinates) {
+        if (coordinates.axisCount() != axisCount) {
+            throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
+                    + " axes, but the region has " + axisCount);
+        }
+        double scalar = 1;
+        for (int axis = 0; axis < axisCount && scalar != 0; axis++) {
+            scalar *= ItemVariationStore.axisScalar(
+                    start(axis), peak(axis), end(axis), coordinates.fixedValue(axis));
+        }
+        return scalar;
+    }
 }

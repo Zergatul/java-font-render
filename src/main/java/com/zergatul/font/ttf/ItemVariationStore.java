@@ -203,10 +203,11 @@ final class ItemVariationStore {
     }
 
     /**
-     * Returns the factor of a single axis, as defined by the algorithm for the interpolation of instance values. All
-     * arguments are 2.14 numbers, whose differences are exact. The specification does not ask for rounded quotients.
+     * Returns the factor of a single axis from 0 to 1, as defined by the algorithm for the interpolation of instance
+     * values. It is the same for the regions of all tables, see {@link TupleRegion#scalar}. All arguments are 2.14
+     * numbers, whose differences are exact. The specification does not ask for rounded quotients.
      */
-    private static double axisScalar(int start, int peak, int end, int coordinate) {
+    static double axisScalar(int start, int peak, int end, int coordinate) {
         // The specification requires these axes to be ignored, including those with invalid coordinates.
         if (peak == 0 || start > peak || peak > end || start < 0 && end > 0) {
             return 1;

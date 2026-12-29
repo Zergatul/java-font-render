@@ -4,8 +4,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Variations of TrueType outlines from the {@code gvar} table, as stored in the font. Nothing here depends on a
- * position in the design space, and nothing is interpolated.
+ * Variations of TrueType outlines from the {@code gvar} table. They are available {@linkplain #glyph as stored in the
+ * font}, as {@linkplain #deltas deltas} at a position in the design space, and applied to an {@linkplain #outline
+ * outline}.
  *
  * <p>The header and the shared tuples are checked up front. Everything else is read when a glyph is requested, so a
  * malformed glyph does not affect the others.
@@ -127,6 +128,55 @@ final class GvarTable {
             return new GlyphVariations(pointCount, List.of());
         }
         return GlyphVariations.read(data, name, pointCount, axisCount, sharedTuples);
+    }
+
+    /**
+     * Returns how far every point of a glyph moves at a position in the design space, see {@link GlyphDeltas#sum}. This
+     * includes components, which are not resolved, and phantom points.
+     *
+     * <p>At the default position, nothing moves and the variations are not read. The default instance has no
+     * adjustments, even if the font has a region that would apply everywhere.
+     *
+     * @param glyph description of the same glyph in {@code glyf}
+     * @throws FontFormatException       if the variations are malformed, unless this only affects the points or deltas
+     *                                   of variations that do not apply at this position
+     * @throws IllegalArgumentException  if the coordinates are for another number of axes
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    GlyphDeltas deltas(int glyphId, Glyph glyph, NormalizedCoordinates coordinates) throws FontFormatException {
+        check(glyphId, coordinates);
+        return coordinates.isDefault()
+                ? GlyphDeltas.zero(glyph) : GlyphDeltas.sum(glyph, glyph(glyphId, glyph), coordinates);
+    }
+
+    /**
+     * Returns the outline of a glyph at a position in the design space. Coordinates are not rounded, and phantom points
+     * do not move the outline. The variations of glyphs without contours are not read.
+     *
+     * @param glyph description of the same glyph in {@code glyf}, which is not a composite one
+     * @throws FontFormatException       for the same reasons as {@link #deltas}, or if the glyph is a composite one,
+     *                                   which is not supported yet
+     * @throws IllegalArgumentException  if the coordinates are for another number of axes
+     * @throws IndexOutOfBoundsException if the font has no such glyph
+     */
+    GlyphOutline outline(int glyphId, Glyph glyph, NormalizedCoordinates coordinates) throws FontFormatException {
+        check(glyphId, coordinates);
+        return switch (glyph) {
+            case Glyph.Empty _ -> new GlyphOutline(
+                    new int[0], new boolean[0], new double[0], new double[0], false, glyphId);
+            case SimpleGlyph simple -> simple.outline(glyphId, simple.contourCount() == 0
+                    ? GlyphDeltas.zero(simple) : deltas(glyphId, simple, coordinates));
+            case CompositeGlyph _ -> throw new FontFormatException(
+                    "glyph " + glyphId + ": variations of composite glyphs are not supported");
+        };
+    }
+
+    private void check(int glyphId, NormalizedCoordinates coordinates) {
+        Objects.checkIndex(glyphId, numGlyphs);
+        if (coordinates.axisCount() != axisCount) {
+            throw new IllegalArgumentException("There are coordinates for " + coordinates.axisCount()
+                    + " axes, but the font has " + axisCount);
+        }
     }
 
     private long offset(int index) throws FontFormatException {

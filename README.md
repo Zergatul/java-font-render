@@ -1,6 +1,6 @@
 # java-font-render
 
-A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. The variations of TrueType outlines (`gvar`) are [decoded, including inferred deltas, but not applied yet](#variations-of-truetype-outlines). Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings unless you select [others](#other-instances). For `CFF2` fonts, these apply to single glyphs and to [lines of text](#variable-fonts-in-lines).
+A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. The variations of TrueType outlines (`gvar`) are [decoded](#variations-of-truetype-outlines) and can be [applied to simple glyphs](#outlines-of-simple-glyphs), but faces do not use them yet. Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings unless you select [others](#other-instances). For `CFF2` fonts, these apply to single glyphs and to [lines of text](#variable-fonts-in-lines).
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
 
@@ -345,7 +345,7 @@ if (positioning.isPresent()) {
 
 #### Variations of TrueType outlines
 
-`GvarTable` decodes the `gvar` table as it is stored in the font. You can inspect the stored deltas and [infer missing ones](#inferred-deltas) for each tuple. `FontFace` still uses the default outlines, so malformed variation data does not affect the default instance.
+`GvarTable` decodes the `gvar` table as it is stored in the font. You can inspect the stored deltas, [infer missing ones](#inferred-deltas) for each tuple, and [apply them to simple glyphs](#outlines-of-simple-glyphs). `FontFace` still uses the default outlines, so malformed variation data does not affect the default instance.
 
 ```java
 TableDirectory tables = file.directory(0);
@@ -402,7 +402,32 @@ The [specification](https://learn.microsoft.com/en-us/typography/opentype/spec/g
 - Time and memory are proportional to the number of points of the glyph, even if only a few have explicit deltas. Nothing is cached, so avoid keeping the results for all variations of a large glyph.
 - Malformed data already fails in `tuple.deltas()`. `infer` throws an `IllegalArgumentException` if the glyph has another number of points than the one for which the variations were read. It cannot recognize a different outline with the same number.
 
-The scalars of regions, sums of several variations, varying outlines and components, metrics from phantom points and `cvar` are not implemented.
+#### Outlines of simple glyphs
+
+`GvarTable.outline` returns the outline of a simple or empty glyph at any position in the design space. The result is a normal `GlyphOutline`, which can be measured and rendered like any other.
+
+```java
+NormalizedCoordinates position = face.variations().orElseThrow().normalize(settings);
+GlyphOutline varied = gvar.outline(glyphId, face.glyph(glyphId), position);
+Optional<OutlineBounds> bounds = varied.bounds();
+CoverageMask mask = rasterizer.rasterize(varied, font.scale(), 0, 0);
+```
+
+1. Each variation gets the scalar of its region, which is the product of the factors for all axes. The factor rises from 0 at the start to 1 at the peak and falls to 0 at the end. The algorithm is the same as for `CFF2`, `HVAR` and `GPOS`.
+2. If the scalar is not 0, the missing deltas are inferred for this variation alone, always from the default outline.
+3. All deltas are multiplied by the scalar and added up. The sums are added to the default coordinates.
+
+- Nothing is rounded, so coordinates are usually fractional. Contours, on-curve flags, the overlap flag and the glyph ID stay the same. Bounds are calculated from the resulting curves and not from the box declared by the font.
+- As the [specification](https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview) requires, an axis has no influence on a region if its peak is 0, if its start, peak and end are out of order, or if it starts below 0 and ends above 0 with another peak. Values beyond -1 and 1 are used as they are. At a peak that is also the start or the end, the factor is 1.
+- At the default position, the outline is always the one in `glyf`, and the variations are not read. This also applies to a region without any peak, which has a scalar of 1 everywhere else. The metrics of an [instance](#horizontal-metrics) work in the same way.
+- Glyphs without variations keep their outline. Glyphs without contours stay empty, even if their variations are malformed.
+- A variation that does not apply stays packed. If it is malformed, the glyph is only unavailable at the positions where it applies. Malformed headers or shared point numbers affect all positions other than the default one.
+- A glyph can have up to 4,095 variations and 65,536 contour points. The library keeps the tuple headers and a running sum for each point, unpacking just one active variation at a time.
+- Coordinates for another number of axes are an `IllegalArgumentException`. Composite glyphs are a `FontFormatException`, because their components are not resolved yet.
+
+`GvarTable.deltas` returns the sums themselves as `GlyphDeltas`. It accepts every type of glyph and includes the components of composite glyphs and the phantom points. Phantom points do not move the outline.
+
+Varying composite glyphs, metrics from phantom points, `cvar` and other instances of a `FontFace` with `gvar` are not implemented.
 
 ### Normalization
 
@@ -849,7 +874,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. TrueType fonts with `gvar` and fonts with version 2 of `avar` are only available at their default settings, although the library can already [decode](#variations-of-truetype-outlines) the former table.
+For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. TrueType fonts with `gvar` and fonts with version 2 of `avar` are only available at their default settings, although the library can already [apply](#outlines-of-simple-glyphs) the former table to simple glyphs.
 
 There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -1064,6 +1089,15 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - The real ones are the installed fonts or those in `comparisonFonts`, and the fonts in the fontTools checkout. Up to 5,000 glyphs of each face are compared, which are selected at regular intervals in larger fonts. The script also compiles the tables from XML dumps in the fontTools test suite.
 - The output has the number of inferred deltas that are not 0 or have a fraction, and the number of glyphs that were skipped because their outline is not supported, such as experimental cubic curves in `glyf`.
 - If a point number occurs several times, fontTools only keeps the last deltas. It also ignores points that do not exist and reads 32-bit deltas. Generated fonts contain none of this, and only the regular tests cover it.
+
+`GvarInstanceComparisonTest` compares [outlines of simple glyphs](#outlines-of-simple-glyphs) at thousands of positions. The command above includes it. It checks the scalar of every variation, contours, on-curve and overlap flags, and all coordinates in font units.
+
+- The reference is the outline that the glyph set of fontTools calculates for drawing. The script takes it before fontTools moves it to its left side bearing, and neither side rounds. It also replaces all metrics with 0, so phantom points and side bearings cannot hide or cause a difference.
+- Coordinates may differ by up to 10<sup>-9</sup> units, because fontTools infers deltas with a rounded slope and adds them up in another order. The output has the largest difference. Everything else has to be identical, and so do all coordinates at the default position.
+- The positions of each face are the default one, both ends of each axis, the combinations of all ends (64 random ones for more than six axes), all named instances, and random normalized coordinates with a fixed seed. There are 10 random positions for each generated font, 40 for each XML dump and 150 for each real face, with up to 5, 20 and 25 random glyphs at each position.
+- The fonts are the same as for `GvarComparisonTest`. The generated regions include values that are out of order or on both sides of 0. Composite glyphs and outlines that are not supported are left out.
+- fontTools receives normalized coordinates from the library. It gets no position at all for the default one, because it would apply regions without any peak otherwise.
+- Bounds, rendering, peaks beyond -1 and 1, repeated point numbers and malformed data are only covered by the regular tests.
 
 `GposVariationComparisonTest` compares the [variations of kerning and marks](#kerning-and-marks) with fontTools and HarfBuzz. The tests with HarfBuzz do not need fontTools, and the other way round.
 

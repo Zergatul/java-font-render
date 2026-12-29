@@ -151,4 +151,24 @@ final class SimpleGlyph implements Glyph {
     boolean overlap() {
         return overlap;
     }
+
+    /**
+     * Returns the outline with every point moved by its deltas. Everything else stays the same, and the
+     * {@linkplain #bounds() declared bounds} have no influence.
+     *
+     * @param glyphId ID of this glyph
+     * @param deltas  deltas for this glyph. Those of the phantom points are not used.
+     * @throws IllegalArgumentException if the deltas are for another number of points
+     */
+    GlyphOutline outline(int glyphId, GlyphDeltas deltas) {
+        GlyphDeltas.checkPointCount(this, deltas.pointCount());
+        double[] movedXs = new double[xs.length];
+        double[] movedYs = new double[ys.length];
+        for (int i = 0; i < xs.length; i++) {
+            movedXs[i] = xs[i] + deltas.x(i);
+            movedYs[i] = ys[i] + deltas.y(i);
+        }
+        // Neither class changes the other arrays, so both can use them.
+        return new GlyphOutline(contourEnds, onCurve, movedXs, movedYs, overlap, glyphId);
+    }
 }

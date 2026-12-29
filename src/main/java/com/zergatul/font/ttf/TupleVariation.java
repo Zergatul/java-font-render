@@ -34,7 +34,8 @@ final class TupleVariation {
 
     /**
      * Unpacks the explicit deltas, which takes as much memory as there are points with deltas. This happens again on
-     * every call. {@link GlyphDeltas#infer} adds the deltas of the other points.
+     * every call. {@link GlyphDeltas#infer} adds the deltas of the other points, and {@link GlyphDeltas#sum} combines
+     * several variations.
      *
      * @throws FontFormatException if the point numbers of this variation or its deltas are malformed. Other variations
      *                             of the glyph can still be valid.

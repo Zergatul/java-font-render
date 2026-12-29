@@ -332,7 +332,7 @@ class GlyphDeltasTest {
     }
 
     /** Formats the deltas of all points, without a fraction if they have none. */
-    private static String format(GlyphDeltas deltas) {
+    static String format(GlyphDeltas deltas) {
         StringJoiner points = new StringJoiner(" ");
         for (int i = 0; i < deltas.pointCount(); i++) {
             points.add(number(deltas.x(i)) + "," + number(deltas.y(i)));
@@ -377,7 +377,7 @@ class GlyphDeltasTest {
         }
     }
 
-    private static Glyph contour(int... points) throws FontFormatException {
+    static Glyph contour(int... points) throws FontFormatException {
         return glyph(new int[] { points.length / 2 - 1 }, points);
     }
 
@@ -386,7 +386,7 @@ class GlyphDeltasTest {
     }
 
     /** Creates a simple glyph from pairs of coordinates, which may not be more than 16 bits apart. */
-    private static Glyph glyph(boolean onCurve, int[] contourEnds, int... points) throws FontFormatException {
+    static Glyph glyph(boolean onCurve, int[] contourEnds, int... points) throws FontFormatException {
         Data glyph = new Data().header(contourEnds.length);
         for (int end : contourEnds) {
             glyph.int16(end);
