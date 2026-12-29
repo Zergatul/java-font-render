@@ -255,9 +255,10 @@ class GvarComparisonTest {
         Arrays.setAll(sharedTuples, _ -> coordinates(axisCount, random));
         int varyingCount = random.nextInt(4) == 0 ? random.nextInt(numGlyphs) : numGlyphs;
         byte[][] variations = new byte[varyingCount][];
+        int[] outlineSizes = new int[numGlyphs]; // points including those of all components
         writeInt(loca, 0, 4);
         for (int i = 0; i < numGlyphs; i++) {
-            int pointCount = writeGlyph(glyf, i, random) + GlyphVariations.PHANTOM_POINTS;
+            int pointCount = writeGlyph(glyf, i, outlineSizes, random) + GlyphVariations.PHANTOM_POINTS;
             writeInt(loca, glyf.size(), 4);
             if (i < varyingCount) {
                 variations[i] = random.nextInt(8) == 0
@@ -280,8 +281,12 @@ class GvarComparisonTest {
         return tables;
     }
 
-    /** Writes a glyph of any type and returns the number of its points or components. */
-    private static int writeGlyph(ByteArrayOutputStream glyf, int glyphId, Random random) {
+    /**
+     * Writes a glyph of any type and returns the number of its points or components.
+     *
+     * @param outlineSizes number of points in the outlines of all previous glyphs, to which this one is added
+     */
+    private static int writeGlyph(ByteArrayOutputStream glyf, int glyphId, int[] outlineSizes, Random random) {
         int type = random.nextInt(4);
         if (type == 0) {
             return 0;
@@ -294,9 +299,7 @@ class GvarComparisonTest {
         glyf.writeBytes(new byte[8]); // bounds
         if (isComposite) {
             for (int i = 0; i < count; i++) {
-                writeInt(glyf, i < count - 1 ? 0x0022 : 0x0002, 2); // with an offset
-                writeInt(glyf, random.nextInt(glyphId), 2);
-                writeInt(glyf, 0, 2);
+                writeComponent(glyf, glyphId, i < count - 1, outlineSizes, random);
             }
             return count;
         }
@@ -304,12 +307,42 @@ class GvarComparisonTest {
             writeInt(glyf, end, 2);
         }
         writeInt(glyf, 0, 2); // instructions
+        int overlap = random.nextInt(4) == 0 ? 0x40 : 0; // only for the first point
         for (int i = 0; i < count; i++) {
-            glyf.write(random.nextInt(2)); // on the curve or not
+            glyf.write(random.nextInt(2) | (i == 0 ? overlap : 0)); // on the curve or not
         }
         writeCoordinates(glyf, count, random);
         writeCoordinates(glyf, count, random);
+        outlineSizes[glyphId] = count;
         return count;
+    }
+
+    /**
+     * Writes a component of any previous glyph, which is attached to the points of the preceding components if they
+     * have any. Phantom points are not used, because neither side supports them. The two flags for scaled and unscaled
+     * offsets are never set at the same time, because fontTools does not accept that.
+     */
+    private static void writeComponent(
+            ByteArrayOutputStream glyf, int glyphId, boolean hasMore, int[] outlineSizes, Random random) {
+        int component = random.nextInt(glyphId);
+        boolean isAttached = outlineSizes[glyphId] > 0 && outlineSizes[component] > 0 && random.nextInt(3) == 0;
+        boolean areWords = random.nextBoolean();
+        int scaling = random.nextInt(4);
+        int flags = (areWords ? 0x0001 : 0) | (isAttached ? 0 : 0x0002) | (hasMore ? 0x0020 : 0)
+                | new int[] { 0, 0x0008, 0x0040, 0x0080 }[scaling] | new int[] { 0, 0x0800, 0x1000 }[random.nextInt(3)]
+                | (random.nextInt(4) == 0 ? 0x0200 : 0) // for metrics
+                | (random.nextInt(8) == 0 ? 0x0400 : 0); // for overlaps, which only matters in the first one
+        writeInt(glyf, flags, 2);
+        writeInt(glyf, component, 2);
+        for (int size : new int[] { outlineSizes[glyphId], outlineSizes[component] }) {
+            writeInt(glyf, isAttached ? random.nextInt(areWords ? size : Math.min(size, 256))
+                    : areWords ? random.nextInt(-2000, 2001) : random.nextInt(), areWords ? 2 : 1);
+        }
+        for (int i = 0; i < new int[] { 0, 1, 2, 4 }[scaling]; i++) {
+            writeInt(glyf, random.nextInt(3) == 0
+                    ? 0x2000 * random.nextInt(-3, 4) : random.nextInt(-0x5000, 0x5001), 2);
+        }
+        outlineSizes[glyphId] += outlineSizes[component];
     }
 
     private static int[] contourEnds(int pointCount, Random random) {

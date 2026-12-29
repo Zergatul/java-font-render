@@ -23,14 +23,15 @@ import static org.junit.jupiter.api.Assertions.*;
  * Compares TrueType outlines with fontTools at various positions in the design space, see {@link FontTools}. These are
  * the coordinates in font units before any rounding, and before the outline is moved to its left side bearing. The
  * scalars of all variations are compared as well. {@link GvarComparisonTest} compares everything that does not depend
- * on the position. Composite glyphs are left out, because the library does not support them yet.
+ * on the position. The outlines of composite glyphs contain all of their components.
  */
 @Execution(ExecutionMode.CONCURRENT)
 class GvarInstanceComparisonTest {
 
     /**
      * Allowed difference in font units. Both sides use doubles, but fontTools multiplies by a rounded slope to infer
-     * deltas, and adds up the variations in another order. Everything else has to be identical.
+     * deltas, adds up the variations in another order, and moves components before it scales their offsets. Everything
+     * else has to be identical.
      */
     private static final double TOLERANCE = 1e-9;
 
@@ -41,10 +42,11 @@ class GvarInstanceComparisonTest {
 
     /** @param coordinates x and y of each point */
     private record Outline(
-            double[] scalars, int[] contourEnds, boolean[] onCurve, boolean overlap, double[] coordinates) {}
+            double[] scalars, int[] contourEnds, boolean[] onCurve, boolean overlap, int metricsGlyph,
+            double[] coordinates) {}
 
     /** A face with the positions to compare. */
-    private record Request(String name, GvarTable table, FontFace face, List<Position> positions) {}
+    private record Request(String name, GvarTable table, GlyfTable glyf, FontFace face, List<Position> positions) {}
 
     /** What was compared. */
     private static final class Counts {
@@ -59,6 +61,16 @@ class GvarInstanceComparisonTest {
         int partialScalars;
         int skippedMappings;
         double maxDifference;
+        // Only composite glyphs
+        int composites;
+        int variedComposites;
+        int nested;
+        int inherited;
+        int movedOffsets;
+        int scaledOffsets;
+        int attached;
+        int ignoredDeltas;
+        int otherMetrics;
 
         @Override
         public String toString() {
@@ -67,7 +79,13 @@ class GvarInstanceComparisonTest {
                     + " have fractional coordinates, " + combined + " combine several variations, and " + empty
                     + " are empty. " + partialScalars + " scalars are between 0 and 1. The named instances of "
                     + skippedMappings + " faces were skipped because their mapping is not supported. The largest "
-                    + "difference is " + maxDifference + " units";
+                    + "difference is " + maxDifference + " units. " + composites + " outlines are composite. "
+                    + variedComposites + " of these differ from the default instance, " + inherited
+                    + " although their own offsets do not vary, " + nested + " have nested composite glyphs, and "
+                    + otherMetrics + " use the metrics of a component. At the first level, " + movedOffsets
+                    + " components have varied offsets, " + scaledOffsets + " of which are scaled. " + attached
+                    + " components are attached to points, " + ignoredDeltas
+                    + " of which have deltas without any effect";
         }
     }
 
@@ -89,6 +107,10 @@ class GvarInstanceComparisonTest {
         assertTrue(counts.positions >= 4000, counts::toString);
         assertTrue(counts.varied >= 8000 && counts.fractional >= 5000, counts::toString);
         assertTrue(counts.combined >= 4000 && counts.partialScalars >= 4000 && counts.empty >= 500, counts::toString);
+        assertTrue(counts.variedComposites >= 2000 && counts.nested >= 1000 && counts.inherited >= 200,
+                counts::toString);
+        assertTrue(counts.scaledOffsets >= 500 && counts.attached >= 500 && counts.ignoredDeltas >= 200
+                && counts.otherMetrics >= 500, counts::toString);
     }
 
     /** Tables that fontTools builds from the XML dumps in its tests. */
@@ -100,6 +122,7 @@ class GvarInstanceComparisonTest {
         System.out.println("Compared instances of TrueType outlines in dumps with fontTools: " + counts);
         assertEquals(files.size(), counts.faces);
         assertTrue(counts.varied > 0 && counts.fractional > 0 && counts.partialScalars > 0, counts::toString);
+        assertTrue(counts.variedComposites > 0 && counts.movedOffsets > 0, counts::toString);
     }
 
     @Test
@@ -170,12 +193,17 @@ class GvarInstanceComparisonTest {
             positions.add(new NormalizedCoordinates(IntStream.range(0, axisCount).map(_ -> random.nextInt(4) == 0
                     ? 0x2000 * random.nextInt(-2, 3) : random.nextInt(-0x4000, 0x4001)).toArray()));
         }
+        TableDirectory tables = file.directory(index);
+        FontReader outlines = tables.open(GlyfTable.TAG);
+        GlyfTable glyf = new GlyfTable(outlines, LocaTable.read(tables.open(LocaTable.TAG),
+                HeadTable.read(tables.open(HeadTable.TAG)), MaxpTable.read(tables.open(MaxpTable.TAG)),
+                outlines.length()));
         int[] glyphs = glyphs(face);
         List<Position> selection = positions.stream().map(position -> new Position(
                 IntStream.range(0, axisCount).map(position::fixedValue).toArray(), glyphs.length <= maxGlyphs ? glyphs
                 : random.ints(0, glyphs.length).distinct().limit(maxGlyphs).map(i -> glyphs[i]).toArray())).toList();
-        return new Request(name, GvarTable.read(file.directory(index).open(GvarTable.TAG), axisCount,
-                face.numGlyphs()), face, selection);
+        return new Request(name, GvarTable.read(tables.open(GvarTable.TAG), axisCount, face.numGlyphs()), glyf, face,
+                selection);
     }
 
     /** Adds both ends of every axis, and the combinations of all ends, or some of them if there are too many. */
@@ -194,14 +222,13 @@ class GvarInstanceComparisonTest {
         }
     }
 
-    /** Returns all glyphs that are not composite and that the library can read. */
+    /** Returns all glyphs that the library can read with their components. */
     private static int[] glyphs(FontFace face) throws FontFormatException {
         List<Integer> glyphs = new ArrayList<>();
         for (int i = 0; i < face.numGlyphs(); i++) {
             try {
-                if (!(face.glyph(i) instanceof CompositeGlyph)) {
-                    glyphs.add(i);
-                }
+                face.outline(i);
+                glyphs.add(i);
             } catch (FontFormatException e) {
                 // Experimental cubic outlines, see GvarComparisonTest
                 if (!e.getMessage().contains("unsupported reserved bit 7")) {
@@ -252,8 +279,8 @@ class GvarInstanceComparisonTest {
                 .mapToDouble(tuple -> tuple.region().scalar(coordinates)).toArray();
         assertArrayEquals(expected.scalars, scalars, name);
 
-        GlyphOutline actual = request.table.outline(glyphId, glyph, coordinates);
-        assertEquals(glyphId, actual.metricsGlyphId(), name);
+        GlyphOutline actual = request.table.outline(request.glyf, glyphId, coordinates);
+        assertEquals(expected.metricsGlyph, actual.metricsGlyphId(), name);
         assertEquals(expected.overlap, actual.overlap(), name);
         assertArrayEquals(expected.contourEnds,
                 IntStream.range(0, actual.contourCount()).map(actual::contourEnd).toArray(), name);
@@ -264,7 +291,8 @@ class GvarInstanceComparisonTest {
             points[2 * i] = actual.x(i);
             points[2 * i + 1] = actual.y(i);
         }
-        assertArrayEquals(expected.coordinates, points, coordinates.isDefault() ? 0 : TOLERANCE, name);
+        assertArrayEquals(expected.coordinates, points,
+                coordinates.isDefault() && !(glyph instanceof CompositeGlyph) ? 0 : TOLERANCE, name);
 
         boolean varied = false;
         boolean fractional = false;
@@ -283,5 +311,36 @@ class GvarInstanceComparisonTest {
         counts.fractional += fractional ? 1 : 0;
         counts.combined += Arrays.stream(scalars).filter(scalar -> scalar != 0).count() > 1 ? 1 : 0;
         counts.partialScalars += (int) Arrays.stream(scalars).filter(scalar -> scalar > 0 && scalar < 1).count();
+        if (glyph instanceof CompositeGlyph composite) {
+            count(composite, request.table.deltas(glyphId, glyph, coordinates), actual, varied, counts);
+        }
+    }
+
+    private static void count(
+            CompositeGlyph glyph, GlyphDeltas deltas, GlyphOutline outline, boolean varied, Counts counts) {
+        int moved = 0;
+        for (int i = 0; i < glyph.components().size(); i++) {
+            boolean hasDeltas = deltas.x(i) != 0 || deltas.y(i) != 0;
+            CompositeGlyph.Component component = glyph.components().get(i);
+            boolean isTransformed = component.xScale() != 1 || component.yScale() != 1 || component.scale01() != 0
+                    || component.scale10() != 0;
+            switch (component.placement()) {
+                case CompositeGlyph.Placement.Offset offset when hasDeltas -> {
+                    moved++;
+                    counts.scaledOffsets += offset.scaled() && isTransformed ? 1 : 0;
+                }
+                case CompositeGlyph.Placement.Offset _ -> {}
+                case CompositeGlyph.Placement.PointMatch _ -> {
+                    counts.attached++;
+                    counts.ignoredDeltas += hasDeltas ? 1 : 0;
+                }
+            }
+        }
+        counts.movedOffsets += moved;
+        counts.composites++;
+        counts.variedComposites += varied ? 1 : 0;
+        counts.inherited += varied && moved == 0 ? 1 : 0;
+        counts.nested += outline.componentCount() > glyph.components().size() ? 1 : 0;
+        counts.otherMetrics += glyph.components().stream().anyMatch(CompositeGlyph.Component::useMyMetrics) ? 1 : 0;
     }
 }

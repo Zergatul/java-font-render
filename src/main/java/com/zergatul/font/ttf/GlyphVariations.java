@@ -49,9 +49,10 @@ record GlyphVariations(int pointCount, List<TupleVariation> tuples) {
      * @param data         reader with nothing but the variations of the glyph, positioned at its start
      * @param name         description of the data for error messages
      * @param sharedTuples peaks that several glyphs use, with coordinates for all axes
+     * @param budget       pays for the headers and the shared point numbers, whether or not a variation applies
      */
-    static GlyphVariations read(FontReader data, String name, int pointCount, int axisCount, short[] sharedTuples)
-            throws FontFormatException {
+    static GlyphVariations read(FontReader data, String name, int pointCount, int axisCount, short[] sharedTuples,
+                                VariationBudget budget) throws FontFormatException {
         int packedCount = data.readUInt16();
         int count = packedCount & COUNT_MASK;
         int serializedOffset = data.readUInt16();
@@ -65,9 +66,13 @@ record GlyphVariations(int pointCount, List<TupleVariation> tuples) {
         }
         FontReader headers = data.slice(0, serializedOffset, name);
         headers.seek(data.position());
+        budget.use(serializedOffset + (long) count * VariationBudget.STEPS_PER_VARIATION);
         FontReader serialized = data.sliceFrom(serializedOffset, name);
         Optional<PointNumbers> sharedPoints = (packedCount & SHARED_POINT_NUMBERS) == 0
                 ? Optional.empty() : Optional.of(PointNumbers.read(serialized, pointCount));
+        if (sharedPoints.isPresent()) {
+            budget.use(sharedPoints.get().count());
+        }
         List<TupleVariation> tuples = new ArrayList<>(); // The count is not reliable yet.
         for (int i = 0; i < count; i++) {
             int position = headers.position();

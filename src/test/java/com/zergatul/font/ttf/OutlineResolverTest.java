@@ -271,12 +271,12 @@ class OutlineResolverTest {
         assertThrows(IndexOutOfBoundsException.class, () -> outline(glyphId, EMPTY));
     }
 
-    private static Data composite() {
+    static Data composite() {
         return new Data().header(-1);
     }
 
     /** Builds a 16-byte composite glyph with a single component. */
-    private static Data reference(int glyphId) {
+    static Data reference(int glyphId) {
         return composite().int16(XY).int16(glyphId).int8(0, 0);
     }
 
@@ -288,7 +288,7 @@ class OutlineResolverTest {
     }
 
     /** Builds a single contour of on-curve points from pairs of absolute coordinates. */
-    private static Data points(int... coordinates) {
+    static Data points(int... coordinates) {
         int count = coordinates.length / 2;
         Data data = new Data().header(1).int16(count - 1).int16(0);
         for (int i = 0; i < count; i++) {

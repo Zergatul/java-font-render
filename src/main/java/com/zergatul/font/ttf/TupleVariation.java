@@ -41,8 +41,14 @@ final class TupleVariation {
      *                             of the glyph can still be valid.
      */
     PointDeltas deltas() throws FontFormatException {
+        return deltas(VariationBudget.unlimited());
+    }
+
+    /** Unpacks the explicit deltas like {@link #deltas()}, if there is a budget for all of them. */
+    PointDeltas deltas(VariationBudget budget) throws FontFormatException {
         FontReader reader = data.sliceFrom(0, name);
         PointNumbers points = sharedPoints.isPresent() ? sharedPoints.get() : PointNumbers.read(reader, pointCount);
+        budget.use(points.count()); // Repeated points count each time.
         return PointDeltas.read(reader, points); // Data after the deltas is ignored as padding.
     }
 }

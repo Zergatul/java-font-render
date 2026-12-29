@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Tests how variations apply at a position in the design space, from the scalars of regions to the outline. */
 class GvarOutlineTest {
 
-    private static final int OWN = EMBEDDED_PEAK | PRIVATE_POINTS;
+    static final int OWN = EMBEDDED_PEAK | PRIVATE_POINTS;
 
     // Regions
 
@@ -325,9 +325,9 @@ class GvarOutlineTest {
         }
     }
 
-    /** Their deltas are available, but nothing can resolve the components yet. */
+    /** {@link GvarCompositeTest} covers their outlines, which need the other glyphs. */
     @Test
-    void compositeGlyphsOnlyHaveDeltas() throws FontFormatException {
+    void descriptionsOfCompositeGlyphsOnlyHaveDeltas() throws FontFormatException {
         Glyph glyph = GlyfTableTest.table(new Data(), new Data().header(-1).int16(0x0022).int16(0).int8(1, 2)
                 .int16(0x0002).int16(0).int8(3, 4)).glyph(1);
         GvarTable table = table(1, new byte[0], GvarBuilder.glyph(null,
@@ -336,8 +336,7 @@ class GvarOutlineTest {
                 new Tuple(OWN, new double[] { 0.25 }, all(2, 9, 9))));
         assertEquals("1,1 6,11 1,1 1,1 1,1 1,1", format(table.deltas(1, glyph, coordinates(0.5))));
         for (double coordinate : new double[] { 0, 0.5 }) {
-            assertError("glyph 1: variations of composite glyphs are not supported",
-                    () -> table.outline(1, glyph, coordinates(coordinate)));
+            assertThrows(IllegalArgumentException.class, () -> table.outline(1, glyph, coordinates(coordinate)));
         }
     }
 
@@ -471,13 +470,13 @@ class GvarOutlineTest {
         return fixed;
     }
 
-    private static GvarTable table(int axisCount, byte[]... glyphs) throws FontFormatException {
+    static GvarTable table(int axisCount, byte[]... glyphs) throws FontFormatException {
         return GvarTable.read(new FontReader(GvarBuilder.table(axisCount, true, new double[0][], glyphs)), axisCount,
                 glyphs.length);
     }
 
     /** Packs the same deltas for all points of a glyph, including the phantom points. */
-    private static byte[] all(int count, int x, int y) {
+    static byte[] all(int count, int x, int y) {
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         data.write(0);
         for (int delta : new int[] { x, y }) {
@@ -490,7 +489,7 @@ class GvarOutlineTest {
     }
 
     /** Packs the deltas of a single point. */
-    private static byte[] explicit(int point, int x, int y) {
+    static byte[] explicit(int point, int x, int y) {
         return bytes(1, 0, point, 0, x, 0, y);
     }
 
@@ -503,7 +502,7 @@ class GvarOutlineTest {
         return GlyphDeltasTest.format(deltas);
     }
 
-    private static String format(GlyphOutline outline) {
+    static String format(GlyphOutline outline) {
         StringJoiner points = new StringJoiner(" ");
         for (int i = 0; i < outline.pointCount(); i++) {
             points.add(number(outline.x(i)) + "," + number(outline.y(i)));
@@ -523,7 +522,7 @@ class GvarOutlineTest {
         return value == Math.rint(value) ? Long.toString((long) value) : Double.toString(value);
     }
 
-    private static void assertError(String message, Executable executable) {
+    static void assertError(String message, Executable executable) {
         String actual = assertThrows(FontFormatException.class, executable).getMessage()
                 .replaceAll(" \\(file offset \\d+\\)", "");
         assertTrue(actual.contains(message), actual);

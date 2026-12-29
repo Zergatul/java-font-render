@@ -66,12 +66,23 @@ final class GlyphDeltas {
      */
     static GlyphDeltas sum(Glyph glyph, GlyphVariations variations, NormalizedCoordinates coordinates)
             throws FontFormatException {
+        return sum(glyph, variations, coordinates, VariationBudget.unlimited());
+    }
+
+    /**
+     * Adds up the deltas like {@link #sum(Glyph, GlyphVariations, NormalizedCoordinates)}, if there is a budget for all
+     * variations.
+     */
+    static GlyphDeltas sum(Glyph glyph, GlyphVariations variations, NormalizedCoordinates coordinates,
+                           VariationBudget budget) throws FontFormatException {
         checkPointCount(glyph, variations.pointCount());
         GlyphDeltas sum = zero(glyph);
         for (TupleVariation tuple : variations.tuples()) {
+            budget.use(coordinates.axisCount());
             double scalar = tuple.region().scalar(coordinates);
             if (scalar != 0) {
-                sum.add(glyph, tuple.deltas(), scalar);
+                budget.use(variations.pointCount());
+                sum.add(glyph, tuple.deltas(budget), scalar);
             }
         }
         return sum;

@@ -8,10 +8,12 @@ The first argument is the directory with the fontTools package. The second one i
   Coordinates are 2.14 numbers. Points without explicit deltas are listed separately with the deltas that iup_delta
   infers for them. It calculates with fractions, so only the conversion to the output rounds.
 - For "instances", the third argument is a JSON file with a list for each path. It has an element for each face, which
-  is null or a list of positions, each with coordinates as 2.14 numbers for all axes and IDs of glyphs that are not
-  composite. The output has the same structure with the scalars of all variations and the outline for each glyph. The
-  outlines are those that the glyph set of fontTools draws, but before it moves them to their left side bearing. They
-  are not rounded, and the metrics are replaced, so neither they nor phantom points can have an influence.
+  is null or a list of positions, each with coordinates as 2.14 numbers for all axes and IDs of glyphs. The output has
+  the same structure with the scalars of all variations of the glyph itself and the outline for each glyph. Every glyph
+  varies as in the glyph set of fontTools, but before that moves it to its left side bearing. They are not rounded, and
+  the metrics are replaced, so neither they nor phantom points can have an influence. Components are combined by
+  Glyph.getCoordinates, which gets the varied glyphs. Drawing composite glyphs with the glyph set would not support
+  components that are attached to points, and would never scale offsets.
 - For "compile", the paths are those of XML dumps. The tables that matter are written to fonts with nothing else in the
   directory of the third argument, and the output has their paths. Dumps without the table or axes are left out.
 """
@@ -29,6 +31,7 @@ from xml.etree import ElementTree
 sys.path.insert(0, sys.argv[1])
 
 from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib.tables._g_l_y_f import OVERLAP_COMPOUND, USE_MY_METRICS, flagOverlapSimple
 from fontTools.varLib.models import supportScalar
 
 TABLES = ("GlyphOrder", "head", "maxp", "loca", "glyf", "fvar", "gvar")
@@ -93,26 +96,53 @@ def variations(font, limit):
     }
 
 
+class VariedGlyphs(dict):
+    """Glyphs at a position by their names, in place of the table that getCoordinates reads components from."""
+
+    def __init__(self, font, location):
+        super().__init__()
+        self.font = font
+        self.glyphs = font.getGlyphSet(preferCFF=False, location=location, normalized=True, recalcBounds=False)
+
+    def __missing__(self, name):
+        varies = self.font["gvar"].variations.get(name, [])
+        glyph = self.glyphs[name]._getGlyphAndOffset()[0] if varies else self.font["glyf"][name]
+        self[name] = glyph
+        return glyph
+
+    def overlap(self, name):
+        glyph = self[name]
+        if glyph.isComposite():
+            return glyph.components[0].flags & OVERLAP_COMPOUND != 0 or any(
+                self.overlap(component.glyphName) for component in glyph.components)
+        return glyph.numberOfContours > 0 and glyph.flags[0] & flagOverlapSimple != 0
+
+    def metrics(self, name):
+        glyph = self[name]
+        selected = [component.glyphName for component in glyph.components
+                    if component.flags & USE_MY_METRICS] if glyph.isComposite() else []
+        return self.metrics(selected[-1]) if selected else name
+
+
 def instance(font, position):
     tags = [axis.axisTag for axis in font["fvar"].axes]
     # Without a location, fontTools does not apply any variations, not even those without a peak.
     location = {tag: value / 16384 for tag, value in zip(tags, position["coordinates"])}
     location = location if any(location.values()) else {}
     names = font.getGlyphOrder()
-    glyphs = font.getGlyphSet(preferCFF=False, location=location, normalized=True, recalcBounds=False)
+    glyphs = VariedGlyphs(font, location)
     result = []
     for glyph in position["glyphs"]:
         name = names[glyph]
         sources = font["gvar"].variations.get(name, [])
-        outline = glyphs[name]._getGlyphAndOffset()[0] if sources else font["glyf"][name]
-        hasPoints = outline.numberOfContours > 0
-        flags = outline.flags if hasPoints else []
+        coordinates, ends, flags = glyphs[name].getCoordinates(glyphs)
         result.append({
             "scalars": [supportScalar(location, source.axes) for source in sources],
-            "contourEnds": list(outline.endPtsOfContours) if hasPoints else [],
+            "contourEnds": list(ends),
             "onCurve": [flag & 1 != 0 for flag in flags],
-            "overlap": hasPoints and flags[0] & 0x40 != 0,
-            "coordinates": list(outline.coordinates.array) if hasPoints else [],
+            "overlap": glyphs.overlap(name),
+            "metricsGlyph": font.getGlyphID(glyphs.metrics(name)),
+            "coordinates": list(coordinates.array),
         })
     return result
 
