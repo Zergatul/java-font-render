@@ -205,6 +205,7 @@ class GposVariationComparisonTest {
         GposPositioning defaults = varied.at(GposVariations.NONE);
         Optional<RegionScalars> scalars = hvar.isPresent()
                 ? Optional.of(hvar.get().scalars(coordinates)) : Optional.empty();
+        // The copies do not have such outlines, which can affect advances. VariableLineComparisonTest has their lines.
         Optional<FontInstance> instance = face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE
                 && face.hasVaryingOutlines() ? Optional.empty() : Optional.of(face.instance(coordinates));
         for (int i = 0; i < expected.size(); i++) {
@@ -406,7 +407,7 @@ class GposVariationComparisonTest {
 
     // Library
 
-    /** Uses the instance of a face if the library supports its outlines, and only the values otherwise. */
+    /** Uses the instance of a face unless its TrueType outlines vary, and only the values otherwise. */
     private static Optional<GposPositioning> positioning(
             FontFace face, NormalizedCoordinates coordinates, Request request) throws FontFormatException {
         boolean hasStacks = request.marks == MarkPositioning.GPOS_STACKED;

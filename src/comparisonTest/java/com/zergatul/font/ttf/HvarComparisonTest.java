@@ -46,7 +46,7 @@ class HvarComparisonTest {
     /**
      * A table with the positions to compare.
      *
-     * @param face null if there is only the table, or if the library does not support other instances of the font
+     * @param face null if there is only the table, or if the instances also derive metrics from TrueType outlines
      */
     private record Request(String name, HvarTable table, FontFace face, List<Position> positions) {}
 
@@ -121,7 +121,7 @@ class HvarComparisonTest {
         assertTrue(counts.varied > 0 && counts.bearings > 0, counts::toString);
     }
 
-    /** The tables of TrueType fonts are compared as well, although other instances of them are not supported. */
+    /** For TrueType fonts, only the tables are compared. {@link GvarMetricsComparisonTest} compares their instances. */
     @Test
     void realFonts() throws IOException {
         Random random = new Random(43);

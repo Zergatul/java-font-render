@@ -176,8 +176,8 @@ final class TextLine {
          * and only those where it is false use the color layers of the font.
          */
         ColorGlyph colorGlyph() {
-            FontFace face = font().face();
-            return isText() ? face.textGlyph(glyphId, outline) : face.colorGlyph(glyphId, outline);
+            FontInstance instance = font().instance();
+            return isText() ? instance.textGlyph(glyphId, outline) : instance.colorGlyph(glyphId, outline);
         }
     }
 

@@ -61,6 +61,10 @@ final class FontAxes {
                 return Optional.of("the outlines, horizontal metrics and positions of this font do not vary");
             }
             face.variations().orElseThrow().checkMapping();
+            if (face.outlineFormat() == FontFace.OutlineFormat.TRUETYPE && face.hasVaryingOutlines()) {
+                // The library does, but the controls and their descriptions are only made for CFF2 so far.
+                return Optional.of("variations of TrueType outlines ('gvar') are not supported by the viewer yet");
+            }
             // The remaining problems do not depend on the position, as long as it is not the default one.
             int[] coordinates = new int[axes.size()];
             coordinates[0] = NormalizedCoordinates.ONE;

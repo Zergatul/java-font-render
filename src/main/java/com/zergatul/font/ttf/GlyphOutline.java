@@ -1,11 +1,15 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
+
 /**
  * Contours of a TrueType glyph with all of its components combined.
  *
  * <p>Coordinates are unhinted and in font units. They can be fractional if a component is transformed.
  * Points keep their order from the font, and on-curve points implied between consecutive off-curve points
  * are not included. A glyph that draws nothing has no contours.
+ *
+ * <p>An outline of a {@link FontInstance} is relative to the origin of the glyph at its position in the design space.
  */
 final class GlyphOutline implements FaceOutline {
 
@@ -16,6 +20,8 @@ final class GlyphOutline implements FaceOutline {
     private final boolean overlap;
     private final int metricsGlyphId;
     private final int componentCount;
+    private final GvarMetrics.InstanceKey instanceKey; // null for an outline without metric deltas
+    private final GvarMetrics.Deltas metricDeltas; // null without the above
 
     /** Wraps the arrays without copying them. */
     GlyphOutline(
@@ -27,6 +33,12 @@ final class GlyphOutline implements FaceOutline {
     GlyphOutline(
             int[] contourEnds, boolean[] onCurve, double[] xs, double[] ys, boolean overlap, int metricsGlyphId,
             int componentCount) {
+        this(contourEnds, onCurve, xs, ys, overlap, metricsGlyphId, componentCount, null, null);
+    }
+
+    private GlyphOutline(
+            int[] contourEnds, boolean[] onCurve, double[] xs, double[] ys, boolean overlap, int metricsGlyphId,
+            int componentCount, GvarMetrics.InstanceKey instanceKey, GvarMetrics.Deltas metricDeltas) {
         this.contourEnds = contourEnds;
         this.onCurve = onCurve;
         this.xs = xs;
@@ -34,6 +46,34 @@ final class GlyphOutline implements FaceOutline {
         this.overlap = overlap;
         this.metricsGlyphId = metricsGlyphId;
         this.componentCount = componentCount;
+        this.instanceKey = instanceKey;
+        this.metricDeltas = metricDeltas;
+    }
+
+    /**
+     * Returns the outline relative to the moved origin of the glyph that provides the metrics.
+     *
+     * @param instance position in the design space that the points belong to
+     * @param deltas   adjustments of the metrics that apply to this outline, which the result keeps
+     */
+    GlyphOutline withOrigin(GvarMetrics instance, GvarMetrics.Deltas deltas) {
+        double[] movedXs = xs;
+        if (deltas.origin() != 0) {
+            movedXs = new double[xs.length];
+            for (int i = 0; i < xs.length; i++) {
+                movedXs[i] = xs[i] - deltas.origin();
+            }
+        }
+        return new GlyphOutline(
+                contourEnds, onCurve, movedXs, ys, overlap, metricsGlyphId, componentCount, instance.key(), deltas);
+    }
+
+    /**
+     * Returns the adjustments of the metrics that were found together with this outline, or empty if they are not
+     * known, or if the outline comes from anything else than the given instance.
+     */
+    Optional<GvarMetrics.Deltas> metricDeltas(GvarMetrics instance) {
+        return instanceKey == instance.key() ? Optional.of(metricDeltas) : Optional.empty();
     }
 
     @Override

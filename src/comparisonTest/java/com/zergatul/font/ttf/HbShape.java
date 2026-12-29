@@ -11,6 +11,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * Shapes text with the {@code hb-shape} tool of HarfBuzz. Everything except for the kerning, the marks and the
@@ -29,6 +34,12 @@ record HbShape(Path executable) {
      */
     record Glyph(int id, int cluster, int xAdvance, int yAdvance, int xOffset, int yOffset) {}
 
+    /**
+     * Box around all points of a TrueType glyph in font units, relative to its origin. Each side is rounded outwards.
+     * They are all 0 if the box has no area.
+     */
+    record Extents(int left, int top, int right, int bottom) {}
+
     /** Generous, since virus scanners can delay the first start of a program. */
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
@@ -42,6 +53,29 @@ record HbShape(Path executable) {
     /** Everything that {@link Substitutions#features()} can have. HarfBuzz enables only {@code liga} by default. */
     private static final List<String> OPTIONAL_FEATURES = List.of(
             "liga", "dlig", "pnum", "tnum", "lnum", "onum", "smcp", "c2sc");
+
+    private static final int PROCESSES = 8; // at the same time for each test
+
+    /**
+     * Runs comparisons at the same time, because starting the program takes most of the time. If one of them fails, the
+     * others are still completed.
+     */
+    static <T> List<T> concurrently(List<Callable<T>> comparisons) {
+        try (ExecutorService executor = Executors.newFixedThreadPool(PROCESSES)) {
+            List<T> results = new ArrayList<>();
+            for (Future<T> result : comparisons.stream().map(executor::submit).toList()) {
+                results.add(result.get());
+            }
+            return results;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw new AssertionError("The comparison failed", e.getCause());
+        } catch (InterruptedException e) {
+            throw new AssertionError("The comparison was interrupted", e);
+        }
+    }
 
     /** Finds the tool, or skips the current test if there is none for this platform. */
     static HbShape find() {
@@ -83,15 +117,22 @@ record HbShape(Path executable) {
 
     /** Shapes several texts with any {@linkplain #command command}. */
     static List<List<Glyph>> shape(List<String> command, List<String> texts, Path directory) {
+        return parse(command, run(command, texts, directory), texts.size());
+    }
+
+    /** Returns the output for several texts, which is meant for {@link #parse(List, String, int)}. */
+    static String run(List<String> command, List<String> texts, Path directory) {
         for (String text : texts) {
             if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
                 throw new IllegalArgumentException("Every text has to be a single line");
             }
         }
-        String input = String.join("\n", texts) + "\n";
-        String output = ExternalProcess.run(command, input, directory, TIMEOUT);
+        return ExternalProcess.run(command, String.join("\n", texts) + "\n", directory, TIMEOUT);
+    }
+
+    static List<List<Glyph>> parse(List<String> command, String output, int lineCount) {
         try {
-            return parse(output, texts.size());
+            return parse(output, lineCount);
         } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
             throw new AssertionError("Unexpected output from " + ExternalProcess.describe(command) + ": "
                     + e.getMessage(), e);
@@ -156,6 +197,29 @@ record HbShape(Path executable) {
             result.add(glyphs);
         }
         return result;
+    }
+
+    /** Adds the option that {@link #parseExtents} needs to a {@linkplain #command command}. */
+    static List<String> withExtents(List<String> command) {
+        List<String> result = new ArrayList<>(command);
+        result.add(1, "--show-extents");
+        return result;
+    }
+
+    /** Reads the extents from the output of a command {@linkplain #withExtents with this option}. */
+    static List<List<Extents>> parseExtents(String output) {
+        return output.lines().map(line -> {
+            List<Extents> extents = new ArrayList<>();
+            if (!line.isEmpty()) {
+                for (JsonElement element : JsonParser.parseString(line).getAsJsonArray()) {
+                    JsonObject glyph = element.getAsJsonObject();
+                    int left = number(glyph, "xb");
+                    int top = number(glyph, "yb");
+                    extents.add(new Extents(left, top, left + number(glyph, "w"), top + number(glyph, "h")));
+                }
+            }
+            return extents;
+        }).toList();
     }
 
     private static int number(JsonObject glyph, String name) {

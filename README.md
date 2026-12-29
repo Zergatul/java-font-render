@@ -223,7 +223,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - `gsubSubstitution(script, language, substitutions)` reads the selected substitutions in `GSUB`, or returns empty if none of them are supported. Without the last argument, it reads the standard ones.
 - `hasColorGlyphs()` tells whether the font has color layers that can be drawn, `colorGlyph(id)` returns those of one glyph, and `palettes()` the colors. See [Color glyphs](#color-glyphs).
 - TrueType, CFF and CFF2 faces provide outlines by themselves, and they work in the same way for metrics, text lines and fallback, also within one collection. `glyph(id)` returns the numbered points or components of a TrueType glyph, so it is not available for CFF and CFF2. Advance widths always come from `hmtx`.
-- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the CFF2 outlines, horizontal metrics and `GPOS` positioning of [other instances](#other-instances), also for [lines of text](#variable-fonts-in-lines). `defaultInstance()` is what the face itself uses. It exists for every face, even if its outlines are not usable.
+- Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the outlines, horizontal metrics and `GPOS` positioning of [other instances](#other-instances), also for [lines of text](#variable-fonts-in-lines). `defaultInstance()` is what the face itself uses. It exists for every face, even if its outlines are not usable.
 - A malformed `CFF` or `CFF2` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case. If a font has both tables, only `CFF2` is used, even if it is malformed.
 - Color layers and legacy kerning are only used with TrueType outlines.
 - Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
@@ -267,7 +267,7 @@ if (!instances.isEmpty()) {
 
 ### Other instances
 
-`FontFace.instance` returns the outlines, horizontal metrics and glyph positioning of a CFF2 face for other settings. Everything that does not depend on the glyph is calculated once, so keep the `FontInstance` to draw several glyphs or lines.
+`FontFace.instance` returns the outlines, horizontal metrics and glyph positioning of a TrueType or CFF2 face for other settings. Everything that does not depend on the glyph is calculated once, so keep the `FontInstance` to draw several glyphs or lines.
 
 ```java
 FontInstance bold = face.instance(VariationSettings.DEFAULT.with("wght", 700));
@@ -281,17 +281,18 @@ if (!variations.instances().isEmpty()) {
 ```
 
 - A `FontInstance` is immutable. The face and its other instances stay as they are. `coordinates()` returns the selected position.
-- Outlines, [horizontal metrics](#horizontal-metrics), and [kerning and marks](#kerning-and-marks) vary. Line metrics are still those of the default instance (`MVAR` is not read), and so are substitutions and the choice of lookups (variations of features are ignored). To use an instance for lines of text, pass it to a [`ScaledFont`](#variable-fonts-in-lines). The viewer has [controls](#variations-in-the-viewer) for both.
-- `FontFace.hasVaryingOutlines()` includes outline variations the library cannot render yet. `FontFace.hasVaryingMetrics()` checks separately for horizontal metric variations in a readable `HVAR` table.
+- Outlines, [horizontal metrics](#horizontal-metrics), and [kerning and marks](#kerning-and-marks) vary. Line metrics are still those of the default instance (`MVAR` is not read), and so are substitutions and the choice of lookups (variations of features are ignored). To use an instance for lines of text, pass it to a [`ScaledFont`](#variable-fonts-in-lines). The viewer has [controls](#variations-in-the-viewer) for both, but only for CFF2 outlines so far.
+- Color layers are the same in every instance, but the outline of each layer varies. `instance.colorGlyph(id)` returns them, while `face.colorGlyph(id)` is for the default instance.
+- `FontFace.hasVaryingOutlines()` includes malformed outline variations, for which `instance` fails. `FontFace.hasVaryingMetrics()` checks separately for horizontal metric variations, in a readable `HVAR` table or together with TrueType outlines.
 - A malformed glyph or font dictionary only affects its own glyphs, as in the face. A glyph can also be valid at some positions only, for example if a blended value is too large at others.
 
 The default position works for every face with outlines. At other positions the outlines depend on the outline format and the available variation data.
 
 | Font | Result at other positions |
 | --- | --- |
-| `CFF2` | Interpolated outlines |
+| `CFF2`, `glyf` with `gvar` | Interpolated outlines |
 | `CFF2` without a variation store, `CFF`, `glyf` without `gvar` | The same outlines, because they do not vary |
-| `glyf` with `gvar` | Error, not supported yet |
+| `gvar` with a malformed header, or for another number of axes than in `fvar` | Error |
 | Outlines of an `OutlineProvider` | Error, because the application only supplies the default instance |
 | Regions in `CFF2` for another number of axes than in `fvar` | Error |
 | Unusable `avar`, including version 2 | Error, except for coordinates that were calculated in another way |
@@ -302,12 +303,14 @@ An error is a `FontFormatException` with the reason, thrown by `instance` and no
 
 #### Horizontal metrics
 
-`FontInstance.metrics` adds the variations in the `HVAR` table to the advance width and left side bearing of the default instance. The result is empty if the font has no usable `hmtx` table.
+`FontInstance.metrics` adds the variations in the `HVAR` table to the advance width and left side bearing of the default instance. For TrueType outlines, it [derives](#metrics-of-truetype-glyphs) those that this table does not have from `gvar`. The result is empty if the font has no usable `hmtx` table.
 
 - The library computes each adjustment in double precision, rounds it once to whole units and adds it to the default metric. Ties round toward positive infinity. The result is limited to the range of the corresponding `hmtx` field, 0 to 65,535 for advances and −32,768 to 32,767 for left side bearings.
 - If the library cannot adjust a metric, it keeps the default value. `advanceProblem()` and `leftSideBearingProblem()` explain the fallback. `FontFace.advanceVariationProblem()` reports problems that prevent adjustments to advance widths across the entire face.
 - A missing or unreadable `HVAR` table leaves the outlines usable. A broken map affects only its own metric. A broken delta set affects only the glyphs that reference it.
-- Many fonts have no data for side bearings, such as Source Serif 4, so `leftSideBearingProblem()` is often present. For CFF2, the bearing is not derived from the outline, whose bounds are available with `outline.bounds()`. The library can already [derive](#metrics-of-truetype-glyphs) it for TrueType outlines, but instances of a face do not support those yet.
+- Many fonts have no data for side bearings, such as Source Serif 4, so `leftSideBearingProblem()` is often present. For CFF2, the bearing is not derived from the outline, whose bounds are available with `outline.bounds()`.
+- With a usable `gvar` table, `advanceVariationProblem()` is empty because the library can derive advances even when `HVAR` is missing or unreadable. A usable `HVAR` advance still takes precedence.
+- If you already have the outline, use `metrics(outline)`. Metrics that follow from a TrueType outline are then not calculated again. Lines do the same.
 - Fonts do not store the right side bearing. If `HVAR` has data for it, `rightSideBearingDelta()` is the difference to the default instance. It is not rounded.
 - At the default position, the metrics are always those of the face, even if the table has regions that apply everywhere.
 - As for the face, a component of a composite glyph can provide its metrics. The variations are those of this component, too.
@@ -341,11 +344,11 @@ if (positioning.isPresent()) {
 - If the variation store as a whole is malformed or for other axes, all values are those of the default instance. `FontFace.gposVariationProblem()` then has the reason. Glyph classes, outlines and metrics stay usable. A font without a store has no problem, because nothing is supposed to vary.
 - At the default position, the values are always those of the face, even if the store has regions that apply everywhere.
 - Combine lookups from the same instance. `combine` rejects lookups that use different variation data. A default instance can share lookups with its face.
-- `gposVariations(coordinates)` of a face and `GposPositioning.at` provide the same values if `instance` fails because the outlines are not supported, as for `gvar`.
+- `gposVariations(coordinates)` of a face and `GposPositioning.at` provide the same values if `instance` fails because the outlines cannot vary, for example because `gvar` is malformed.
 
 #### Variations of TrueType outlines
 
-`GvarTable` decodes the `gvar` table as it is stored in the font. You can inspect the stored deltas, [infer missing ones](#inferred-deltas) for each tuple, and apply them to [simple](#outlines-of-simple-glyphs) and [composite](#outlines-of-composite-glyphs) glyphs and to their [metrics](#metrics-of-truetype-glyphs). `FontFace` still uses the default outlines, so malformed variation data does not affect the default instance.
+[`FontFace.instance`](#other-instances) applies the `gvar` table on its own. For other purposes, `GvarTable` decodes it as it is stored in the font. You can inspect the stored deltas, [infer missing ones](#inferred-deltas) for each tuple, and apply them to [simple](#outlines-of-simple-glyphs) and [composite](#outlines-of-composite-glyphs) glyphs and to their [metrics](#metrics-of-truetype-glyphs). The default instance of a face never uses the table, so malformed variation data does not affect it. The outlines of `GvarTable` keep the coordinates of the font, while those of an instance are relative to [their origin](#moved-origins).
 
 ```java
 TableDirectory tables = file.directory(0);
@@ -441,23 +444,20 @@ The same method resolves composite glyphs. It uses the resolver of the default i
 - `metricsGlyphId()` is the same at every position. The variations of the metrics themselves are not a part of the outline.
 - If an active variation is malformed, the whole outline is unavailable. This includes malformed component deltas even when point attachment would override them. Empty glyphs and simple glyphs without contours skip their own variations. Composite glyphs still read theirs even if all their children are empty.
 - The limits of 64 nested composite glyphs, 65,535 components and 65,536 points are checked before the variations of a glyph are read. Attaching components to phantom points is not supported either.
-- Glyphs are read again for every reference, so a small font could refer to one with thousands of variations thousands of times. All variations of a composite glyph and its components may therefore take 2<sup>28</sup> steps in total, which includes headers, axes, points and every single delta. This is about as much as the heaviest simple glyph, and thousands of times more than real fonts need. Exceeding it is a `FontFormatException`. Glyphs without components have no such limit, because the format already limits them.
+- Glyphs are read again for every reference, so a small font could refer to one with thousands of variations thousands of times. All variations of a composite glyph and its components may therefore take 2<sup>28</sup> steps in total, which includes headers, axes, points and every single delta. This is about as much as the heaviest simple glyph, and thousands of times more than real fonts need. Exceeding it is a `FontFormatException`. Glyphs without components have no such limit, because the format already limits them. The layers of a color glyph share the same amount, including those without components, because up to 1,024 of them can refer to such glyphs.
 - At the default position, the outline is the one from `GlyfTable.outline`, without reading any variations.
 
-`cvar` and other instances of a `FontFace` with `gvar` are not implemented.
+`cvar` is not implemented, because it only affects hints.
 
 #### Metrics of TrueType glyphs
 
-`MetricVariations` provides the advance width and left side bearing of any glyph at a position in the design space. `FontInstance` uses it for [`HVAR`](#horizontal-metrics). With `GvarTable.metrics` as a second source, it also derives what this table does not have from TrueType outlines.
+`FontInstance.metrics` provides the advance width and left side bearing of any glyph at a position in the design space. What the [`HVAR`](#horizontal-metrics) table does not have is derived from the outlines.
 
 ```java
-GlyphOutline varied = gvar.outline(glyf, glyphId, position);
+FontInstance bold = face.instance(VariationSettings.DEFAULT.with("wght", 700));
+FaceOutline varied = bold.outline(glyphId);
 int source = varied.metricsGlyphId(); // another glyph if a component provides the metrics
-Optional<HvarTable> hvar = tables.find(HvarTable.TAG).isPresent()
-        ? Optional.of(HvarTable.read(tables.open(HvarTable.TAG), position.axisCount())) : Optional.empty();
-MetricVariations metrics = MetricVariations.of(
-        position, hvar, face.advanceVariationProblem(), Optional.of(gvar.metrics(glyf, position)));
-InstanceMetrics result = metrics.metrics(face.ownMetrics(source).orElseThrow(), source);
+InstanceMetrics metrics = bold.metrics(varied).orElseThrow(); // does not read the glyph again
 ```
 
 Every metric has exactly one source, so nothing is adjusted twice.
@@ -480,13 +480,22 @@ The [specification](https://learn.microsoft.com/en-us/typography/opentype/spec/h
 - All points count for the smallest coordinate, including control points off the curve, because this is how [`glyf`](https://learn.microsoft.com/en-us/typography/opentype/spec/glyf) defines bounds. The bearing can therefore be less than the distance to the ink. `outline.bounds()` has the bounds of the curves.
 - Only the final difference to the default value is rounded, with the same rules and limits as for [`HVAR`](#horizontal-metrics).
 - A glyph without any points has no smallest coordinate. Its advance width can vary, and its bearing only changes with the origin.
-- If a component has the flag `USE_MY_METRICS`, the library takes both metrics from that component, including its `HVAR` adjustments. The caller selects it with `metricsGlyphId()`, which follows the last flagged component at each level of nesting. The component's placement and the parent glyph's phantom points have no effect on the inherited values.
+- If a component has the flag `USE_MY_METRICS`, the library takes both metrics from that component, including its `HVAR` adjustments. `metricsGlyphId()` tells which one it is. It follows the last flagged component at each level of nesting. The component's placement and the parent glyph's phantom points have no effect on the inherited values.
 - The choice can affect spacing. In the tested version of Segoe UI Variable at weight 300 and default optical size, `ᶃ` (U+1D83) inherits an advance of 1,147 font units from `g`. Its own advance with `HVAR` is 1,400. HarfBuzz uses 1,400 with that table and 1,147 when deriving the advance from `gvar`. The library uses 1,147 in both cases. Use the whole outline's ink bounds for overhangs.
 - If the declared bounds are wrong, the bearing in `hmtx` does not fit the outline. It stays as it is at the default position, but fits the outline at all others.
 - If the variations of a component are malformed or exceed the [limits](#outlines-of-composite-glyphs), only the bearing is affected. Data in `HVAR` makes reading the glyph unnecessary.
 - At the default position, the metrics are always those in `hmtx`, and no variations are read.
-- Outlines keep their coordinates and do not move with the origin. The specification requires the origin of every glyph in a variable font to be at 0 by default, and none of the real fonts tested so far moves it. In a font that does, outlines would have to be shifted, which the library does not do.
 - `rightSideBearingDelta()` still only comes from `HVAR`. Vertical metrics are not supported.
+
+#### Moved origins
+
+Advances, bearings and positions on a line count from the origin of a glyph, which is the first phantom point. If variations move it by some distance, `FontInstance.outline` moves the whole outline by the same distance in the opposite direction, so the origin is at 0 again. None of the real fonts tested so far moves an origin, but the format allows it.
+
+- The deltas in `gvar` always determine the distance, even if `HVAR` provides the metrics. It is not rounded.
+- With `USE_MY_METRICS`, the origin is that of the component that provides the metrics, without its placement. The origins of all other components, and that of the composite glyph itself, have no effect.
+- Advances, bearings, kerning and mark anchors already refer to the moved origin, so they are not corrected again.
+- The specification requires origins of variable fonts to be at 0 by default. If the left side bearing in `hmtx` does not fit the outline, only the change counts, so the outline does not jump next to the default instance. HarfBuzz moves such an outline by the whole distance.
+- If the origin belongs to a component without contours whose variations are malformed, the outline of the other components stays available. The origin and the metrics are then those of the default instance, and the metrics report the problem.
 
 ### Normalization
 
@@ -582,8 +591,9 @@ FontInstance used = mixed.runs().getLast().font().instance();
 - Font selection, character mapping, substitutions and lookup selection stay the same at all axis values.
 - Within a line, a face has only one instance. If the fallback also offers the face of the primary font, its glyphs use the instance of the primary font. For another weight of the same font in one text, lay out separate lines.
 - Lines do not store anything in the face or its instances, so you can lay out lines with several instances of the same face in any order.
-- If the font cannot adjust [an advance width](#horizontal-metrics) or [a position](#kerning-and-marks), the line uses the default value. The outlines still follow the axes. A glyph that is malformed at the selected settings causes a `FontFormatException`, although it can be fine at others.
-- Faces with TrueType outlines that vary (`gvar`) and those with an `OutlineProvider` only have the default instance. [`instance`](#other-instances) already fails for other settings, before there is a line.
+- If the font cannot adjust [an advance width](#horizontal-metrics) or [a position](#kerning-and-marks), the line uses the default value. The outlines still follow the axes. If variations [move the origin](#moved-origins) of a TrueType glyph, its outline is placed accordingly. A glyph that is malformed at the selected settings causes a `FontFormatException`, although it can be fine at others.
+- Faces with a malformed `gvar` header and those with an `OutlineProvider` only have the default instance. [`instance`](#other-instances) rejects other settings before layout begins.
+- Color layers of TrueType glyphs follow the instance as well, each with its own outline.
 
 ### Kerning
 
@@ -921,7 +931,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 | Layer with palette entry `0xFFFF` (`ColorLayer.FOREGROUND`) | Foreground of `GlyphColors` |
 | Any other layer | Entry of the selected palette, regardless of the foreground |
 
-- Layers replace the outline of the glyph, which can have an unrelated shape or none at all. They share its origin and scale. Their own advance widths are ignored, and so are any color layers that the glyph of a layer has itself.
+- Layers replace the outline of the glyph, which can have an unrelated shape or none at all. They share its origin and scale. In an instance of a variable font, each layer varies like any other glyph. Their own advance widths are ignored, and so are any color layers that the glyph of a layer has itself.
 - Glyphs come in the order of the text, and the layers of each one from bottom to top. A `LayerMask` contains the layer, its placed mask and the resolved color. The coverage does not include the alpha of the color.
 - To composite on your own, multiply the alpha of the color by the coverage and put the result over the pixels so far. All colors, including those in `ColorImage`, are sRGB with straight alpha, which means that red, green and blue are not multiplied by it. `ColorImage` blends sRGB values directly, without gamma correction. `fill` sets a background first, and anything outside of the image is clipped.
 - `colorInkBounds()` covers all layers, while `inkBounds()` covers the outlines of the glyphs themselves. Transparent layers count too, so the bounds do not depend on the colors.
@@ -933,7 +943,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
-For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. TrueType fonts with `gvar` and fonts with version 2 of `avar` are only available at their default settings, although the library can already [apply](#variations-of-truetype-outlines) the former table to single glyphs and their metrics.
+For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. Fonts with version 2 of `avar` are only available at their default settings. In the viewer, this also applies to TrueType fonts with `gvar`.
 
 There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are read again for every occurrence of a glyph, and the length of the text is not limited.
 
@@ -987,7 +997,7 @@ The viewer checks the format of each face inside the file. The library reads Tru
 
 ### Variations in the viewer
 
-Open a variable CFF2 font. In both modes, each axis has a slider and a number field under `Variations`, with its name, tag and range. As you drag, the viewer updates the pixels, outlines, bounds, advances and labels using [`FontFace.instance`](#other-instances). This includes the control points of a single glyph, and the kerning and marks of a [line](#lines-in-the-viewer).
+Open a variable CFF2 font. The controls do not support TrueType outlines that vary yet, although [`FontFace.instance`](#other-instances) does. In both modes, each axis has a slider and a number field under `Variations`, with its name, tag and range. As you drag, the viewer updates the pixels, outlines, bounds, advances and labels using [`FontFace.instance`](#other-instances). This includes the control points of a single glyph, and the kerning and marks of a [line](#lines-in-the-viewer).
 
 - If the font has named instances, the drop-down lists them and adds `Default` if none of them has the default values. It shows `Custom` for values without a name. The viewer limits each value to the range of its axis.
 - `Reset` next to an axis restores its default, and `Reset` next to `Variations` does the same for all axes. The one next to `Rendering` includes the axes of all fonts, too.
@@ -1134,7 +1144,7 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 ```
 
 - Generated fonts have up to three axes, all sizes of deltas and map entries, both formats of maps, maps that are too short, missing maps, and glyphs without a delta set. Installed fonts, or those in `comparisonFonts`, are compared at the ends of each axis, at all named instances and at random settings. The script also compiles the tables from XML dumps in the fontTools test suite, some of which have data for side bearings.
-- For TrueType fonts, only the table is compared, because the library does not support their other instances. `GvarMetricsComparisonTest` compares the resulting metrics.
+- For TrueType fonts, only the table is compared, because their instances also derive metrics from `gvar`. `GvarMetricsComparisonTest` compares the resulting metrics.
 - fontTools receives the normalized coordinates from the library and does not round metrics. The script rounds them with exact fractions, as described above.
 
 `GvarComparisonTest` compares the decoded [variations of TrueType outlines](#variations-of-truetype-outlines) with fontTools. It checks the header counts and offset format, the start, peak and end of every region, the number of points including phantom points, the point numbers and values of all explicit deltas, and the [inferred deltas](#inferred-deltas) of all other points. Everything has to be identical.
@@ -1172,8 +1182,9 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 - Both references read copies with nothing but outlines and metrics, a character for each glyph, and axes from -1 to 1.
 - For fontTools, both metrics may differ by 10<sup>-9</sup> units before rounding, and have to be identical afterward. The output has the largest difference.
 - The glyph set of fontTools calculates the phantom points. It rounds the smallest coordinate before it subtracts the origin, so its bearing can differ by a unit, and it measures composite glyphs with the components of the default instance. The script therefore measures the varied outline itself. For simple glyphs, the test makes sure that rounding twice explains the bearing of the glyph set. The glyph set also ignores USE_MY_METRICS, so the script selects the component.
+- `FontFace.instance` has to provide the same metrics, and outlines that only differ by the [moved origin](#moved-origins).
 - HarfBuzz follows USE_MY_METRICS on its own if it derives the advance width from `gvar`, which makes this an independent check. It uses the entries of the composite glyph itself in `hmtx` and `HVAR`, so the test uses the same ones for comparison. The library uses those of the component, as [above](#comparison-with-harfbuzz).
-- HarfBuzz does not output left side bearings. The test compares the distance from the origin to the left edge of the whole outline instead, which HarfBuzz rounds down. This is the bearing, unless the origin belongs to a component. Outlines without an area have no bounds in HarfBuzz and are left out.
+- HarfBuzz does not output left side bearings. The test compares the distance from the origin to the left edge of the whole outline instead, which HarfBuzz rounds down. This also checks that the outlines of an instance follow moved origins. This is the bearing, unless the origin belongs to a component. Outlines without an area have no bounds in HarfBuzz and are left out.
 - HarfBuzz calculates in single precision. It may only differ where this decides a tie, and the output has the number of these cases.
 - If the start, peak and end of an axis are out of order, the specification ignores this axis. HarfBuzz ignores the whole region instead if the coordinate of the axis is 0. Generated fonts, which have such regions, are therefore compared with HarfBuzz only at the default position and where no coordinate is 0. fontTools covers the others.
 - If `gvar` has fewer glyphs than the font, which the specification does not allow, HarfBuzz reads unrelated data for the others. The copies have a complete table, while the library reads the original one.
@@ -1196,9 +1207,12 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 .\gradlew.bat comparisonTest --tests "*VariableLine*" "-PcomparisonFonts=C:/My Fonts"
 ```
 
-- It uses the variable CFF2 fonts among those that are installed or in `comparisonFonts`. HarfBuzz reads the original files and gets the values of the axes, so this also covers the coordinates. All glyphs, advances and offsets have to be identical, with kerning, standard ligatures and stacked marks.
+- It uses the variable fonts with TrueType or CFF2 outlines among those that are installed or in `comparisonFonts`. Those with TrueType outlines and `HVAR` are also compared without this table, so that the advances follow from `gvar`. HarfBuzz reads the original files and gets the values of the axes, so this also covers the coordinates. All glyphs, advances and offsets have to be identical, with kerning, standard ligatures and stacked marks. The only exceptions are advances that a component provides, which HarfBuzz does not use together with `HVAR`. The test calculates this difference from the font.
+- For TrueType outlines, the bounds of every glyph around its origin have to match the extents from HarfBuzz, which rounds them outwards. The tolerance is 1/64 of a font unit, because HarfBuzz can round the position on an axis to a neighboring 2.14 number.
 - The positions are the ends of each axis, named instances and random settings. The output has the number of glyphs that differ from the default instance.
-- Fonts with Latin letters but no Chinese characters also form lines with a fallback that has them, each at its own settings, in which the runs of both alternate. Without such a pair of fonts, this test is skipped. HarfBuzz shapes each run on its own. The test adds up their widths and compares the origins, the advance width and the ink bounds of the whole line.
+- Fonts with Latin letters but no Chinese characters also form lines with a fallback that has them, each at its own settings, in which the runs of both alternate. Without such a pair of fonts, this test is skipped. HarfBuzz shapes each run on its own. The test adds up their widths and compares the origins, the advance width and the ink bounds of the whole line. Another test does the same with one TrueType and one CFF2 font in a line, in either order. It is skipped without fonts of both formats.
+
+`GvarLineComparisonTest` does the same with generated TrueType fonts. Most of their glyphs move their origins, many are composite with metrics of a component, and advances, kerning, ligatures and marks vary at the same time. Half of the fonts have an `HVAR` table that contradicts the outlines. Other lines alternate between two such fonts, each at its own position. Glyphs, advances, offsets and bounds are compared with HarfBuzz. The test needs neither fonts nor fontTools, and `--tests "*GvarLine*"` runs it on its own.
 
 `CffRasterizerComparisonTest` renders the glyphs of the CFF and CFF2 fonts among them twice with this library, once with the original cubic curves and once with quadratic ones. `QuadraticApproximation` creates these with an error of at most 1/65536 em, and is not used for anything else. The test uses up to 2,000 glyphs of each face, the same settings for both, and no other renderer. Coverage may differ by up to one row or column of the 8×8 samples in a pixel, in less than 1% of all pixels. `CubicApproximationTest` does the same with generated curves and needs neither fonts nor fontTools.
 

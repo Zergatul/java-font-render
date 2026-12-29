@@ -1,5 +1,6 @@
 package com.zergatul.font.ttf;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -15,35 +16,42 @@ final class FontInstance {
 
     private final FontFace face;
     private final NormalizedCoordinates coordinates;
-    private final Optional<CharStringTable> charStrings; // unless the outlines are those of the face itself
+    // At most one of them is present, and none if the outlines are those of the face itself.
+    private final Optional<CharStringTable> charStrings;
+    private final Optional<GvarMetrics> trueType;
     private final Optional<MetricVariations> metricVariations; // unless the metrics are those of the face itself
     private final GposVariations gposVariations;
 
     private FontInstance(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
-                         Optional<MetricVariations> metricVariations, GposVariations gposVariations) {
+                         Optional<GvarMetrics> trueType, Optional<MetricVariations> metricVariations,
+                         GposVariations gposVariations) {
         this.face = face;
         this.coordinates = coordinates;
         this.charStrings = charStrings;
+        this.trueType = trueType;
         this.metricVariations = metricVariations;
         this.gposVariations = gposVariations;
     }
 
     /** Creates the default instance, where everything comes from the face. */
     static FontInstance ofDefault(FontFace face, NormalizedCoordinates coordinates) {
-        return new FontInstance(face, coordinates, Optional.empty(), Optional.empty(), GposVariations.NONE);
+        return new FontInstance(
+                face, coordinates, Optional.empty(), Optional.empty(), Optional.empty(), GposVariations.NONE);
     }
 
     /**
      * Creates another instance.
      *
-     * @param charStrings    outlines at this position, or empty if they do not vary
-     * @param hvar           adjustments of the metrics, or empty if the font has no usable ones
-     * @param gposVariations adjustments of the values in {@code GPOS} at this position
+     * @param charStrings      CFF2 outlines at this position, or empty if they do not vary
+     * @param trueType         TrueType outlines at this position, or empty if they do not vary
+     * @param metricVariations metrics at this position, which derive missing ones from the same TrueType outlines
+     * @param gposVariations   adjustments of the values in {@code GPOS} at this position
      */
     static FontInstance of(FontFace face, NormalizedCoordinates coordinates, Optional<CharStringTable> charStrings,
-                           Optional<HvarTable> hvar, GposVariations gposVariations) throws FontFormatException {
-        return new FontInstance(face, coordinates, charStrings, Optional.of(MetricVariations.of(
-                coordinates, hvar, face.advanceVariationProblem(), Optional.empty())), gposVariations);
+                           Optional<GvarMetrics> trueType, MetricVariations metricVariations,
+                           GposVariations gposVariations) {
+        return new FontInstance(
+                face, coordinates, charStrings, trueType, Optional.of(metricVariations), gposVariations);
     }
 
     FontFace face() {
@@ -59,12 +67,43 @@ final class FontInstance {
      * Returns the outline of a glyph in font units. It is of the same kind as that of {@link FontFace#outline}, and is
      * created on every request.
      *
-     * @throws FontFormatException       if the glyph is malformed, which can depend on the position
+     * <p>The coordinates are relative to the origin of the glyph. If variations of a TrueType glyph move this origin,
+     * the outline is already corrected, see {@link GvarMetrics}.
+     *
+     * @throws FontFormatException       if the glyph or its variations are malformed, which can depend on the position
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     FaceOutline outline(int glyphId) throws FontFormatException {
+        return outline(glyphId, Optional.empty());
+    }
+
+    /**
+     * Returns the same as {@link #outline(int)}.
+     *
+     * @param budget limits the work for TrueType variations of several outlines together, or empty for the usual limit
+     */
+    FaceOutline outline(int glyphId, Optional<VariationBudget> budget) throws FontFormatException {
+        if (trueType.isPresent()) {
+            return trueType.get().outline(glyphId, budget);
+        }
         return charStrings.isPresent()
                 ? CffGlyphOutline.read(charStrings.get(), glyphId, face.unitsPerEm()) : face.outline(glyphId);
+    }
+
+    /** Returns the same layers as {@link FontFace#colorGlyph(int)} with their outlines in this instance. */
+    ColorGlyph colorGlyph(int glyphId) {
+        return colorGlyph(glyphId, null);
+    }
+
+    /** Returns the same as {@link #colorGlyph(int)}, given the outline of the glyph itself if it is already known. */
+    ColorGlyph colorGlyph(int glyphId, FaceOutline outline) {
+        return new ColorGlyph(this, glyphId, face.colorLayers(glyphId), outline);
+    }
+
+    /** Returns the same as {@link FontFace#textGlyph} with the outline in this instance. */
+    ColorGlyph textGlyph(int glyphId, FaceOutline outline) {
+        Objects.checkIndex(glyphId, face.numGlyphs());
+        return new ColorGlyph(this, glyphId, List.of(), outline);
     }
 
     /**
@@ -82,17 +121,21 @@ final class FontInstance {
      */
     Optional<InstanceMetrics> metrics(int glyphId) throws FontFormatException {
         Objects.checkIndex(glyphId, face.numGlyphs());
-        return face.hasMetrics() ? ownMetrics(face.metricsGlyphId(glyphId)) : Optional.empty();
+        if (!face.hasMetrics()) {
+            return Optional.empty();
+        }
+        int metricsGlyphId = face.metricsGlyphId(glyphId); // the same at every position
+        return face.ownMetrics(metricsGlyphId).map(defaults -> metricVariations.isPresent()
+                ? metricVariations.get().metrics(defaults, metricsGlyphId) : InstanceMetrics.ofDefault(defaults));
     }
 
-    /** Returns the same as {@link #metrics(int)} for an outline of this instance that is already known. */
+    /**
+     * Returns the same as {@link #metrics(int)} for an outline of this instance that is already known. This avoids
+     * reading a TrueType glyph again to derive its metrics.
+     */
     Optional<InstanceMetrics> metrics(FaceOutline outline) {
-        return ownMetrics(outline.metricsGlyphId());
-    }
-
-    private Optional<InstanceMetrics> ownMetrics(int glyphId) {
-        return face.ownMetrics(glyphId).map(defaults -> metricVariations.isPresent()
-                ? metricVariations.get().metrics(defaults, glyphId) : InstanceMetrics.ofDefault(defaults));
+        return face.ownMetrics(outline.metricsGlyphId()).map(defaults -> metricVariations.isPresent()
+                ? metricVariations.get().metrics(defaults, outline) : InstanceMetrics.ofDefault(defaults));
     }
 
     /**

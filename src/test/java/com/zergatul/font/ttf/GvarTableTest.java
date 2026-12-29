@@ -398,21 +398,25 @@ class GvarTableTest {
         assertTrue(accepted > 1000 && accepted < 50_000, accepted + " were accepted");
     }
 
-    /** The table is not used yet, and the default instance does not need it at all. */
+    /** Whether the table is valid or not, the default instance does not need it. Others do, see {@link GvarFaceTest}. */
     @Test
-    void facesOnlyHaveTheDefaultInstance() throws FontFormatException {
+    void theDefaultInstanceNeverNeedsTheTable() throws FontFormatException {
         Map<String, byte[]> tables = FontFaceTest.trueType();
         tables.put("fvar", FvarTableTest.table(false, List.of(new Axis("wght", 100, 400, 900, 0, 256))));
         FontFace fixed = FontFaceTest.face(tables);
         byte[] valid = table(1, false, new double[0][],
                 glyph(ALL, new Tuple(EMBEDDED_PEAK, new double[] { 1 }, SAME)));
-        for (byte[] gvar : List.of(valid, new byte[0], Arrays.copyOf(valid, 21), changed(valid, 4, 9))) {
+        for (byte[] gvar : List.of(new byte[0], Arrays.copyOf(valid, 21), changed(valid, 4, 9), valid)) {
             tables.put(GvarTable.TAG, gvar);
             FontFace face = FontFaceTest.face(tables);
             assertEquals(fixed.outline(2).bounds(), face.outline(2).bounds());
             assertSame(face.defaultInstance(), face.instance(VariationSettings.DEFAULT));
-            assertError("variations of TrueType outlines ('gvar') are not supported",
-                    () -> face.instance(VariationSettings.DEFAULT.with("wght", 900)));
+            VariationSettings bold = VariationSettings.DEFAULT.with("wght", 900);
+            if (gvar == valid) {
+                assertFalse(face.instance(bold).coordinates().isDefault());
+            } else {
+                assertError("table 'gvar'", () -> face.instance(bold));
+            }
         }
     }
 

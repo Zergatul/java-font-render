@@ -16,6 +16,9 @@ import java.util.Optional;
  *
  * <p>Components can only be attached to points of contours. The phantom points numbered after them depend on
  * metrics and are not supported.
+ *
+ * <p>Variations can also move the phantom points of the glyph that provides the metrics. The outline does not follow
+ * them, but they are a part of the result, because everything they depend on has already been read here.
  */
 final class OutlineResolver {
 
@@ -32,6 +35,25 @@ final class OutlineResolver {
         /** Returns empty at the default position, where no delta arrays are needed. */
         Optional<GlyphDeltas> deltas(int glyphId, Glyph glyph) throws FontFormatException;
     }
+
+    /**
+     * A complete outline.
+     *
+     * @param outline points as they are stored and varied, regardless of the origin
+     * @param metrics adjustments of the metrics that apply to it. They are empty at the default position, and also if
+     *                the glyph that provides them has no contours and either nothing else is in the outline, or its
+     *                variations are malformed. The outline does not depend on the variations of such a glyph.
+     */
+    record Resolved(GlyphOutline outline, Optional<GvarMetrics.Deltas> metrics) {}
+
+    /**
+     * Glyph that provides the metrics of what has been appended.
+     *
+     * @param deltas  those that have been read for it, or empty if there are none or it has no contours
+     * @param minimum smallest x coordinate of its own outline, before it is placed as a component. This is only known
+     *                together with the deltas, and infinite if there are no points.
+     */
+    private record MetricsGlyph(int glyphId, Glyph glyph, Optional<GlyphDeltas> deltas, double minimum) {}
 
     private final GlyfTable glyf;
     private final DeltaSource source;
@@ -59,7 +81,7 @@ final class OutlineResolver {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     static GlyphOutline resolve(GlyfTable glyf, int glyphId) throws FontFormatException {
-        return resolve(glyf, glyphId, glyf.glyph(glyphId), (_, _) -> Optional.empty());
+        return resolve(glyf, glyphId, glyf.glyph(glyphId), (_, _) -> Optional.empty()).outline;
     }
 
     /**
@@ -68,33 +90,64 @@ final class OutlineResolver {
      * @param glyph  description of this glyph
      * @param source deltas for this glyph and all others, which are requested again for every reference to them
      */
-    static GlyphOutline resolve(GlyfTable glyf, int glyphId, Glyph glyph, DeltaSource source)
-            throws FontFormatException {
+    static Resolved resolve(GlyfTable glyf, int glyphId, Glyph glyph, DeltaSource source) throws FontFormatException {
         OutlineResolver resolver = new OutlineResolver(glyf, source);
-        int metricsGlyphId = resolver.append(glyphId, glyph);
-        return new GlyphOutline(
-                Arrays.copyOf(resolver.contourEnds, resolver.contourCount),
-                Arrays.copyOf(resolver.onCurve, resolver.pointCount),
-                Arrays.copyOf(resolver.xs, resolver.pointCount),
-                Arrays.copyOf(resolver.ys, resolver.pointCount),
-                resolver.overlap, metricsGlyphId, resolver.componentCount);
+        MetricsGlyph metrics = resolver.append(glyphId, glyph);
+        GlyphOutline outline = resolver.finish(metrics.glyphId);
+        return new Resolved(outline, resolver.metricDeltas(metrics)
+                .map(deltas -> GvarMetrics.Deltas.of(metrics.glyph, deltas, metrics.minimum)));
     }
 
-    /** Appends the outline of a glyph and returns the ID of the glyph that provides its metrics. */
-    private int append(int glyphId, Glyph glyph) throws FontFormatException {
+    /** The resolver is used once. A simple glyph already has arrays of exactly the right size. */
+    private GlyphOutline finish(int metricsGlyphId) {
+        if (contourEnds.length != contourCount) {
+            contourEnds = Arrays.copyOf(contourEnds, contourCount);
+        }
+        if (xs.length != pointCount) {
+            onCurve = Arrays.copyOf(onCurve, pointCount);
+            xs = Arrays.copyOf(xs, pointCount);
+            ys = Arrays.copyOf(ys, pointCount);
+        }
+        return new GlyphOutline(contourEnds, onCurve, xs, ys, overlap, metricsGlyphId, componentCount);
+    }
+
+    /**
+     * Returns the deltas of the glyph that provides the metrics. Those of a glyph without contours have been skipped,
+     * but contours of other components still need its origin. If they are malformed, only this origin is unknown.
+     */
+    private Optional<GlyphDeltas> metricDeltas(MetricsGlyph metrics) {
+        if (metrics.deltas.isPresent() || pointCount == 0) {
+            return metrics.deltas;
+        }
+        try {
+            return source.deltas(metrics.glyphId, metrics.glyph);
+        } catch (FontFormatException _) {
+            return Optional.empty();
+        }
+    }
+
+    /** Appends the outline of a glyph and returns the glyph that provides its metrics. */
+    private MetricsGlyph append(int glyphId, Glyph glyph) throws FontFormatException {
         return switch (glyph) {
-            case Glyph.Empty _ -> glyphId;
-            case SimpleGlyph simple -> {
-                if (simple.contourCount() > 0) {
-                    appendContours(glyphId, simple);
-                }
-                yield glyphId;
-            }
+            case SimpleGlyph simple when simple.contourCount() > 0 -> appendContours(glyphId, simple);
             case CompositeGlyph composite -> appendComponents(glyphId, composite);
+            case Glyph.Empty _, SimpleGlyph _ ->
+                    new MetricsGlyph(glyphId, glyph, Optional.empty(), Double.POSITIVE_INFINITY);
         };
     }
 
-    private void appendContours(int glyphId, SimpleGlyph glyph) throws FontFormatException {
+    /** Returns the smallest x coordinate of the points from the given one on, if there are deltas that need it. */
+    private double minimum(int firstPoint, Optional<GlyphDeltas> deltas) {
+        double minimum = Double.POSITIVE_INFINITY;
+        if (deltas.isPresent()) {
+            for (int i = firstPoint; i < pointCount; i++) {
+                minimum = Math.min(minimum, xs[i]);
+            }
+        }
+        return minimum;
+    }
+
+    private MetricsGlyph appendContours(int glyphId, SimpleGlyph glyph) throws FontFormatException {
         int firstPoint = pointCount;
         int newPointCount = firstPoint + glyph.pointCount();
         if (newPointCount > MAX_POINTS) {
@@ -127,9 +180,10 @@ final class OutlineResolver {
         }
         contourCount = newContourCount;
         overlap |= glyph.overlap();
+        return new MetricsGlyph(glyphId, glyph, deltas, minimum(firstPoint, deltas));
     }
 
-    private int appendComponents(int glyphId, CompositeGlyph glyph) throws FontFormatException {
+    private MetricsGlyph appendComponents(int glyphId, CompositeGlyph glyph) throws FontFormatException {
         // Only glyphs on the current path form a cycle. Other glyphs can be used any number of times.
         for (int i = 0; i < depth; i++) {
             if (path[i] == glyphId) {
@@ -149,19 +203,20 @@ final class OutlineResolver {
         path[depth++] = glyphId;
 
         int parentStart = pointCount;
-        int metricsGlyphId = glyphId;
+        MetricsGlyph metrics = null;
         for (int i = 0; i < glyph.components().size(); i++) {
             CompositeGlyph.Component component = glyph.components().get(i);
             int childStart = pointCount;
-            int childMetricsGlyphId = append(component.glyphId(), glyf.glyph(component.glyphId()));
+            MetricsGlyph childMetrics = append(component.glyphId(), glyf.glyph(component.glyphId()));
             place(glyphId, i, component, deltas, parentStart, childStart);
             if (component.useMyMetrics()) {
-                metricsGlyphId = childMetricsGlyphId; // The last such component wins.
+                metrics = childMetrics; // The last such component wins.
             }
         }
         overlap |= glyph.overlap();
         depth--;
-        return metricsGlyphId;
+        return metrics != null ? metrics
+                : new MetricsGlyph(glyphId, glyph, deltas, minimum(parentStart, deltas));
     }
 
     /** Transforms and moves the points of a component, which are the last ones appended. */

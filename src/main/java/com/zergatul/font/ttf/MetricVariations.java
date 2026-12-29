@@ -70,10 +70,21 @@ final class MetricVariations {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     InstanceMetrics metrics(GlyphMetrics defaults, int glyphId) {
+        return metrics(defaults, glyphId, gvar.map(metrics -> metrics.glyph(glyphId)));
+    }
+
+    /**
+     * Returns the same as {@link #metrics(GlyphMetrics, int)} for the glyph that provides the metrics of an outline.
+     * Metrics that follow from the outline are not derived again if it comes from the same {@link GvarMetrics}.
+     */
+    InstanceMetrics metrics(GlyphMetrics defaults, FaceOutline outline) {
+        return metrics(defaults, outline.metricsGlyphId(), gvar.map(metrics -> metrics.glyph(outline)));
+    }
+
+    private InstanceMetrics metrics(GlyphMetrics defaults, int glyphId, Optional<GvarMetrics.GlyphSource> glyph) {
         if (coordinates.isDefault()) {
             return InstanceMetrics.ofDefault(defaults);
         }
-        Optional<GvarMetrics.GlyphSource> glyph = gvar.map(metrics -> metrics.glyph(glyphId));
         Adjusted advanceWidth = adjust(defaults.advanceWidth(), 0, 0xFFFF, hvarProblem,
                 () -> hvar.isEmpty() ? OptionalDouble.empty()
                         : OptionalDouble.of(hvar.get().advanceWidthDelta(glyphId, scalars.orElseThrow())),

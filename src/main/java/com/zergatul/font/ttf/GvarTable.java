@@ -181,13 +181,26 @@ final class GvarTable {
         if (coordinates.isDefault()) {
             return glyf.outline(glyphId);
         }
+        return resolve(glyf, glyphId, coordinates, Optional.empty()).outline();
+    }
+
+    /**
+     * Returns the same as {@link #outline(GlyfTable, int, NormalizedCoordinates)} together with the adjustments of its
+     * metrics.
+     *
+     * @param coordinates not the default position, where nothing is adjusted
+     * @param shared      budget for several outlines, which also applies to glyphs without components. If it is empty,
+     *                    only a composite glyph is limited.
+     */
+    OutlineResolver.Resolved resolve(GlyfTable glyf, int glyphId, NormalizedCoordinates coordinates,
+                                     Optional<VariationBudget> shared) throws FontFormatException {
         Glyph glyph = glyf.glyph(glyphId);
-        if (!(glyph instanceof CompositeGlyph composite)) {
-            return outline(glyphId, glyph, coordinates);
-        }
-        VariationBudget budget = VariationBudget.composite(glyphId);
-        return OutlineResolver.resolve(glyf, glyphId, composite,
+        VariationBudget budget = shared.orElseGet(() -> glyph instanceof CompositeGlyph
+                ? VariationBudget.composite(glyphId) : VariationBudget.unlimited());
+        OutlineResolver.Resolved resolved = OutlineResolver.resolve(glyf, glyphId, glyph,
                 (childId, child) -> Optional.of(variedDeltas(childId, child, coordinates, budget)));
+        budget.use(0); // The resolver ignores problems of a glyph that only provides the origin, but not the limit.
+        return resolved;
     }
 
     /**

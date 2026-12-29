@@ -393,8 +393,9 @@ class FontInstanceTest {
 
     // Other outlines
 
+    /** See {@link GvarFaceTest} for usable variations. */
     @Test
-    void variationsOfTrueTypeOutlinesAreNotSupported() throws FontFormatException {
+    void trueTypeOutlinesOnlyVaryWithATable() throws FontFormatException {
         Map<String, byte[]> tables = FontFaceTest.trueType();
         tables.put("fvar", FvarTableTest.table(false, List.of(WEIGHT)));
         FontFace fixed = FontFaceTest.face(tables);
@@ -402,7 +403,7 @@ class FontInstanceTest {
 
         tables.put("gvar", new byte[1]);
         FontFace face = FontFaceTest.face(tables);
-        assertError("variations of TrueType outlines ('gvar') are not supported", face, BOLD);
+        assertError("table 'gvar'", face, BOLD);
         FontInstance instance = face.instance(VariationSettings.DEFAULT);
         assertInstanceOf(GlyphOutline.class, instance.outline(2));
         assertEquals(path(fixed.outline(2)), path(instance.outline(2)));
@@ -439,7 +440,7 @@ class FontInstanceTest {
         Map<String, byte[]> trueType = FontFaceTest.trueType();
         assertFalse(FontFaceTest.face(trueType).hasVaryingOutlines());
         trueType.put("gvar", new byte[1]);
-        assertTrue(FontFaceTest.face(trueType).hasVaryingOutlines()); // although they are not supported
+        assertTrue(FontFaceTest.face(trueType).hasVaryingOutlines()); // although the table is malformed
     }
 
     @Test

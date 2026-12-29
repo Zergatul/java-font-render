@@ -14,7 +14,10 @@ import java.util.function.Consumer;
  *
  * <p>Outlines of layers are read on every request, one at a time. If one of them is malformed, or if all of them
  * together are too complex, the request fails after the target has already received the ones below it. The glyph is
- * still available without colors from {@link FontFace#outline}.
+ * still available without colors from {@link FontInstance#outline}.
+ *
+ * <p>In an instance of a variable font, the outline of every layer varies on its own and is relative to its own origin.
+ * The layers themselves and their colors stay the same.
  */
 final class ColorGlyph {
 
@@ -27,7 +30,7 @@ final class ColorGlyph {
      */
     static final int MAX_COMPLEXITY = 1 << 20;
 
-    private final FontFace face;
+    private final FontInstance instance;
     private final boolean colored;
     private final List<ColorLayer> layers;
     private final FaceOutline ownOutline; // null if it is not known yet, or not used
@@ -36,8 +39,8 @@ final class ColorGlyph {
      * @param layers     color layers, or an empty list if the glyph has none or should not use them
      * @param ownOutline outline of the glyph itself if it has already been read, or null
      */
-    ColorGlyph(FontFace face, int glyphId, List<ColorLayer> layers, FaceOutline ownOutline) {
-        this.face = face;
+    ColorGlyph(FontInstance instance, int glyphId, List<ColorLayer> layers, FaceOutline ownOutline) {
+        this.instance = instance;
         colored = !layers.isEmpty();
         this.layers = colored ? layers : List.of(new ColorLayer(glyphId, ColorLayer.FOREGROUND));
         this.ownOutline = colored ? null : ownOutline;
@@ -45,7 +48,7 @@ final class ColorGlyph {
 
     /** Returns the font of the glyph and its layers. */
     FontFace face() {
-        return face;
+        return instance.face();
     }
 
     /** Tells whether the glyph is drawn from color layers. All of them can still use the foreground color. */
@@ -67,6 +70,7 @@ final class ColorGlyph {
         if (layer.usesForeground()) {
             return colors.foreground();
         }
+        FontFace face = instance.face();
         CpalTable palettes = face.palettes().orElseThrow(); // Without them, there are no such layers.
         int palette = colors.palettes().paletteIndex(face);
         if (palette < 0 || palette >= palettes.paletteCount()) {
@@ -85,8 +89,8 @@ final class ColorGlyph {
     /**
      * Reads the outlines of all layers and passes them to the target from bottom to top, including empty ones.
      *
-     * @throws FontFormatException if a layer is malformed, or if the layers exceed {@link #MAX_LAYERS} or
-     *                             {@link #MAX_COMPLEXITY}
+     * @throws FontFormatException if a layer is malformed, or if the layers exceed {@link #MAX_LAYERS},
+     *                             {@link #MAX_COMPLEXITY} or the {@link VariationBudget} for all of them together
      */
     void readOutlines(BiConsumer<ColorLayer, FaceOutline> target) throws FontFormatException {
         if (ownOutline != null) {
@@ -97,8 +101,9 @@ final class ColorGlyph {
             throw new FontFormatException("color glyph has more than " + MAX_LAYERS + " layers");
         }
         long complexity = 0;
+        Optional<VariationBudget> budget = Optional.of(VariationBudget.layers());
         for (ColorLayer layer : layers) {
-            FaceOutline outline = face.outline(layer.glyphId());
+            FaceOutline outline = instance.outline(layer.glyphId(), budget);
             complexity += complexity(outline);
             if (complexity > MAX_COMPLEXITY) {
                 throw new FontFormatException("layers of color glyph are too complex");

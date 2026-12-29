@@ -43,6 +43,7 @@ final class KerningDiff {
     }
 
     private final HmtxTable hmtx;
+    private final TableDirectory font;
     private final Optional<GdefTable> gdef;
 
     /** Reads the tables that explain the differences in advance widths. */
@@ -50,6 +51,7 @@ final class KerningDiff {
         FontReader profile = font.open(MaxpTable.TAG);
         MaxpTable maxp = font.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
         hmtx = HmtxTable.read(font.open(HmtxTable.TAG), HheaTable.read(font.open(HheaTable.TAG)), maxp);
+        this.font = font;
         gdef = font.find(GdefTable.TAG).isPresent()
                 ? Optional.of(GdefTable.read(font.open(GdefTable.TAG)))
                 : Optional.empty();
@@ -60,7 +62,8 @@ final class KerningDiff {
      *
      * @param trace kerning of the line, which is listed next to the affected glyphs
      */
-    String compare(String text, TextLine line, List<PairAdjustment> trace, List<HbShape.Glyph> reference) {
+    String compare(String text, TextLine line, List<PairAdjustment> trace, List<HbShape.Glyph> reference)
+            throws FontFormatException {
         boolean legacy = line.kerning() == Kerning.LEGACY;
         List<Values> actual = new ArrayList<>();
         long end = 0;
@@ -141,7 +144,7 @@ final class KerningDiff {
     }
 
     /** Returns the advance that HarfBuzz should have if the adjustments are the same. */
-    private long expectedAdvance(LineGlyph glyph) {
+    private long expectedAdvance(LineGlyph glyph) throws FontFormatException {
         if (glyph.run().marks() != MarkPositioning.NONE && glyph.isZeroWidthMark()) {
             return glyph.advance(); // supposed to be 0 as well
         }
@@ -149,8 +152,19 @@ final class KerningDiff {
                 && gdef.get().classOf(glyph.glyphId()) == GdefTable.MARK) {
             return 0;
         }
-        return glyph.outline().metricsGlyphId() == glyph.glyphId()
-                ? glyph.advance()
-                : hmtx.metrics(glyph.glyphId()).advanceWidth() + glyph.advance() - glyph.advanceWidth();
+        if (glyph.outline().metricsGlyphId() == glyph.glyphId()) {
+            return glyph.advance();
+        }
+        // HarfBuzz only takes the advance width from a component if it derives this width from the outline.
+        NormalizedCoordinates coordinates = glyph.font().instance().coordinates();
+        long delta = 0;
+        if (!coordinates.isDefault() && font.find(HvarTable.TAG).isPresent()) {
+            HvarTable hvar = HvarTable.read(font.open(HvarTable.TAG), coordinates.axisCount());
+            delta = Math.round(hvar.advanceWidthDelta(glyph.glyphId(), hvar.scalars(coordinates)));
+        } else if (!coordinates.isDefault() && font.find(GvarTable.TAG).isPresent()) {
+            return glyph.advance();
+        }
+        long own = Math.max(0, hmtx.metrics(glyph.glyphId()).advanceWidth() + delta);
+        return own + glyph.advance() - glyph.advanceWidth();
     }
 }

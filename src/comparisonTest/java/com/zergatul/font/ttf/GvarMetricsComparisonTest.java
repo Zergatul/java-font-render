@@ -448,6 +448,7 @@ class GvarMetricsComparisonTest {
         int source = outline.metricsGlyphId();
         GvarMetrics.GlyphSource deltas = font.gvar.metrics(font.glyf, coordinates).glyph(source);
         GlyphMetrics defaults = font.defaults(source);
+        GlyphOutline placed = compareInstance(outline, font, coordinates, glyphId, name);
         InstanceMetrics metrics = font.metrics(coordinates, false).metrics(defaults, source);
         assertUsable(metrics, name);
         if (coordinates.isDefault()) { // HarfBuzz does not follow USE_MY_METRICS here.
@@ -479,10 +480,31 @@ class GvarMetricsComparisonTest {
                 } else {
                     assertEquals(expected, derived.xb, 1 + tolerance, name);
                 }
+                // HarfBuzz also moves the outline if the origin is not at 0 by default, which the library does not.
+                int origin = ExtentsDiff.defaultOrigin(font.glyf.glyph(source), defaults);
+                assertEquals(expected, minimum(placed) - origin, tolerance, name);
                 counts.bounds++;
             }
         }
         count(font, coordinates, glyphId, source, metrics, counts);
+    }
+
+    /** Checks that the outline of the face is the same one relative to its origin, and that it knows its metrics. */
+    private static GlyphOutline compareInstance(GlyphOutline outline, Font font, NormalizedCoordinates coordinates,
+                                                int glyphId, String name) throws FontFormatException {
+        FontInstance instance = font.face.instance(coordinates);
+        GlyphOutline actual = (GlyphOutline) instance.outline(glyphId);
+        int source = outline.metricsGlyphId();
+        double origin = font.gvar.deltas(source, font.glyf.glyph(source), coordinates).leftSideX();
+        assertEquals(outline.pointCount(), actual.pointCount(), name);
+        for (int i = 0; i < outline.pointCount(); i++) {
+            assertEquals(outline.x(i) - origin, actual.x(i), name);
+            assertEquals(outline.y(i), actual.y(i), name);
+        }
+        InstanceMetrics expected = font.metrics(coordinates, true).metrics(font.defaults(source), source);
+        assertEquals(expected, instance.metrics(actual).orElseThrow(), name);
+        assertEquals(expected, instance.metrics(glyphId).orElseThrow(), name);
+        return actual;
     }
 
     /**
