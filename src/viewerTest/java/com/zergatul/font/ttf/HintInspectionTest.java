@@ -1,27 +1,29 @@
 package com.zergatul.font.ttf;
 
+import com.zergatul.font.ttf.HintComparison.Image;
+import com.zergatul.font.ttf.HintComparison.Status;
+import com.zergatul.font.ttf.HintInspector.Subject;
 import com.zergatul.font.ttf.HintedRasterizer.Mode;
 import com.zergatul.font.ttf.HintedRasterizer.Request;
 import com.zergatul.font.ttf.HintedRasterizer.Result;
 import org.junit.jupiter.api.Test;
 
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Container;
-import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Tests the texts and images of the hinting dialog, which itself needs a screen. */
+/** Tests the texts and images of the hinting window. */
 class HintInspectionTest {
 
-    private static final RenderSettings SETTINGS = new RenderSettings(10, 4, 4, 1, 0.5, 0.25);
+    private static final int PIXELS_PER_EM = 10;
+    private static final int SAMPLES = 4;
+
+    /** Rounds the height of a box to whole pixels: SVTCA[0], MDAP[1] for the points 2 and 0, and IUP[0]. */
+    private static final int[] ROUND_HEIGHT = { 0x00, 0xB1, 0, 2, 0x2F, 0x2F, 0x30 };
 
     @Test
     void describesTheInstructions() throws FontFormatException {
@@ -51,9 +53,12 @@ class HintInspectionTest {
         HintReport.FontPart part = HintReport.readFont(font);
         assertTrue(HintReport.of(part, 3).glyph().startsWith("malformed: glyph 3"));
         assertEquals("empty, without a description or instructions", HintReport.of(part, 1).glyph());
-        HintComparison comparison = HintComparison.create(font, 3, SETTINGS, 40, Optional.empty());
-        assertTrue(comparison.images().getFirst().isProblem());
-        assertTrue(comparison.images().getFirst().detail().startsWith("Cannot read the glyph: "));
+        HintComparison comparison = compare(font, 3, 40, Optional.empty());
+        assertEquals(4, comparison.images().size());
+        assertFailed(comparison.images().get(0), "Cannot read the glyph: ");
+        assertFailed(comparison.images().get(1), "Cannot hint ");
+        assertTrue(comparison.unhinted().isEmpty());
+        assertTrue(comparison.hinted().isEmpty());
     }
 
     @Test
@@ -63,8 +68,13 @@ class HintInspectionTest {
         for (String text : List.of(report.glyph(), report.prep(), report.fpgm(), report.cvt())) {
             assertEquals("The font has CFF outlines, which do not use TrueType instructions.", text);
         }
-        HintComparison comparison = HintComparison.create(font, 0, SETTINGS, 40, Optional.empty());
-        assertFalse(comparison.images().getFirst().isProblem());
+        CoverageMask mask = new CoverageMask(0, -1, 1, 1, new byte[1]);
+        HintComparison comparison = compare(font, 0, 40, Optional.of(
+                (_, _) -> new Result(mask, 6, "test", Optional.empty())));
+        assertEquals(List.of(Status.DRAWN, Status.FAILED, Status.DRAWN, Status.DRAWN), statuses(comparison));
+        assertFailed(comparison.images().get(1), "Cannot hint this font: The font has CFF outlines");
+        assertTrue(comparison.unhinted().isPresent());
+        assertTrue(comparison.hinted().isEmpty());
         assertTrue(comparison.note().contains("CFF hints"));
     }
 
@@ -83,7 +93,7 @@ class HintInspectionTest {
         ViewerFont font = open(new HintFontBuilder().box(0, 500, 500).box(100, 300, 550));
         List<Request> requests = new ArrayList<>();
         CoverageMask hinted = new CoverageMask(1, -6, 3, 6, new byte[18]);
-        HintComparison comparison = HintComparison.create(font, 1, SETTINGS, 35, Optional.of((request, mode) -> {
+        HintComparison comparison = compare(font, 1, 35, Optional.of((request, mode) -> {
             requests.add(request);
             return new Result(hinted, 6, mode.toString(),
                     mode == Mode.GRAYSCALE ? Optional.of("stack overflow") : Optional.empty());
@@ -94,25 +104,153 @@ class HintInspectionTest {
         }
         assertEquals(2, requests.size());
 
-        HintComparison.Image own = comparison.images().getFirst();
-        assertEquals(1, own.mask().left()); // without the offset
+        Image own = comparison.images().getFirst();
+        assertEquals(1, own.mask().left());
         assertEquals(-6, own.mask().top());
         assertEquals(128, own.mask().coverage()[0] & 0xFF);
         assertEquals(6, own.advance().orElseThrow());
-        assertTrue(comparison.images().get(1).detail().contains("MONOCHROME"));
-        assertFalse(comparison.images().get(1).isProblem());
-        assertTrue(comparison.images().get(2).detail().contains("stack overflow"));
-        assertTrue(comparison.images().get(2).isProblem());
+        assertTrue(comparison.images().get(2).detail().contains("MONOCHROME"));
+        assertTrue(comparison.images().get(3).detail().contains("stack overflow"));
+        assertEquals(List.of(Status.DRAWN, Status.DRAWN, Status.DRAWN, Status.WARNING), statuses(comparison));
         assertEquals(new OutlineBounds(-1, -7, 7, 1), comparison.area());
         assertEquals("", comparison.note());
-        assertEquals(-5.5, comparison.outline().orElseThrow().getBounds2D().getMinY(), 1e-9);
+        assertEquals(-5.5, comparison.unhinted().orElseThrow().path().getBounds2D().getMinY(), 1e-9);
+    }
+
+    @Test
+    void onlyHintingMakesTheJavaImagesDifferent() throws FontFormatException {
+        ViewerFont font = open(new HintFontBuilder().box(100, 300, 560).box(100, 300, 560, ROUND_HEIGHT));
+        HintInspector inspector = new HintInspector(Optional::empty);
+        for (int samples : new int[] { 1, 4, 5, 64 }) {
+            HintComparison plain = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, samples, 40));
+            assertArrayEquals(plain.images().get(0).mask().coverage(), plain.images().get(1).mask().coverage());
+
+            HintComparison rounded = inspector.compare(new Subject(font, 1, PIXELS_PER_EM, samples, 40));
+            CoverageMask unhinted = rounded.images().get(0).mask();
+            CoverageMask hinted = rounded.images().get(1).mask();
+            // 5.6 pixels high in the font, and 6 after hinting. So only the coverage of the top row depends on samples.
+            int rows = samples == 1 ? 1 : (int) Math.round(0.6 * samples);
+            assertEquals(255.0 * rows / samples, unhinted.coverage()[0] & 0xFF, 1);
+            assertEquals(6, hinted.height());
+            for (byte coverage : hinted.coverage()) {
+                assertEquals(255, coverage & 0xFF);
+            }
+            assertTrue(rounded.images().get(1).detail().contains(samples + " × " + samples + " samples"));
+            assertEquals(-5.6, rounded.unhinted().orElseThrow().bounds().yMin(), 1e-9);
+            assertEquals(-6, rounded.hinted().orElseThrow().bounds().yMin(), 1e-9);
+        }
+    }
+
+    @Test
+    void comparesAdvanceWidths() throws FontFormatException {
+        ViewerFont font = open(new HintFontBuilder().table("hmtx", 2, 0x3A, 0, 100).box(100, 300, 560)); // 570 units
+        HintComparison comparison = compare(font, 0, 40, Optional.of((_, mode) -> new Result(
+                CoverageMask.EMPTY, mode == Mode.MONOCHROME ? 7 : 5, "test", Optional.empty())));
+        double[] advances = { 5.7, 6, 7, 5 };
+        for (int i = 0; i < advances.length; i++) {
+            Image image = comparison.images().get(i);
+            assertEquals(advances[i], image.advance().orElseThrow(), 1e-9);
+            assertEquals(advances[i] - 5.7, comparison.advanceChange(image).orElseThrow(), 1e-9);
+        }
+    }
+
+    @Test
+    void failuresOfHintingAreShown() throws FontFormatException {
+        int[] pop = { 0x21 }; // without a value
+        assertHintingFails(new HintFontBuilder().table("fpgm", pop).box(0, 500, 500), "Cannot hint this font: ");
+        assertHintingFails(new HintFontBuilder().table("prep", pop).box(0, 500, 500), "Cannot hint at this size: ");
+        assertHintingFails(new HintFontBuilder().box(0, 500, 500, pop), "Cannot hint the glyph: ");
+    }
+
+    private static void assertHintingFails(HintFontBuilder builder, String expected) throws FontFormatException {
+        CoverageMask mask = new CoverageMask(0, -1, 1, 1, new byte[1]);
+        HintComparison comparison = compare(open(builder), 0, 40, Optional.of(
+                (_, _) -> new Result(mask, 6, "test", Optional.empty())));
+        assertEquals(List.of(Status.DRAWN, Status.FAILED, Status.DRAWN, Status.DRAWN), statuses(comparison));
+        assertFailed(comparison.images().get(1), expected);
+        assertTrue(comparison.unhinted().isPresent());
+        assertTrue(comparison.hinted().isEmpty());
+    }
+
+    @Test
+    void explainsThatPrepDisablesInstructions() throws FontFormatException {
+        // PUSHB[1] 1 1, INSTCTRL
+        ViewerFont font = open(new HintFontBuilder().table("prep", 0xB1, 1, 1, 0x8E).box(100, 300, 560, ROUND_HEIGHT));
+        HintComparison comparison = compare(font, 0, 40, Optional.empty());
+        assertTrue(comparison.images().get(1).detail().contains("prep disables"));
+        assertArrayEquals(comparison.images().get(0).mask().coverage(), comparison.images().get(1).mask().coverage());
+    }
+
+    @Test
+    void expensiveImagesAreNotRendered() throws FontFormatException {
+        ViewerFont font = open(new HintFontBuilder().box(0, 1000, 1000, ROUND_HEIGHT));
+        HintInspector inspector = new HintInspector(Optional::empty);
+        HintComparison comparison = inspector.compare(new Subject(font, 0, 1024, 64, 40));
+        for (Image image : comparison.images().subList(0, 2)) {
+            assertFailed(image, "Rendering would take too long.");
+            assertTrue(image.advance().isPresent());
+        }
+        assertTrue(comparison.area().yMin() <= -1024); // the outlines are still known
+        assertEquals(Status.DRAWN, inspector.compare(new Subject(font, 0, 1024, 8, 40)).images().get(1).status());
+    }
+
+    @Test
+    void preparesFontsAndSizesOnce() throws FontFormatException {
+        ViewerFont font = open(new HintFontBuilder().box(0, 500, 500).box(100, 300, 560, ROUND_HEIGHT));
+        List<Request> requests = new ArrayList<>();
+        int[] searches = { 0 };
+        HintInspector inspector = new HintInspector(() -> {
+            searches[0]++;
+            return Optional.of((request, _) -> {
+                requests.add(request);
+                return new Result(CoverageMask.EMPTY, 6, "test", Optional.empty());
+            });
+        });
+        assertEquals(0, searches[0]);
+        HintComparison first = inspector.compare(new Subject(font, 1, 10, 4, 40));
+        HintComparison other = inspector.compare(new Subject(font, 1, 10, 8, 40)); // only other samples
+        assertEquals(2, requests.size());
+        assertSame(first.hinted().orElseThrow(), other.hinted().orElseThrow());
+        assertSame(first.unhinted().orElseThrow(), other.unhinted().orElseThrow());
+        for (int i = 0; i < 2; i++) {
+            assertNotSame(first.images().get(i), other.images().get(i));
+            assertSame(first.images().get(i + 2), other.images().get(i + 2));
+        }
+        HintComparison previous = other;
+        other = inspector.compare(new Subject(font, 1, 10, 8, 35)); // only another interpreter
+        assertEquals(4, requests.size());
+        assertSame(first.hinted().orElseThrow(), other.hinted().orElseThrow());
+        for (int i = 0; i < 2; i++) {
+            assertSame(previous.images().get(i), other.images().get(i));
+            assertNotSame(previous.images().get(i + 2), other.images().get(i + 2));
+        }
+
+        inspector.compare(new Subject(font, 0, 10, 8, 35));
+        inspector.compare(new Subject(font, 1, 20, 8, 35));
+        assertEquals(8, requests.size());
+        assertEquals(20, requests.getLast().pixelsPerEm());
+        assertEquals(1, searches[0]);
+        // Going back gives the same result as at first.
+        assertArrayEquals(first.images().get(1).mask().coverage(),
+                inspector.compare(new Subject(font, 1, 10, 4, 40)).images().get(1).mask().coverage());
+    }
+
+    @Test
+    void missingNativeDependenciesDoNotPreventJavaRendering() throws FontFormatException {
+        ViewerFont font = open(new HintFontBuilder().box(0, 500, 500));
+        HintInspector inspector = new HintInspector(() -> {
+            throw new NoClassDefFoundError("missing binding");
+        });
+        HintComparison result = inspector.compare(new Subject(font, 0, 10, 4, 35));
+        assertEquals(List.of(Status.DRAWN, Status.DRAWN, Status.FAILED, Status.FAILED), statuses(result));
+        assertTrue(result.images().get(2).detail().contains("missing binding"));
     }
 
     @Test
     void failuresOfTheRendererAreShown() throws FontFormatException {
         ViewerFont font = open(new HintFontBuilder().box(0, 500, 500));
         assertTrue(HintedRasterizer.find().isEmpty()); // These tests do not have the native library.
-        assertDetails(font, Optional.empty(), HintComparison.UNAVAILABLE);
+        assertDetails(font, Optional.empty(), HintInspector.UNAVAILABLE);
         assertDetails(font, Optional.of((_, _) -> {
             throw new IOException("rejected");
         }), "rejected");
@@ -122,10 +260,9 @@ class HintInspectionTest {
     }
 
     private static void assertDetails(ViewerFont font, Optional<HintedRasterizer> rasterizer, String expected) {
-        HintComparison comparison = HintComparison.create(font, 0, SETTINGS, 40, rasterizer);
-        assertFalse(comparison.images().getFirst().isProblem());
-        for (HintComparison.Image image : comparison.images().subList(1, 3)) {
-            assertTrue(image.isProblem());
+        HintComparison comparison = compare(font, 0, 40, rasterizer);
+        assertEquals(List.of(Status.DRAWN, Status.DRAWN, Status.FAILED, Status.FAILED), statuses(comparison));
+        for (Image image : comparison.images().subList(2, 4)) {
             assertTrue(image.mask().isEmpty());
             assertEquals(expected, image.detail());
         }
@@ -133,48 +270,27 @@ class HintInspectionTest {
 
     @Test
     void explainsBearingsThatMoveTheGlyph() throws FontFormatException {
-        ViewerFont font = open(new HintFontBuilder().table("hmtx", 2, 88, 0, 50).box(20, 500, 500));
-        assertTrue(HintComparison.create(font, 0, SETTINGS, 40, Optional.empty()).note().contains("by 30 units"));
+        ViewerFont font = open(new HintFontBuilder().table("hmtx", 2, 88, 0, 120).box(20, 500, 500));
+        HintComparison comparison = compare(font, 0, 40, Optional.empty());
+        assertTrue(comparison.note().contains("by 100 units"));
+        assertEquals(0.2, comparison.unhinted().orElseThrow().bounds().xMin(), 1e-9);
+        assertEquals(1.2, comparison.hinted().orElseThrow().bounds().xMin(), 1.0 / 32);
     }
 
-    @Test
-    void paintsAllImagesAligned() throws FontFormatException {
-        ViewerFont font = open(new HintFontBuilder().box(0, 500, 500));
-        byte[] coverage = new byte[25];
-        Arrays.fill(coverage, (byte) 255);
-        HintComparison comparison = HintComparison.create(font, 0, SETTINGS, 40, Optional.of(
-                (_, _) -> new Result(new CoverageMask(0, -5, 5, 5, coverage), 6, "test", Optional.empty())));
-        ComparisonView view = new ComparisonView();
-        view.show(ComparisonView.Content.of(comparison));
-        view.setOutlineVisible(false);
-        view.setSize(916, 400);
-        layOut(view);
-        BufferedImage image = new BufferedImage(916, 400, BufferedImage.TYPE_INT_RGB);
-        var graphics = image.createGraphics();
-        view.paint(graphics);
-        graphics.dispose();
-
-        // Every panel is 300 wide with a gap of 8, so equal glyphs look the same.
-        int ink = 0;
-        for (int y = 40; y < 300; y++) {
-            for (int x = 0; x < 300; x++) {
-                assertEquals(image.getRGB(x, y), image.getRGB(x + 308, y));
-                assertEquals(image.getRGB(x, y), image.getRGB(x + 616, y));
-                ink += new Color(image.getRGB(x, y)).equals(Theme.INK) ? 1 : 0;
-            }
-        }
-        assertTrue(ink > 1000, "ink: " + ink);
-        view.show(null); // paints nothing
-        view.paint(image.createGraphics());
+    private static HintComparison compare(
+            ViewerFont font, int glyphId, int interpreter, Optional<HintedRasterizer> rasterizer) {
+        return new HintInspector(() -> rasterizer).compare(
+                new Subject(font, glyphId, PIXELS_PER_EM, SAMPLES, interpreter));
     }
 
-    private static void layOut(Container container) {
-        container.doLayout();
-        for (Component component : container.getComponents()) {
-            if (component instanceof Container child) {
-                layOut(child);
-            }
-        }
+    private static List<Status> statuses(HintComparison comparison) {
+        return comparison.images().stream().map(Image::status).toList();
+    }
+
+    private static void assertFailed(Image image, String expected) {
+        assertEquals(Status.FAILED, image.status());
+        assertTrue(image.mask().isEmpty());
+        assertTrue(image.detail().startsWith(expected), image.detail());
     }
 
     private static ViewerFont open(HintFontBuilder font) throws FontFormatException {

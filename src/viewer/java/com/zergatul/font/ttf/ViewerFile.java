@@ -62,6 +62,15 @@ final class ViewerFile {
         return TrueTypeHints.open(file.directory(index));
     }
 
+    /**
+     * Prepares executing the instructions of a face.
+     *
+     * @throws FontFormatException if it does not have TrueType outlines, or cannot be hinted at all
+     */
+    HintedFace hintedFace(int index) throws FontFormatException {
+        return HintedFace.read(file.directory(index));
+    }
+
     List<String> faceLabels() {
         return faces;
     }

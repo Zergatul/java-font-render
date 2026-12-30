@@ -66,12 +66,21 @@ final class ViewerFont {
     }
 
     /**
-     * Prepares reading the instructions, which nothing else in the viewer uses.
+     * Prepares reading the instructions, which only the hinting window uses.
      *
      * @throws FontFormatException if the font does not have TrueType outlines
      */
     TrueTypeHints hints() throws FontFormatException {
         return file.hints(faceIndex);
+    }
+
+    /**
+     * Prepares executing the instructions, which only the hinting window does. Nothing is cached.
+     *
+     * @throws FontFormatException if the font does not have TrueType outlines, or cannot be hinted at all
+     */
+    HintedFace hintedFace() throws FontFormatException {
+        return file.hintedFace(faceIndex);
     }
 
     /** Returns the axes of the font, which are empty if it is not variable. */

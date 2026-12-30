@@ -1266,9 +1266,24 @@ The field accepts up to 2,000 UTF-16 code units and truncates longer input witho
 
 ### Hinting in the viewer
 
-`Hinting…` opens a window that stays next to the viewer and follows its glyph and size. It shows the TrueType instructions of the font and compares three images of the glyph: the one of this library, which is never hinted, and hinted monochrome and grayscale from [FreeType](https://freetype.org). This is for investigating hinting. The library itself does not execute any instructions for rendering.
+In Single glyph mode, click `Hinting…` to inspect the font's TrueType instructions. The window follows the selected glyph and size. It compares four renderings at the same zoom.
 
-FreeType needs a native library, so it is optional. Without it, the instructions and the unhinted image are still available. To use it, add `-PfreeType`:
+| Image | Outline | Pixels |
+| --- | --- | --- |
+| Java unhinted | Original font outline | `ReferenceSupersamplingRasterizer` |
+| Java hinted | [`HintedFace`](#hinting-glyphs) with interpreter 35 | `ReferenceSupersamplingRasterizer` with the same samples |
+| FreeType monochrome | hinted by [FreeType](https://freetype.org) | one bit per pixel |
+| FreeType grayscale | hinted by FreeType | 256 levels, from the covered area instead of samples |
+
+Only the Hinting window uses the Java hinting engine. The main window and the library's regular rendering paths still draw unhinted glyphs.
+
+Try Verdana's `M` at 13 pixels per em. Set `Java samples` to 1 and hide both outlines to compare the stems. Then show the outlines to see which edges moved.
+
+- Compare the **two Java images** to isolate hinting. Both use the same sampling grid.
+- Compare **Java hinted and FreeType monochrome** with interpreter 35 and one sample per pixel to investigate rasterization. FreeType can preserve thin strokes with drop-out control. It also treats edges through pixel centers differently.
+- Compare **Java hinted and FreeType grayscale** with more samples to see how supersampling approximates area coverage. Curves and overlapping contours can still differ. Some fonts, including Segoe UI, also run different instructions for grayscale. Java always reports a monochrome target.
+
+The instructions and both Java images work without native dependencies. Add `-PfreeType` to enable the FreeType images.
 
 ```powershell
 .\gradlew.bat viewer -PfreeType
@@ -1276,10 +1291,16 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 ```
 
 - Gradle loads [LWJGL](https://www.lwjgl.org) 3.4.3 from Maven Central or its cache. The Windows x64 binding includes FreeType 2.14.3. Gradle selects the native library for Windows, Linux or macOS on x64 or ARM64. Use `-PlwjglNatives=natives-windows-x86` to select another platform or `-PlwjglVersion=3.4.1` to select another version. The library artifact and the default build have no native dependency.
-- All images have the same face, glyph ID, size and scale, and the origin of each one is at the corner between four pixels. They always show the default instance of a variable font, without the selected offset and without color layers. The window says when this differs from the main one. The red lines are the origin and baseline, the green one is the advance width, and the blue outline is the unhinted one.
-- `FreeType interpreter` selects how FreeType executes TrueType instructions. Version 40 suppresses most horizontal movements in grayscale. Version 35 uses traditional grid fitting. Both modes disable automatic hinting and embedded bitmaps.
+- All images have the same face, glyph ID, size, scale and position, and the origin of each one is at the corner between four pixels. They always show the default instance of a variable font, without the selected offset and without color layers. The window says when this differs from the main one.
+- `Java samples` sets the rows and columns of samples per pixel for both Java images. It starts with the number in the main window, and neither affects the other afterwards.
+- Dashed lines belong to the unhinted glyph and solid ones to the hinted glyph. `Unhinted outline` (blue) and `Hinted outline` (orange) can be shown over all images independently. The hinted one always comes from this library, also over the images of FreeType. The red lines are the origin and baseline.
+- The dashed green line marks the unhinted advance. Each hinted image also has a solid green line for its own advance. The number in parentheses gives the change in pixels. FreeType can take advance widths from `hdmx`, which the Java hinting [does not use](#hinting-glyphs).
+- The images are in one row, or in two if that makes them larger. Drag the divider to change the space for the instructions.
+- If one image fails, the panel explains why and the other images remain available. `Java hinted` requires TrueType outlines and stops if an instruction fails. If a render exceeds the viewer's workload limit, you can still see the advance width. Outlines with more than 25,000 points are omitted from the overlays.
+- The prepared font and size are kept until another one is selected. Changing the samples only renders the Java images again, and changing the interpreter only those of FreeType. All of this runs in the background.
+- `FreeType interpreter` selects how FreeType executes TrueType instructions. Version 40 suppresses most horizontal movements in grayscale. Version 35 uses traditional grid fitting, as the Java hinting always does. Both modes disable automatic hinting and embedded bitmaps.
 - FreeType can continue after an instruction error. The viewer also loads the glyph in strict mode on a fresh face and reports any error below the image.
-- FreeType moves a glyph whose left side bearing does not match its outline, also without hinting. A note tells by how much. For fonts with CFF outlines, FreeType uses their own kind of hints, and there are no instructions to show.
+- FreeType moves a glyph whose left side bearing does not match its outline, also without hinting, and so does the Java hinting. A note tells by how much. Hinting usually rounds this to whole pixels. For fonts with CFF outlines, FreeType uses their own kind of hints, and there are no instructions to show.
 - `Overview` lists the limits in `maxp`, the tables and the glyph. `Glyph`, `prep` and `fpgm` list the instructions with their byte offset, opcode and pushed values, as described [below](#truetype-instructions), and `cvt` the control values. For a composite glyph, these are only its own instructions and not those of its components. Each list ends after about 5,000 lines and says so.
 
 ## TrueType instructions
@@ -1398,7 +1419,7 @@ This software is based in part on the work of the [FreeType Team](https://freety
 
 ### Hinting glyphs
 
-`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines.
+`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines. Only the [hinting window](#hinting-in-the-viewer) of the viewer draws the result.
 
 ```java
 HintedFace face = HintedFace.read(new FontFile(reader).directory(0)); // runs fpgm
@@ -1476,7 +1497,7 @@ Use the Gradle wrapper with JDK 25. On Windows, run the following commands from 
 .\gradlew.bat comparisonTest
 ```
 
-The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-glyphs) with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-glyphs) and the images of the hinting window with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
 ### Comparison with HarfBuzz
 

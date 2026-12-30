@@ -120,16 +120,21 @@ record GlyphRender(
     }
 
     private static Optional<String> checkWorkload(GlyphShape shape, double scale) {
-        if (shape.bounds().isEmpty()) {
-            return Optional.empty();
-        }
-        OutlineBounds bounds = shape.bounds().get();
+        return shape.bounds().flatMap(bounds -> checkWorkload(bounds, scale, shape.workload()));
+    }
+
+    /**
+     * Returns the reason why rendering an outline would take too much time or memory, or empty if it can be rendered.
+     *
+     * @param workload see {@link #workload}
+     */
+    static Optional<String> checkWorkload(OutlineBounds bounds, double scale, double workload) {
         double width = scale * (bounds.xMax() - bounds.xMin()) + 2;
         double height = scale * (bounds.yMax() - bounds.yMin()) + 2;
         if (width * height > MAX_PIXELS) {
             return Optional.of("The glyph covers too many pixels. Reduce the size.");
         }
-        if (shape.workload() > MAX_WORKLOAD) {
+        if (workload > MAX_WORKLOAD) {
             return Optional.of("Rendering would take too long. Reduce the size or the samples.");
         }
         return Optional.empty();

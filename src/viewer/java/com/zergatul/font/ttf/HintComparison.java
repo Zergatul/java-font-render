@@ -1,32 +1,36 @@
 package com.zergatul.font.ttf;
 
-import com.zergatul.font.ttf.HintedRasterizer.Mode;
-import com.zergatul.font.ttf.HintedRasterizer.Request;
-import com.zergatul.font.ttf.HintedRasterizer.Result;
-
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Path2D;
-import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
 /**
- * The same glyph as this library renders it without hinting, and as another renderer does with the instructions of the
- * font. All images have the same size in pixels per em and their origin at the corner between four pixels.
+ * Four images of the same glyph, see {@link HintInspector}. All of them have the same size in pixels per em and their
+ * origin at the corner between four pixels, so the same pixel is at the same position in each one.
  *
  * <p>The glyph is always that of the default instance, at a whole position and without color layers.
  *
- * @param images  first the one of this library, and then hinted monochrome and grayscale
- * @param outline unhinted outline in pixels relative to the origin with y pointing down, or empty if there is none that
- *                can be painted
- * @param area    contains all images, advances and the origin
- * @param note    explains a difference that does not come from the instructions, or empty
+ * @param images   this library without and with hinting, and then another renderer in monochrome and grayscale
+ * @param unhinted outline of the font, or empty if there is none that can be painted
+ * @param hinted   outline after this library has executed the instructions, or empty if there is none
+ * @param area     contains all images, outlines, advances and the origin
+ * @param note     explains a difference that does not come from the instructions, or empty
  */
-record HintComparison(List<Image> images, Optional<Path2D> outline, OutlineBounds area, String note) {
+record HintComparison(
+        List<Image> images, Optional<Contours> unhinted, Optional<Contours> hinted, OutlineBounds area, String note) {
 
-    static final String UNAVAILABLE = "Not available. Start the viewer with -PfreeType to see it.";
+    /** Outlines and advances further away from the origin do not make the images smaller. Unit is the size. */
+    private static final double MAX_DISTANCE = 4;
+
+    enum Status {
+        DRAWN,
+        /** There is an image, but something is wrong with it. */
+        WARNING,
+        /** There is no image. */
+        FAILED
+    }
 
     /**
      * One of the images.
@@ -35,99 +39,74 @@ record HintComparison(List<Image> images, Optional<Path2D> outline, OutlineBound
      * @param advance advance width in pixels, or empty if it is not known
      * @param detail  describes the image, or tells why there is none
      */
-    record Image(String title, CoverageMask mask, Optional<Double> advance, String detail, boolean isProblem) {
+    record Image(String title, CoverageMask mask, Optional<Double> advance, String detail, Status status) {
 
-        private static Image failed(String title, String problem) {
-            return new Image(title, CoverageMask.EMPTY, Optional.empty(), problem, true);
+        static Image drawn(String title, CoverageMask mask, Optional<Double> advance, String detail) {
+            return new Image(title, mask, advance, describe(mask) + "\n" + detail, Status.DRAWN);
+        }
+
+        /** @param advance can be known even if there is no image */
+        static Image failed(String title, Optional<Double> advance, String problem) {
+            return new Image(title, CoverageMask.EMPTY, advance, problem, Status.FAILED);
+        }
+
+        /** Adds a problem that did not prevent the image. */
+        Image withWarning(String problem) {
+            return new Image(title, mask, advance, detail + "\n" + problem, Status.WARNING);
+        }
+
+        private static String describe(CoverageMask mask) {
+            return mask.isEmpty() ? "No pixels" : String.format(Locale.US, "%d × %d px from x %d, y %d",
+                    mask.width(), mask.height(), mask.left(), mask.top());
         }
     }
 
     /**
-     * Renders all images. A failure of one does not affect the others.
+     * Outline to paint over the images.
      *
-     * @param settings   only the size and the samples matter
-     * @param rasterizer executes the instructions, or empty if there is none
+     * @param path   in pixels relative to the origin with y pointing down
+     * @param bounds of the path
      */
-    static HintComparison create(
-            ViewerFont font, int glyphId, RenderSettings settings, int interpreterVersion,
-            Optional<HintedRasterizer> rasterizer) {
-        List<Image> images = new ArrayList<>();
-        int samples = settings.samplesPerAxis();
-        RenderSettings aligned = new RenderSettings(settings.pixelsPerEm(), samples, 1, 1, 0, 0);
-        String title = "This library, unhinted";
-        Optional<Path2D> outline = Optional.empty();
-        String note = "";
-        try {
-            GlyphData glyph = font.glyph(glyphId);
-            double scale = new ScaledFont(font.face(), settings.pixelsPerEm()).scale();
-            GlyphRender render = GlyphRender.createAtScale(glyph, scale, aligned);
-            Optional<Double> advance = glyph.metrics().map(metrics -> metrics.advanceWidth() * scale);
-            String detail = describe(render.placed().mask(), advance) + "\n" + samples + " × " + samples + " samples";
-            images.add(render.problem().isPresent() ? Image.failed(title, render.problem().get())
-                    : new Image(title, render.placed().mask(), advance, detail, false));
-            if (render.shape().isPaintable()) {
-                outline = Optional.of(new Path2D.Double(
-                        render.path(), AffineTransform.getScaleInstance(scale, -scale)));
+    record Contours(Path2D path, int pointCount, OutlineBounds bounds) {
+
+        /** Painting happens on the event thread, and up to four times for both outlines. */
+        static final int MAX_POINTS = 25_000;
+
+        /**
+         * Returns the contours of an outline, or empty if there are none or too many points.
+         *
+         * @param scale pixels per unit of the outline
+         */
+        static Optional<Contours> of(Outline outline, double scale) {
+            if (outline.pointCount() > MAX_POINTS) {
+                return Optional.empty();
             }
-            note = describeDifference(font.face(), glyph);
-        } catch (FontFormatException | IllegalArgumentException e) {
-            images.add(Image.failed(title, "Cannot read the glyph: " + e.getMessage()));
-        }
-
-        Request request = new Request(
-                font.file().bytes(), font.faceIndex(), glyphId, settings.pixelsPerEm(), interpreterVersion);
-        images.add(renderHinted("FreeType, hinted monochrome", request, Mode.MONOCHROME, rasterizer));
-        images.add(renderHinted("FreeType, hinted grayscale", request, Mode.GRAYSCALE, rasterizer));
-        return new HintComparison(List.copyOf(images), outline, area(images, settings.pixelsPerEm()), note);
-    }
-
-    private static Image renderHinted(
-            String title, Request request, Mode mode, Optional<HintedRasterizer> rasterizer) {
-        if (rasterizer.isEmpty()) {
-            return Image.failed(title, UNAVAILABLE);
-        }
-        try {
-            Result result = rasterizer.get().render(request, mode);
-            String detail = describe(result.mask(), Optional.of(result.advance())) + "\n" + result.renderer()
-                    + result.problem().map(problem -> "\nFreeType strict check failed: " + problem).orElse("");
-            return new Image(title, result.mask(), Optional.of(result.advance()), detail, result.problem().isPresent());
-        } catch (IOException e) {
-            return Image.failed(title, e.getMessage());
-        } catch (LinkageError e) { // The native library is missing, or not suitable for this system.
-            return Image.failed(title, "Cannot load the native library: " + e);
+            return outline.bounds().map(bounds -> new Contours(
+                    new Path2D.Double(GlyphRender.path(outline), AffineTransform.getScaleInstance(scale, -scale)),
+                    outline.pointCount(),
+                    new OutlineBounds(scale * bounds.xMin(), -scale * bounds.yMax(),
+                            scale * bounds.xMax(), -scale * bounds.yMin())));
         }
     }
 
-    private static String describe(CoverageMask mask, Optional<Double> advance) {
-        String size = mask.isEmpty() ? "no pixels" : String.format(Locale.US, "%d × %d px from x %d, y %d",
-                mask.width(), mask.height(), mask.left(), mask.top());
-        return size + advance.map(width -> String.format(Locale.US, "  ·  advance %.2f px", width)).orElse("");
+    static HintComparison of(List<Image> images, Optional<Contours> unhinted, Optional<Contours> hinted,
+                             int pixelsPerEm, String note) {
+        return new HintComparison(
+                List.copyOf(images), unhinted, hinted, area(images, unhinted, hinted, pixelsPerEm), note);
     }
 
-    /**
-     * Explains what else is different in FreeType. It moves a TrueType glyph so that its left side bearing is right,
-     * even if that does not match the outline, while the library keeps the coordinates of the font.
-     */
-    private static String describeDifference(FontFace face, GlyphData glyph) throws FontFormatException {
-        if (face.outlineFormat() != FontFace.OutlineFormat.TRUETYPE) {
-            return "This font has no TrueType instructions. FreeType uses its CFF hints instead.";
-        }
-        int metricsGlyphId = glyph.outline().metricsGlyphId();
-        Optional<GlyphBounds> bounds = switch (face.glyph(metricsGlyphId)) {
-            case Glyph.Empty _ -> Optional.empty();
-            case SimpleGlyph simple -> Optional.of(simple.bounds());
-            case CompositeGlyph composite -> Optional.of(composite.bounds());
-        };
-        Optional<GlyphMetrics> metrics = face.ownMetrics(metricsGlyphId);
-        if (bounds.isEmpty() || metrics.isEmpty()) {
-            return "";
-        }
-        int shift = metrics.get().leftSideBearing() - bounds.get().xMin();
-        return shift == 0 ? "" : String.format(Locale.US, "The left side bearing does not match the outline. "
-                + "FreeType therefore moves this glyph by %,d units, regardless of hinting.", shift);
+    /** Returns how much wider the advance is than the unhinted one, or empty if one of them is not known. */
+    Optional<Double> advanceChange(Image image) {
+        return unhintedAdvance().flatMap(original -> image.advance.map(advance -> advance - original));
     }
 
-    private static OutlineBounds area(List<Image> images, int pixelsPerEm) {
+    Optional<Double> unhintedAdvance() {
+        return images.getFirst().advance;
+    }
+
+    private static OutlineBounds area(List<Image> images, Optional<Contours> unhinted, Optional<Contours> hinted,
+                                      int pixelsPerEm) {
+        double limit = MAX_DISTANCE * pixelsPerEm;
         double left = 0;
         double top = 0;
         double right = 0;
@@ -140,12 +119,25 @@ record HintComparison(List<Image> images, Optional<Path2D> outline, OutlineBound
                 right = Math.max(right, mask.left() + mask.width());
                 bottom = Math.max(bottom, mask.top() + mask.height());
             }
-            // Advances are 16-bit numbers in font units, so they can be far away from a small glyph.
-            right = Math.max(right, Math.min(image.advance.orElse(0.0), 4.0 * pixelsPerEm));
+            // Advances are 16-bit numbers in font units, and instructions can move anything.
+            double advance = Math.clamp(image.advance.orElse(0.0), -limit, limit);
+            left = Math.min(left, advance);
+            right = Math.max(right, advance);
+        }
+        for (Optional<Contours> contours : List.of(unhinted, hinted)) {
+            if (contours.isPresent()) { // even if hidden, so that showing them does not move anything
+                OutlineBounds bounds = contours.get().bounds;
+                left = Math.min(left, Math.clamp(bounds.xMin(), -limit, limit));
+                top = Math.min(top, Math.clamp(bounds.yMin(), -limit, limit));
+                right = Math.max(right, Math.clamp(bounds.xMax(), -limit, limit));
+                bottom = Math.max(bottom, Math.clamp(bounds.yMax(), -limit, limit));
+            }
         }
         if (top == bottom) {
             top = -pixelsPerEm * 0.75;
         }
-        return new OutlineBounds(left - 1, top - 1, right + 1, bottom + 1);
+        // Whole pixels, because the images are.
+        return new OutlineBounds(
+                Math.floor(left) - 1, Math.floor(top) - 1, Math.ceil(right) + 1, Math.ceil(bottom) + 1);
     }
 }
