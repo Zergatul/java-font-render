@@ -35,4 +35,31 @@ class HintVectorTest {
     void rejectsVectorWithoutDirection() {
         assertThrows(IllegalArgumentException.class, () -> HintVector.normalize(0, 0));
     }
+
+    @Test
+    void projectsPositions() {
+        assertEquals(7, HintVector.X_AXIS.project(7, 100));
+        assertEquals(100, HintVector.Y_AXIS.project(7, 100));
+        assertEquals(-7, new HintVector(-HintVector.ONE, 0).project(7, 100));
+        assertEquals(50, new HintVector(9830, 13107).project(30, 40)); // 3-4-5
+        // The other coordinate does not count if one of them is rounded to 1.
+        assertEquals(7, new HintVector(HintVector.ONE, 100).project(7, 10000));
+        assertEquals(10000, new HintVector(100, HintVector.ONE).project(7, 10000));
+        // Ties go away from zero, after adding both products.
+        HintVector vector = new HintVector(HintVector.ONE / 2, HintVector.ONE / 4);
+        assertArrayEquals(new int[] { 1, -1, 1, 0, -1 }, new int[] { vector.project(1, 0), vector.project(-1, 0),
+                vector.project(1, 1), vector.project(0, 1), vector.project(-1, -1) });
+        // Only the result loses bits.
+        assertEquals(Integer.MIN_VALUE, new HintVector(-HintVector.ONE, 0).project(Integer.MIN_VALUE, 0));
+        assertEquals(0x3FFFFFFF, vector.project(Integer.MAX_VALUE, -1));
+    }
+
+    @Test
+    void multipliesCoordinates() {
+        HintVector vector = new HintVector(HintVector.ONE / 2, -HintVector.ONE / 4);
+        assertArrayEquals(new int[] { 2, -2, 5 },
+                new int[] { vector.multiplyX(3), vector.multiplyX(-3), vector.multiplyX(10) });
+        assertArrayEquals(new int[] { -1, 1, -3 },
+                new int[] { vector.multiplyY(3), vector.multiplyY(-2), vector.multiplyY(10) });
+    }
 }

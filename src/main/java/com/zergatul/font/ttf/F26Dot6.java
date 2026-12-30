@@ -21,6 +21,13 @@ final class F26Dot6 {
         return (int) ((long) a * ONE / b);
     }
 
+    /** Returns {@code a * b / c}, rounded once to the nearest number, where a tie goes away from zero. */
+    static int multiplyDivide(int a, int b, int c) {
+        long divisor = Math.abs((long) c);
+        long quotient = (Math.abs((long) a * b) + divisor / 2) / divisor;
+        return (int) ((a ^ b ^ c) < 0 ? -quotient : quotient);
+    }
+
     /** Returns the greatest integer that is not above the value. */
     static int floor(int value) {
         return value & -ONE;

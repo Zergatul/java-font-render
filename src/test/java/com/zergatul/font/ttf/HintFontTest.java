@@ -52,6 +52,15 @@ class HintFontTest {
     }
 
     @Test
+    void usesDefaultCutInAndDeltasWithoutEitherSetupProgram() throws FontFormatException {
+        HintState size = prepare(new HintFontBuilder().box(0, 100, 100).table("cvt ", 0, 100)).atSize(10);
+        // The default cut-in accepts 64 at a distance of 54. At 10 ppem, 0x18 adds one eighth of a pixel.
+        HintProgram program = HintAssembler.program("PUSHB 0 0 MIAP[1] PUSHB 24 0 1 DELTAP1");
+        HintZone points = HintInterpreter.runGlyph(program, size, HintZone.of(10, 0)).points();
+        assertArrayEquals(new int[] { 72, 0 }, points.current());
+    }
+
+    @Test
     void failureOfFontProgramAffectsAllSizes() {
         HintFontBuilder builder = font("PUSHB 1 POP POP", "");
         String message = assertThrows(FontFormatException.class, () -> prepare(builder)).getMessage();
@@ -60,11 +69,27 @@ class HintFontTest {
 
     @Test
     void failureOfPrepAffectsOneSize() throws FontFormatException {
-        HintFont font = prepare(font("", "PUSHB 0 9 WS MPPEM PUSHB 12 EQ IF MIAP EIF"));
+        HintFont font = prepare(font("", "PUSHB 0 9 WS MPPEM PUSHB 12 EQ IF MIRP EIF"));
         for (int i = 0; i < 2; i++) {
             String message = assertThrows(FontFormatException.class, () -> font.atSize(12)).getMessage();
-            assertEquals("prep, byte 9 (MIAP[0]): the instruction is not supported", message);
+            assertEquals("prep, byte 9 (MIRP[00000]): the instruction is not supported", message);
             assertEquals(9, font.atSize(13).storage[0]);
+        }
+    }
+
+    /** Several fonts align heights like this: the third point follows the rounded positions of the first two. */
+    @Test
+    void prepCanCalculateWithTemporaryPoints() throws FontFormatException {
+        HintFont font = prepare(font("", """
+                PUSHB 0 SZPS SVTCA[0] PUSHB 2 2 MIAP[0] PUSHB 0 0 MIAP[1] PUSHB 1 1 MIAP[1]
+                PUSHB 0 SRP1 PUSHB 1 SRP2 PUSHB 2 IP PUSHB 2 2 GC[0] WCVTP""")
+                .table("cvt ", 0, 0, 2, 188, 1, 244)); // 0, 700 and 500
+        for (int ppem : new int[] { 16, 10, 16 }) {
+            HintState size = font.atSize(ppem);
+            // At 16, 717 is rounded to 704, so 512 becomes 512 * 704 / 717. At 10, all are whole pixels.
+            assertArrayEquals(ppem == 16 ? new int[] { 0, 717, 503 } : new int[] { 0, 448, 320 }, size.controlValues);
+            assertEquals(ppem == 16 ? 704 : 448, size.twilight.currentY[1]);
+            assertEquals(ppem == 16 ? 717 : 448, size.twilight.originalY[1]);
         }
     }
 

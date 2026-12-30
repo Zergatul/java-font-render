@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,10 +21,17 @@ final class HintFontBuilder {
 
     final Map<String, byte[]> tables = new LinkedHashMap<>();
     private final List<byte[]> glyphs = new ArrayList<>();
+    private int[] limits = LIMITS;
 
     /** Adds a table such as {@code prep}. */
     HintFontBuilder table(String tag, int... bytes) {
         tables.put(tag, bytes(bytes));
+        return this;
+    }
+
+    /** Replaces {@link #LIMITS}. */
+    HintFontBuilder limits(int... limits) {
+        this.limits = limits;
         return this;
     }
 
@@ -39,6 +47,35 @@ final class HintFontBuilder {
         put(glyph, 1, left, 0, left + width, height, 3, instructions.length);
         glyph.put(bytes(instructions)).put(bytes(1, 1, 1, 1));
         put(glyph, left, 0, width, 0, 0, height, 0, -height);
+        return glyph(glyph.array());
+    }
+
+    /**
+     * Adds a glyph with a single contour of straight lines.
+     *
+     * @param coordinates x and y of each point in turn, in font units
+     */
+    HintFontBuilder polygon(int[] coordinates, int... instructions) {
+        int count = coordinates.length / 2;
+        int[] x = new int[count];
+        int[] y = new int[count];
+        for (int i = 0; i < count; i++) {
+            x[i] = coordinates[2 * i];
+            y[i] = coordinates[2 * i + 1];
+        }
+        ByteBuffer glyph = ByteBuffer.allocate(14 + instructions.length + 5 * count);
+        put(glyph, 1, Arrays.stream(x).min().orElseThrow(), Arrays.stream(y).min().orElseThrow(),
+                Arrays.stream(x).max().orElseThrow(), Arrays.stream(y).max().orElseThrow(), count - 1,
+                instructions.length);
+        glyph.put(bytes(instructions));
+        for (int i = 0; i < count; i++) {
+            glyph.put((byte) 1); // on the curve
+        }
+        for (int[] axis : new int[][] { x, y }) {
+            for (int i = 0; i < count; i++) {
+                put(glyph, axis[i] - (i == 0 ? 0 : axis[i - 1]));
+            }
+        }
         return glyph(glyph.array());
     }
 
@@ -121,7 +158,7 @@ final class HintFontBuilder {
         loca.putInt(glyf.size());
         ByteBuffer maxp = ByteBuffer.allocate(32).putInt(0x00010000);
         put(maxp, count, 64, 8, 64, 8);
-        put(maxp, LIMITS);
+        put(maxp, limits);
         put(maxp, 8, 4);
         ByteBuffer head = ByteBuffer.allocate(54).putShort(0, (short) 1).putInt(12, 0x5F0F3CF5);
         head.putShort(18, (short) 1000).putShort(40, (short) 1000).putShort(42, (short) 1000);

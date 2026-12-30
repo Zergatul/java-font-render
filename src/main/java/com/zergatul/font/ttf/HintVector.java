@@ -54,6 +54,35 @@ record HintVector(int x, int y) {
         return new HintVector(Integer.signum(x) * (unitX / 4), Integer.signum(y) * (unitY / 4));
     }
 
+    /**
+     * Returns how far (x, y) reaches in the direction of this vector, rounded to the nearest integer, where a tie goes
+     * away from zero.
+     */
+    int project(int x, int y) {
+        // As in FreeType, a vector that only differs from an axis by rounding counts as the axis.
+        if (this.x == ONE) {
+            return x;
+        }
+        if (this.y == ONE) {
+            return y;
+        }
+        return round((long) x * this.x + (long) y * this.y);
+    }
+
+    /** Returns the x coordinate of this vector with another length, rounded like {@link #project}. */
+    int multiplyX(int length) {
+        return round((long) length * x);
+    }
+
+    /** Returns the y coordinate of this vector with another length, rounded like {@link #project}. */
+    int multiplyY(int length) {
+        return round((long) length * y);
+    }
+
+    private static int round(long product) {
+        return (int) (product + ONE / 2 + (product >> 63) >> 14);
+    }
+
     private static int estimateLength(int x, int y) {
         return Integer.compareUnsigned(x, y) > 0 ? x + (y >>> 1) : y + (x >>> 1);
     }

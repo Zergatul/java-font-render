@@ -526,10 +526,9 @@ class HintInterpreterTest {
     // Unsupported and incomplete instructions
 
     @Test
-    void doesNotSupportInstructionsForPoints() throws FontFormatException {
+    void doesNotSupportSomeInstructionsForPoints() throws FontFormatException {
         List<String> unsupported = List.of("""
-                SPVTL SFVTL SDPVTL ISECT ALIGNPTS UTP MDAP IUP SHP SHC SHZ SHPIX IP MSIRP ALIGNRP MIAP GC SCFS MD FLIPPT
-                FLIPRGON FLIPRGOFF DELTAP1 DELTAP2 DELTAP3 MDRP MIRP DEBUG GETVARIATION""".split("\\s+"));
+                ISECT ALIGNPTS IUP SHP SHC SHZ FLIPPT FLIPRGON FLIPRGOFF MDRP MIRP DEBUG GETVARIATION""".split("\\s+"));
         for (int opcode = 0; opcode < InstructionReader.OPCODE_COUNT; opcode++) {
             String name = InstructionReader.mnemonic(opcode);
             HintProgram program = new HintProgram(0, new byte[] { (byte) opcode });

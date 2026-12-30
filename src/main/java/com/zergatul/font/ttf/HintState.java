@@ -23,6 +23,9 @@ final class HintState {
 
     private static final int MIN_FUNCTIONS = 64;
     private static final int MIN_SPARE_ELEMENTS = 128;
+    private static final int MIN_TWILIGHT_POINTS = 30;
+    private static final int SPARE_TWILIGHT_POINTS = 4;
+    private static final HintZone NO_POINTS = HintZone.twilight(0);
     private static final HintFunction[] NO_INSTRUCTIONS = new HintFunction[InstructionReader.OPCODE_COUNT];
 
     final HintLimits limits;
@@ -34,6 +37,7 @@ final class HintState {
     final int instructionCount;
     final int[] storage;
     final int[] controlValues;
+    final HintZone twilight; // has more points for glyphs than for prep if maxTwilightPoints returns more
 
     /** What the program left behind, and not yet what the next one starts with. */
     final HintGraphics graphics;
@@ -42,8 +46,8 @@ final class HintState {
     final int pixelsPerEm;
 
     HintState(HintLimits limits, HintFunction[] functions, int functionCount, HintFunction[] instructions,
-              int instructionCount, int[] storage, int[] controlValues, HintGraphics graphics, int scale,
-              int pixelsPerEm) {
+              int instructionCount, int[] storage, int[] controlValues, HintZone twilight, HintGraphics graphics,
+              int scale, int pixelsPerEm) {
         this.limits = limits;
         this.functions = functions;
         this.functionCount = functionCount;
@@ -51,6 +55,7 @@ final class HintState {
         this.instructionCount = instructionCount;
         this.storage = storage;
         this.controlValues = controlValues;
+        this.twilight = twilight;
         this.graphics = graphics;
         this.scale = scale;
         this.pixelsPerEm = pixelsPerEm;
@@ -62,7 +67,7 @@ final class HintState {
      */
     static HintState initial(HintLimits limits) {
         return new HintState(limits, new HintFunction[0], 0, NO_INSTRUCTIONS, 0, new int[limits.maxStorage()],
-                new int[0], new HintGraphics(), 0, 0);
+                new int[0], NO_POINTS, new HintGraphics(), 0, 0);
     }
 
     /**
@@ -84,7 +89,7 @@ final class HintState {
             scaled[i] = F26Dot6.scale(values[i], scale);
         }
         return new HintState(limits, functions, functionCount, instructions, instructionCount,
-                new int[limits.maxStorage()], scaled, new HintGraphics(), scale, pixelsPerEm);
+                new int[limits.maxStorage()], scaled, NO_POINTS, new HintGraphics(), scale, pixelsPerEm);
     }
 
     /** Tells whether {@code prep} has disabled the programs of all glyphs at this size. The caller has to obey it. */
@@ -106,5 +111,17 @@ final class HintState {
      */
     int maxStackElements() {
         return limits.maxStackElements() + Math.max(limits.maxStackElements() / 2, MIN_SPARE_ELEMENTS);
+    }
+
+    /**
+     * Returns how many points the twilight zone has while a program runs. Like FreeType, this allows 4 more than the
+     * font declares, but limits the sum based on what the program works with. Whether the font declares the zone itself
+     * does not matter.
+     *
+     * @param glyphPoints including phantom points, or 0 for {@code prep}
+     */
+    int maxTwilightPoints(int glyphPoints) {
+        int declared = Math.min(limits.maxTwilightPoints() + SPARE_TWILIGHT_POINTS, HintZone.MAX_POINTS);
+        return Math.min(declared, Math.max(MIN_TWILIGHT_POINTS, 2 * (glyphPoints + controlValues.length)));
     }
 }

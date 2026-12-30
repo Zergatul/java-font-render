@@ -204,6 +204,7 @@ testing {
                 implementation(testFixtures(project()))
                 implementation(viewer.output)
             }
+            sources.compileClasspath += freeType.compileClasspath // Some tests read native outlines directly.
 
             targets.configureEach {
                 testTask.configure {

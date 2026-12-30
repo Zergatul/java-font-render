@@ -3,8 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Arrays;
 
 /**
- * Executes TrueType instructions for calculations, control flow, functions and the graphics state. Rendering does not
- * use it yet.
+ * Executes TrueType instructions for calculations, control flow, functions, the graphics state and some of those that
+ * measure and move points. Rendering does not use it yet.
  *
  * <p>It behaves like version 35 of the interpreter in FreeType for monochrome glyphs ({@code FT_LOAD_TARGET_MONO}) with
  * square pixels, no transformation and the default instance of a variable font. This matters in the following cases:
@@ -20,8 +20,9 @@ import java.util.Arrays;
  * <li>{@code SANGW} and {@code AA} only remove their operand, because they are obsolete.
  * </ul>
  *
- * <p>Instructions that need points and {@code DEBUG} are not supported. They are an error when they are executed, but
- * not if they are skipped.
+ * <p>The remaining instructions for points and {@code DEBUG} are not supported: {@code MDRP}, {@code MIRP},
+ * {@code ISECT}, {@code ALIGNPTS}, {@code SHP}, {@code SHC}, {@code SHZ}, {@code IUP}, {@code FLIPPT},
+ * {@code FLIPRGON} and {@code FLIPRGOFF}. They are an error when they are executed, but not if they are skipped.
  *
  * <p>Too few operands and out-of-range indices are errors. Branches are checked as they are traversed, without a
  * separate validation pass over unreachable code.
@@ -33,8 +34,9 @@ final class HintInterpreter {
 
     /**
      * Maximum amount of work for a program. Every instruction counts, whether it is executed or skipped as a part of a
-     * condition or definition, including those of functions each time they are called. So do the pushed values, and the
-     * elements that {@code MINDEX} moves. This limits loops of any kind.
+     * condition or definition, including those of functions each time they are called. So do the pushed values, the
+     * elements that {@code MINDEX} moves and the points of instructions that use {@code SLOOP}. This limits loops of
+     * any kind.
      */
     static final int MAX_STEPS = 1 << 22;
 
@@ -47,10 +49,13 @@ final class HintInterpreter {
     private static final int MAX_DELTA_SHIFT = 6;
     private static final int SELECTOR_COUNT = 3; // of INSTCTRL
     private static final int INITIAL_STACK = 64;
+    private static final HintZone NO_POINTS = HintZone.of();
 
     private static final int SVTCA = 0x00;
     private static final int SPVTCA = 0x02;
     private static final int SFVTCA = 0x04;
+    private static final int SPVTL = 0x06;
+    private static final int SFVTL = 0x08;
     private static final int SPVFS = 0x0A;
     private static final int SFVFS = 0x0B;
     private static final int GPV = 0x0C;
@@ -79,15 +84,25 @@ final class HintInterpreter {
     private static final int DEPTH = 0x24;
     private static final int CINDEX = 0x25;
     private static final int MINDEX = 0x26;
+    private static final int UTP = 0x29;
     private static final int LOOPCALL = 0x2A;
     private static final int CALL = 0x2B;
     private static final int FDEF = 0x2C;
     private static final int ENDF = 0x2D;
+    private static final int MDAP = 0x2E;
+    private static final int SHPIX = 0x38;
+    private static final int IP = 0x39;
+    private static final int MSIRP = 0x3A;
+    private static final int ALIGNRP = 0x3C;
     private static final int RTDG = 0x3D;
+    private static final int MIAP = 0x3E;
     private static final int WS = 0x42;
     private static final int RS = 0x43;
     private static final int WCVTP = 0x44;
     private static final int RCVT = 0x45;
+    private static final int GC = 0x46;
+    private static final int SCFS = 0x48;
+    private static final int MD = 0x49;
     private static final int MPPEM = 0x4B;
     private static final int MPS = 0x4C;
     private static final int FLIPON = 0x4D;
@@ -105,6 +120,7 @@ final class HintInterpreter {
     private static final int AND = 0x5A;
     private static final int OR = 0x5B;
     private static final int NOT = 0x5C;
+    private static final int DELTAP1 = 0x5D;
     private static final int SDB = 0x5E;
     private static final int SDS = 0x5F;
     private static final int ADD = 0x60;
@@ -118,6 +134,8 @@ final class HintInterpreter {
     private static final int ROUND = 0x68;
     private static final int NROUND = 0x6C;
     private static final int WCVTF = 0x70;
+    private static final int DELTAP2 = 0x71;
+    private static final int DELTAP3 = 0x72;
     private static final int DELTAC1 = 0x73;
     private static final int DELTAC2 = 0x74;
     private static final int DELTAC3 = 0x75;
@@ -131,6 +149,7 @@ final class HintInterpreter {
     private static final int SANGW = 0x7E;
     private static final int AA = 0x7F;
     private static final int SCANCTRL = 0x85;
+    private static final int SDPVTL = 0x86;
     private static final int GETINFO = 0x88;
     private static final int IDEF = 0x89;
     private static final int ROLL = 0x8A;
@@ -153,10 +172,12 @@ final class HintInterpreter {
     /**
      * Outcome of a program that reached its end.
      *
-     * @param stack elements that are left, starting with the lowest one. They are not passed on to other programs.
-     * @param steps amount of work, see {@link #MAX_STEPS}
+     * @param state  including the points of the twilight zone, see {@link HintState#twilight}
+     * @param points those of the glyph, which are empty for other programs
+     * @param stack  elements that are left, starting with the lowest one. They are not passed on to other programs.
+     * @param steps  amount of work, see {@link #MAX_STEPS}
      */
-    record Result(HintState state, int[] stack, int steps) {}
+    record Result(HintState state, HintZone points, int[] stack, int steps) {}
 
     /** A function or an instruction of the font that is being executed, or the program itself if there is no caller. */
     private static final class Frame {
@@ -191,9 +212,12 @@ final class HintInterpreter {
     private int instructionCount;
     private int[] storage;
     private int[] controlValues;
+    private HintZone twilight;
+    private final HintZone points; // of the glyph, never shared with the caller
     private final HintGraphics graphics; // unlike the arrays never shared with the state
+    private HintMovement movement = HintMovement.of(HintVector.X_AXIS, HintVector.X_AXIS); // for the latest vectors
 
-    private HintInterpreter(Kind kind, HintProgram program, HintState state) {
+    private HintInterpreter(Kind kind, HintProgram program, HintState state, HintZone points) {
         this.kind = kind;
         this.state = state;
         this.functions = state.functions;
@@ -202,19 +226,33 @@ final class HintInterpreter {
         this.instructionCount = state.instructionCount;
         this.storage = state.storage;
         this.controlValues = state.controlValues;
+        int twilightCount = kind == Kind.FPGM ? 0 : state.maxTwilightPoints(points.count());
+        this.twilight = twilightCount > state.twilight.count() ? state.twilight.copy(twilightCount) : state.twilight;
+        this.points = points.copy();
         this.graphics = kind == Kind.GLYPH ? state.graphics.forGlyph() : new HintGraphics();
         this.frame = new Frame(null, new HintFunction(kind, program, 0, program.bytes().length), 1);
     }
 
     /**
-     * Runs a program with an empty stack. {@code fpgm} and {@code prep} start with the default graphics state, and a
-     * glyph with {@link HintGraphics#forGlyph()}.
+     * Runs a program with an empty stack and without a glyph. {@code fpgm} and {@code prep} start with the default
+     * graphics state, and a glyph with {@link HintGraphics#forGlyph()}.
      *
      * @throws FontFormatException if the program is malformed, exceeds a limit or executes an unsupported instruction.
      *                             The state is still the same then.
      */
     static Result run(Kind kind, HintProgram program, HintState state) throws FontFormatException {
-        return new HintInterpreter(kind, program, state).run();
+        return new HintInterpreter(kind, program, state, NO_POINTS).run();
+    }
+
+    /**
+     * Runs the program of a glyph like {@link #run}, but with its points. They are copied, so the same ones can be used
+     * again. The twilight zone of every glyph starts as {@code prep} has left it.
+     *
+     * @param points all points that the program can refer to. For a glyph of a font, this includes its four phantom
+     *               points, which are the last ones.
+     */
+    static Result runGlyph(HintProgram program, HintState state, HintZone points) throws FontFormatException {
+        return new HintInterpreter(Kind.GLYPH, program, state, points).run();
     }
 
     private Result run() throws FontFormatException {
@@ -222,8 +260,8 @@ final class HintInterpreter {
             execute();
         }
         HintState result = new HintState(state.limits, functions, functionCount, instructions, instructionCount,
-                storage, controlValues, graphics, state.scale, state.pixelsPerEm);
-        return new Result(result, Arrays.copyOf(stack, count), steps);
+                storage, controlValues, twilight, graphics, state.scale, state.pixelsPerEm);
+        return new Result(result, points, Arrays.copyOf(stack, count), steps);
     }
 
     /** Reads the next instruction, whether it will be executed or skipped. */
@@ -302,6 +340,9 @@ final class HintInterpreter {
             }
             case SPVTCA, SPVTCA + 1 -> setProjection(axis());
             case SFVTCA, SFVTCA + 1 -> graphics.freedom = axis();
+            case SPVTL, SPVTL + 1 -> setProjection(popLine());
+            case SFVTL, SFVTL + 1 -> graphics.freedom = popLine();
+            case SDPVTL, SDPVTL + 1 -> setDualProjection();
             case SPVFS -> setProjection(popVector(graphics.projection));
             case SFVFS -> graphics.freedom = popVector(graphics.freedom);
             case SFVTPV -> graphics.freedom = graphics.projection;
@@ -359,6 +400,20 @@ final class HintInterpreter {
             case NROUND, NROUND + 1, NROUND + 2, NROUND + 3 -> push(pop());
             case ODD -> push((graphics.rounding.round(pop()) & F26Dot6.ONE) != 0 ? 1 : 0);
             case EVEN -> push((graphics.rounding.round(pop()) & F26Dot6.ONE) == 0 ? 1 : 0);
+
+            case GC, GC + 1 -> push(readCoordinate(code.opcode() == GC + 1));
+            case SCFS -> writeCoordinate();
+            case MD, MD + 1 -> push(measureDistance(code.opcode() == MD + 1));
+            case MDAP, MDAP + 1 -> movePoint(code.opcode() == MDAP + 1);
+            case MIAP, MIAP + 1 -> movePointToControlValue(code.opcode() == MIAP + 1);
+            case MSIRP, MSIRP + 1 -> movePointFromReference(code.opcode() == MSIRP + 1);
+            case SHPIX -> shiftPoints();
+            case DELTAP1 -> adjustPoints(0);
+            case DELTAP2 -> adjustPoints(16);
+            case DELTAP3 -> adjustPoints(32);
+            case ALIGNRP -> alignPoints();
+            case IP -> interpolatePoints();
+            case UTP -> untouch();
 
             case MPPEM, MPS -> {
                 checkSize();
@@ -506,24 +561,40 @@ final class HintInterpreter {
     /** Pops exceptions for certain sizes and adds those for the current one to their control values. */
     private void adjustControlValues(int offset) throws FontFormatException {
         checkControlValues();
+        for (int i = popExceptions(offset); i > 0; i--) {
+            int index = index("cvt", controlValues);
+            int change = popException(offset);
+            if (change != 0) {
+                setControlValue(index, controlValues[index] + change);
+            }
+        }
+    }
+
+    /**
+     * Pops the number of exceptions and returns it. If none of them can apply to the current size, this also removes
+     * them and returns 0. Then their indices are not checked, as in FreeType.
+     */
+    private int popExceptions(int offset) throws FontFormatException {
         int pairs = pop();
         if (pairs < 0 || pairs > count / 2) {
             throw error("there are too few elements on the stack for " + Integer.toUnsignedString(pairs) + " pairs");
         }
         int size = state.pixelsPerEm - graphics.deltaBase - offset;
-        if (size < 0 || size > 15) { // The specification has 4 bits. No index is checked, as in FreeType.
+        if (size < 0 || size > 15) { // The specification has 4 bits.
             count -= 2 * pairs;
-            return;
+            return 0;
         }
-        for (int i = 0; i < pairs; i++) {
-            int index = index("cvt", controlValues);
-            int exception = pop();
-            if ((exception >> 4 & 15) == size) {
-                int steps = (exception & 15) - 8; // There is no 0, so the upper half starts with 1.
-                int change = (steps < 0 ? steps : steps + 1) * (F26Dot6.ONE >> graphics.deltaShift);
-                setControlValue(index, controlValues[index] + change);
-            }
+        return pairs;
+    }
+
+    /** Pops an exception and returns its change, or 0 if it is for another size. */
+    private int popException(int offset) throws FontFormatException {
+        int exception = pop();
+        if ((exception >> 4 & 15) != state.pixelsPerEm - graphics.deltaBase - offset) {
+            return 0;
         }
+        int steps = (exception & 15) - 8; // There is no 0, so the upper half starts with 1.
+        return (steps < 0 ? steps : steps + 1) * (F26Dot6.ONE >> graphics.deltaShift);
     }
 
     /** Pops an index and checks it. */
@@ -558,6 +629,42 @@ final class HintInterpreter {
     private void pushVector(HintVector vector) throws FontFormatException {
         push(vector.x());
         push(vector.y());
+    }
+
+    /** Pops two points and returns the vector between their current positions. */
+    private HintVector popLine() throws FontFormatException {
+        int end = popPoint();
+        int start = popPoint();
+        HintZone endZone = checkPoint(graphics.zp2, end);
+        HintZone startZone = checkPoint(graphics.zp1, start);
+        return line(startZone.currentX[start] - endZone.currentX[end],
+                startZone.currentY[start] - endZone.currentY[end], isPerpendicular());
+    }
+
+    /** Pops two points and sets the vectors for their current and their original positions. */
+    private void setDualProjection() throws FontFormatException {
+        int end = popPoint();
+        int start = popPoint();
+        HintZone endZone = checkPoint(graphics.zp2, end);
+        HintZone startZone = checkPoint(graphics.zp1, start);
+        int x = startZone.originalX[start] - endZone.originalX[end];
+        int y = startZone.originalY[start] - endZone.originalY[end];
+        graphics.dual = line(x, y, isPerpendicular());
+        // As in FreeType, points with the same original position also disable the rotation of the current vector.
+        graphics.projection = line(startZone.currentX[start] - endZone.currentX[end],
+                startZone.currentY[start] - endZone.currentY[end], isPerpendicular() && (x != 0 || y != 0));
+    }
+
+    private boolean isPerpendicular() {
+        return (frame.code.opcode() & 1) != 0;
+    }
+
+    /** If both points are at the same position, this is the x axis whether it should be perpendicular or not. */
+    private static HintVector line(int x, int y, boolean isPerpendicular) {
+        if (x == 0 && y == 0) {
+            return HintVector.X_AXIS;
+        }
+        return isPerpendicular ? HintVector.normalize(-y, x) : HintVector.normalize(x, y); // counter-clockwise
     }
 
     private int popZone() throws FontFormatException {
@@ -608,6 +715,243 @@ final class HintInterpreter {
                 }
             }
         }
+    }
+
+    // Points
+
+    /** As in FreeType, only the lowest 16 bits count, except for {@code GC} and {@code IP}. */
+    private int popPoint() throws FontFormatException {
+        return pop() & 0xFFFF;
+    }
+
+    private void checkPoints() throws FontFormatException {
+        if (kind == Kind.FPGM) {
+            throw error("points are unavailable in fpgm");
+        }
+    }
+
+    /** Returns the zone for reading after checking that it has the point. */
+    private HintZone checkPoint(int zoneNumber, int point) throws FontFormatException {
+        checkPoints();
+        HintZone zone = zoneNumber == 0 ? twilight : points;
+        if (point < 0 || point >= zone.count()) {
+            throw error("point " + Integer.toUnsignedString(point) + " does not exist, the "
+                    + (zoneNumber == 0 ? "twilight zone" : "glyph") + " has " + zone.count() + " points");
+        }
+        return zone;
+    }
+
+    /** Returns the zone for changing it. */
+    private HintZone checkMovablePoint(int zoneNumber, int point) throws FontFormatException {
+        HintZone zone = checkPoint(zoneNumber, point);
+        if (zone == state.twilight) {
+            twilight = zone.copy();
+            return twilight;
+        }
+        return zone;
+    }
+
+    /** Returns the current coordinate of a point along the projection vector. */
+    private int project(HintZone zone, int point) {
+        return graphics.projection.project(zone.currentX[point], zone.currentY[point]);
+    }
+
+    /** Returns the current distance of a point from another one along the projection vector. */
+    private int measure(HintZone zone, int point, HintZone baseZone, int base) {
+        return graphics.projection.project(zone.currentX[point] - baseZone.currentX[base],
+                zone.currentY[point] - baseZone.currentY[base]);
+    }
+
+    /**
+     * Returns the distance of two points in their original positions along the dual projection vector.
+     *
+     * @param isScaled false for measuring in the unscaled units of the glyph, which the twilight zone does not have
+     */
+    private int measureOriginal(HintZone zone, int point, HintZone baseZone, int base, boolean isScaled) {
+        return isScaled
+                ? graphics.dual.project(zone.originalX[point] - baseZone.originalX[base],
+                        zone.originalY[point] - baseZone.originalY[base])
+                : graphics.dual.project(zone.unscaledX[point] - baseZone.unscaledX[base],
+                        zone.unscaledY[point] - baseZone.unscaledY[base]);
+    }
+
+    /** Returns how to move points along the freedom vector by a distance along the projection vector. */
+    private HintMovement movement() {
+        if (movement.projection() != graphics.projection || movement.freedom() != graphics.freedom) {
+            movement = HintMovement.of(graphics.projection, graphics.freedom);
+        }
+        return movement;
+    }
+
+    private void move(HintZone zone, int point, int distance) {
+        movement().move(zone, point, distance);
+    }
+
+    /** Returns how many points the instruction pops, and resets this number for the next one. */
+    private int takeLoop() throws FontFormatException {
+        int loop = graphics.loop;
+        if (loop > count) {
+            throw error("there are too few elements on the stack for " + loop + " points");
+        }
+        use(loop);
+        graphics.loop = 1;
+        return loop;
+    }
+
+    private int readCoordinate(boolean isOriginal) throws FontFormatException {
+        int point = pop();
+        HintZone zone = checkPoint(graphics.zp2, point);
+        return isOriginal ? graphics.dual.project(zone.originalX[point], zone.originalY[point]) : project(zone, point);
+    }
+
+    private void writeCoordinate() throws FontFormatException {
+        int coordinate = pop();
+        int point = popPoint();
+        HintZone zone = checkMovablePoint(graphics.zp2, point);
+        move(zone, point, coordinate - project(zone, point));
+        if (graphics.zp2 == 0) {
+            zone.resetOriginal(point); // not in the specification, but in the rasterizers of FreeType and Microsoft
+        }
+    }
+
+    private int measureDistance(boolean isOriginal) throws FontFormatException {
+        int start = popPoint();
+        int end = popPoint();
+        HintZone endZone = checkPoint(graphics.zp0, end);
+        HintZone startZone = checkPoint(graphics.zp1, start);
+        if (!isOriginal) {
+            return measure(endZone, end, startZone, start);
+        }
+        boolean isScaled = graphics.zp0 == 0 || graphics.zp1 == 0;
+        int distance = measureOriginal(endZone, end, startZone, start, isScaled);
+        return isScaled ? distance : F26Dot6.scale(distance, points.scale);
+    }
+
+    /** Touches a point without moving it, unless it should be rounded. */
+    private void movePoint(boolean isRounded) throws FontFormatException {
+        int point = popPoint();
+        HintZone zone = checkMovablePoint(graphics.zp0, point);
+        int position = project(zone, point);
+        move(zone, point, isRounded ? graphics.rounding.round(position) - position : 0);
+        graphics.rp0 = point;
+        graphics.rp1 = point;
+    }
+
+    private void movePointToControlValue(boolean isRounded) throws FontFormatException {
+        int target = controlValues[controlValueIndex()];
+        int point = popPoint();
+        HintZone zone = checkMovablePoint(graphics.zp0, point);
+        if (graphics.zp0 == 0) {
+            // This creates the point, wherever it was before. Its original position is never rounded.
+            zone.place(point, graphics.freedom.multiplyX(target), graphics.freedom.multiplyY(target));
+        }
+        int position = project(zone, point);
+        if (isRounded) {
+            // Also in the twilight zone, where only different vectors can cause a large difference
+            if (Math.abs(target - position) > graphics.controlValueCutIn) {
+                target = position;
+            }
+            target = graphics.rounding.round(target);
+        }
+        move(zone, point, target - position);
+        graphics.rp0 = point;
+        graphics.rp1 = point;
+    }
+
+    /** Moves a point to a distance from the stack, relative to the first reference point. */
+    private void movePointFromReference(boolean isNextReference) throws FontFormatException {
+        int distance = pop();
+        int point = popPoint();
+        int reference = graphics.rp0;
+        HintZone zone = checkMovablePoint(graphics.zp1, point); // first, because this can replace the twilight zone
+        HintZone referenceZone = checkPoint(graphics.zp0, reference);
+        if (graphics.zp1 == 0) { // This creates the point, wherever it was before.
+            zone.place(point, movement().moveX(referenceZone.originalX[reference], distance),
+                    movement().moveY(referenceZone.originalY[reference], distance));
+        }
+        move(zone, point, distance - measure(zone, point, referenceZone, reference));
+        graphics.rp1 = reference;
+        graphics.rp2 = point;
+        if (isNextReference) {
+            graphics.rp0 = point;
+        }
+    }
+
+    /** Moves points by a distance along the freedom vector itself, wherever the projection vector points. */
+    private void shiftPoints() throws FontFormatException {
+        int distance = pop();
+        int x = graphics.freedom.multiplyX(distance);
+        int y = graphics.freedom.multiplyY(distance);
+        for (int i = takeLoop(); i > 0; i--) {
+            int point = popPoint();
+            HintZone zone = checkMovablePoint(graphics.zp2, point);
+            zone.currentX[point] += x;
+            zone.currentY[point] += y;
+            zone.touched[point] |= (byte) freedomFlags();
+        }
+    }
+
+    /** Pops exceptions for certain sizes and moves the points of those for the current one. */
+    private void adjustPoints(int offset) throws FontFormatException {
+        checkPoints();
+        for (int i = popExceptions(offset); i > 0; i--) {
+            int point = popPoint();
+            checkPoint(graphics.zp0, point);
+            int change = popException(offset);
+            if (change != 0) {
+                move(checkMovablePoint(graphics.zp0, point), point, change);
+            }
+        }
+    }
+
+    /** Moves points to the same coordinate as the first reference point. */
+    private void alignPoints() throws FontFormatException {
+        int reference = graphics.rp0;
+        checkPoint(graphics.zp0, reference); // also if there is nothing to align
+        for (int i = takeLoop(); i > 0; i--) {
+            int point = popPoint();
+            HintZone zone = checkMovablePoint(graphics.zp1, point);
+            // The zone of the reference point can be the one that is now a copy.
+            move(zone, point, -measure(zone, point, checkPoint(graphics.zp0, reference), reference));
+        }
+    }
+
+    /** Moves points so that they are between the other two reference points like in their original positions. */
+    private void interpolatePoints() throws FontFormatException {
+        int loop = takeLoop();
+        int base = graphics.rp1;
+        int end = graphics.rp2;
+        boolean isScaled = graphics.zp0 == 0 || graphics.zp1 == 0 || graphics.zp2 == 0;
+        HintZone baseZone = checkPoint(graphics.zp0, base);
+        HintZone endZone = graphics.zp1 == 0 ? twilight : points;
+        int originalRange = 0;
+        int currentRange = 0;
+        if (end < endZone.count()) { // Popular fonts have others, so FreeType accepts them even in its strict mode.
+            originalRange = measureOriginal(endZone, end, baseZone, base, isScaled);
+            currentRange = measure(endZone, end, baseZone, base);
+        }
+        for (int i = 0; i < loop; i++) {
+            int point = pop();
+            HintZone zone = checkMovablePoint(graphics.zp2, point);
+            baseZone = checkPoint(graphics.zp0, base); // It can be the zone that is now a copy.
+            int distance = measureOriginal(zone, point, baseZone, base, isScaled);
+            if (originalRange != 0) {
+                distance = F26Dot6.multiplyDivide(distance, currentRange, originalRange);
+            } // Otherwise, FreeType does not convert an unscaled distance, although it is used as a scaled one.
+            move(zone, point, distance - measure(zone, point, baseZone, base));
+        }
+    }
+
+    private void untouch() throws FontFormatException {
+        int point = popPoint();
+        HintZone zone = checkMovablePoint(graphics.zp0, point);
+        zone.touched[point] &= (byte) ~freedomFlags();
+    }
+
+    /** Returns the directions of the freedom vector alone, even if distances cannot move points along it. */
+    private int freedomFlags() {
+        return (graphics.freedom.x() != 0 ? HintZone.TOUCHED_X : 0)
+                | (graphics.freedom.y() != 0 ? HintZone.TOUCHED_Y : 0);
     }
 
     // Control flow
