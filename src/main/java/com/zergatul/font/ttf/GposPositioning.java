@@ -33,6 +33,9 @@ import java.util.function.IntPredicate;
  *
  * <p>The values are those of the default instance of a variable font, unless {@link #at} selects another position. This
  * neither changes which lookups there are, nor which glyphs they match.
+ *
+ * <p>Applying the lookups does not change them, and values are read with a new cursor each time. The result can thus be
+ * used for any number of runs. It refers to the data of the font.
  */
 final class GposPositioning {
 

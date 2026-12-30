@@ -225,9 +225,10 @@ class TextRenderTest {
         Optional<FontDesign> fallbackDesign = Optional.of(FontDesign.ofDefault(fallback));
         CoverageMaskCache masks = new CoverageMaskCache(0);
         OutlineCache outlines = new OutlineCache(RenderCache.MAX_OUTLINE_BYTES);
-        TextRender first = TextRender.create(design, fallbackDesign, "pqsp", SETTINGS, masks, outlines);
+        LayoutPlanCache plans = new LayoutPlanCache(RenderCache.MAX_PLANS);
+        TextRender first = TextRender.create(design, fallbackDesign, "pqsp", SETTINGS, masks, outlines, plans);
         TextRender second = TextRender.create(design, fallbackDesign, "spq",
-                new RenderSettings(33, 4, 4, 1, 0, 0), masks, outlines);
+                new RenderSettings(33, 4, 4, 1, 0, 0), masks, outlines, plans);
         GlyphRender glyph = font.render(
                 font.selectCodePoint('p'), font.axes().defaults(), SETTINGS, masks, outlines);
         assertSame(first.glyphs().get(0).glyph().outline(), second.glyphs().get(1).glyph().outline());
@@ -238,10 +239,11 @@ class TextRenderTest {
         for (int i = 0; i < 2; i++) {
             assertEquals("The outlines of this text are too complex. Shorten the text",
                     assertThrows(IllegalArgumentException.class, () -> TextRender.create(design, Optional.empty(),
-                            "p".repeat(TextRender.MAX_POINTS / points + 1), SETTINGS, masks, outlines)).getMessage());
+                            "p".repeat(TextRender.MAX_POINTS / points + 1), SETTINGS, masks, outlines, plans))
+                            .getMessage());
             assertEquals("x U+0078 from the fallback font uses glyph 3: malformed",
                     assertThrows(FontFormatException.class, () -> TextRender.create(
-                            design, fallbackDesign, "pqxxs", SETTINGS, masks, outlines)).getMessage());
+                            design, fallbackDesign, "pqxxs", SETTINGS, masks, outlines, plans)).getMessage());
         }
         assertEquals(List.of(2, 1), primary);
         assertEquals(List.of(2, 3, 3), other); // Only the malformed one is read again.

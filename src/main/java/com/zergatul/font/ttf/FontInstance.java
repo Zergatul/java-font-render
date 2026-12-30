@@ -178,7 +178,11 @@ final class FontInstance {
         return vary(face.gposStackedMarks(script, language));
     }
 
-    private Optional<GposPositioning> vary(Optional<GposPositioning> positioning) {
+    /**
+     * Returns lookups that were read from the face, for example by a {@link LayoutPlan}, with their values at this
+     * position. Nothing is read again.
+     */
+    Optional<GposPositioning> vary(Optional<GposPositioning> positioning) {
         return positioning.map(lookups -> lookups.at(gposVariations));
     }
 }

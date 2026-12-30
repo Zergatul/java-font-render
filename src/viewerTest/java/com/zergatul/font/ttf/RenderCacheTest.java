@@ -3,8 +3,10 @@ package com.zergatul.font.ttf;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
@@ -42,6 +44,7 @@ class RenderCacheTest {
 
     private final CountingCache cache = new CountingCache();
     private final OutlineCache outlines = new OutlineCache(RenderCache.MAX_OUTLINE_BYTES);
+    private final LayoutPlanCache plans = new LayoutPlanCache(RenderCache.MAX_PLANS);
 
     private static ViewerFont font() throws FontFormatException {
         TestFont font = new TestFont().map('p', 'p', PLAIN, 's', 's', SPACE).colors(
@@ -81,7 +84,8 @@ class RenderCacheTest {
 
     private void assertUnaffected(ViewerFont font, String text, RenderSettings settings) throws FontFormatException {
         TextRender expected = font.renderText(text, settings);
-        TextRender actual = TextRender.create(FontDesign.ofDefault(font), Optional.empty(), text, settings, cache, outlines);
+        TextRender actual = TextRender.create(FontDesign.ofDefault(font), Optional.empty(), text, settings, cache, outlines,
+                plans);
         assertEquals(expected.ink(), actual.ink());
         assertEquals(expected.problem(), actual.problem());
         assertMask(expected.placed(), actual.placed());
@@ -115,7 +119,7 @@ class RenderCacheTest {
     @Test
     void glyphsAndLinesShareTheirMasks() throws FontFormatException {
         ViewerFont font = font();
-        TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ppp", COLOR, cache, outlines);
+        TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ppp", COLOR, cache, outlines, plans);
         assertEquals(1, cache.misses); // Whole advances keep the fraction.
         font.render(font.selectCodePoint('p'), List.of(), COLOR, cache, outlines);
         font.render(font.selectCodePoint('p'), List.of(), MONOCHROME, cache, outlines);
@@ -141,7 +145,7 @@ class RenderCacheTest {
                 assertEquals(expected.bounds(), actual.bounds());
                 assertEquals(expected.glyph().metrics(), actual.glyph().metrics());
                 TextRender line = TextRender.create(
-                        new FontDesign(font, values), Optional.empty(), "a", MONOCHROME, cache, outlines);
+                        new FontDesign(font, values), Optional.empty(), "a", MONOCHROME, cache, outlines, plans);
                 assertMask(TextRender.create(new FontDesign(font, values), Optional.empty(), "a", MONOCHROME).placed(),
                         line.placed());
                 // Every render has a new instance, which still knows the metrics of the shared outline.
@@ -160,9 +164,9 @@ class RenderCacheTest {
         RenderSettings large = settings(400, 16, 0, MONOCHROME.coloring());
         for (int pass = 0; pass < 2; pass++) {
             assertEquals(Optional.empty(), TextRender.create(
-                    FontDesign.ofDefault(font), Optional.empty(), "p", large, cache, outlines).problem());
+                    FontDesign.ofDefault(font), Optional.empty(), "p", large, cache, outlines, plans).problem());
             TextRender rejected = TextRender.create(
-                    FontDesign.ofDefault(font), Optional.empty(), "p".repeat(60), large, cache, outlines);
+                    FontDesign.ofDefault(font), Optional.empty(), "p".repeat(60), large, cache, outlines, plans);
             assertTrue(rejected.problem().isPresent());
             assertTrue(rejected.placed().mask().isEmpty());
         }
@@ -194,6 +198,67 @@ class RenderCacheTest {
         assertEquals(0, glyphs.bytes());
     }
 
+    /** The fonts lose their kerning after the first render, so only the cache can still have it. */
+    @Test
+    void linesReuseTheLookupsOfEarlierOnes() throws FontFormatException {
+        TestFont primary = new TestFont().map('p', 'p', PLAIN).gpos(PLAIN, PLAIN, 0, 0, -100);
+        TestFont other = new TestFont().map('x', 'x', PLAIN).gpos(PLAIN, PLAIN, 0, 0, 50);
+        byte[] data = primary.bytes();
+        byte[] otherData = other.bytes();
+        ViewerFont font = new ViewerFile(Path.of("primary.ttf"), data).firstReadableFace();
+        ViewerFont fallback = new ViewerFile(Path.of("fallback.ttf"), otherData).firstReadableFace();
+        RenderCache renders = new RenderCache().forFonts(Set.of(font.face().key(), fallback.face().key()));
+        for (int size : new int[] { 10, 20 }) {
+            for (String text : List.of("ppxx", "xxxpp", "pp")) {
+                RenderSettings settings = new RenderSettings(size, 4, 4, 1, 0, 0, Kerning.GPOS, COLOR.coloring());
+                TextRender render = TextRender.create(FontDesign.ofDefault(font),
+                        Optional.of(FontDesign.ofDefault(fallback)), text, settings, renders.masks(),
+                        renders.outlines(), renders.plans());
+                int expected = switch (text) {
+                    case "ppxx" -> -50;
+                    case "xxxpp" -> 0;
+                    default -> -100;
+                };
+                assertEquals(expected * size / 1000.0, render.kerning(), 1e-9);
+                assertEquals(text.equals("pp") ? 1 : text.length() - 2, render.pairs().size());
+                removeFeatures(data, primary);
+                removeFeatures(otherData, other);
+            }
+        }
+        assertEquals(0, font.renderText("pp", new RenderSettings(10, 4, 4, 1, 0, 0, Kerning.GPOS, COLOR.coloring()))
+                .kerning());
+        assertEquals(2, renders.plans().size());
+    }
+
+    /** Clears the only language system in {@code GPOS} of an open font. */
+    private static void removeFeatures(byte[] data, TestFont font) {
+        ByteBuffer file = ByteBuffer.wrap(data);
+        int record = 12 + 16 * List.copyOf(font.tables.keySet()).indexOf("GPOS");
+        int table = file.getInt(record + 8);
+        Arrays.fill(data, table + 18, table + file.getShort(table + 6), (byte) 0);
+    }
+
+    @Test
+    void onlyOpenFontsKeepTheirLookups() throws FontFormatException {
+        RenderCache renders = new RenderCache();
+        ViewerFont primary = font();
+        ViewerFont fallback = new TestFont().map('x', 'x', PLAIN).open();
+        renders.forFonts(Set.of(primary.face().key(), fallback.face().key()));
+        for (String text : List.of("p", "s", "px")) { // The fallback font is not read until a character needs it.
+            TextRender.create(FontDesign.ofDefault(primary), Optional.of(FontDesign.ofDefault(fallback)), text, COLOR,
+                    renders.masks(), renders.outlines(), renders.plans());
+            assertEquals(text.length(), renders.plans().size());
+        }
+        LayoutSettings settings = new LayoutSettings(COLOR.kerning(), COLOR.substitutions(), COLOR.marks());
+        LayoutPlan plan = renders.plans().plan(primary.face(), settings);
+        assertEquals(2, renders.plans().size()); // the one that the renders have used
+        renders.forFonts(Set.of(primary.face().key()));
+        assertEquals(1, renders.plans().size());
+        assertSame(plan, renders.plans().plan(primary.face(), settings));
+        renders.forFonts(Set.of());
+        assertEquals(0, renders.plans().size());
+    }
+
     /** As in the window, where the fonts can change while a render waits. Only the worker touches the cache. */
     @Test
     void rendersInTheBackgroundUseTheirOwnFonts() throws FontFormatException {
@@ -207,8 +272,9 @@ class RenderCacheTest {
             tasks.submit(() -> {
                 RenderCache cache = renders.forFonts(open);
                 TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ps", COLOR, cache.masks(),
-                        cache.outlines());
+                        cache.outlines(), cache.plans());
                 assertEquals(2, cache.outlines().size());
+                assertEquals(1, cache.plans().size());
                 return cache.masks().size();
             }, sizes::add, e -> fail(e));
             assertEquals(sizes.size(), fonts.indexOf(font)); // nothing before the worker runs

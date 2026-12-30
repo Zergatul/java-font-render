@@ -383,8 +383,8 @@ final class TextLine {
             ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
-        return layOut(font, fallback, text, kerning, substitutions, marks, script, language, trace,
-                new LayoutGlyphs());
+        return layOut(font, fallback, text, new LayoutSettings(kerning, substitutions, marks, script, language),
+                trace, new LayoutPlanCache(0), Optional.empty());
     }
 
     /**
@@ -402,23 +402,40 @@ final class TextLine {
             ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace, OutlineCache cache)
             throws FontFormatException {
-        return layOut(font, fallback, text, kerning, substitutions, marks, script, language, trace,
-                new LayoutGlyphs(cache));
+        return layOut(font, fallback, text, new LayoutSettings(kerning, substitutions, marks, script, language),
+                trace, new LayoutPlanCache(0), Optional.of(cache));
     }
 
-    private static TextLine layOut(
-            ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
-            MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace, LayoutGlyphs glyphs)
+    /**
+     * Lays out a text without fallback fonts, see {@link #layOut(ScaledFont, FontFallback, String, LayoutSettings,
+     * Consumer, LayoutPlanCache, Optional)}.
+     */
+    static TextLine layOut(
+            ScaledFont font, String text, LayoutSettings settings, LayoutPlanCache plans,
+            Optional<OutlineCache> outlines) throws FontFormatException {
+        return layOut(font, FontFallback.NONE, text, settings, _ -> {}, plans, outlines);
+    }
+
+    /**
+     * Lays out a text like {@link #layOut(ScaledFont, FontFallback, String, Kerning, Substitutions, MarkPositioning,
+     * String, String, Consumer)}, but takes the lookups in {@code GSUB} and {@code GPOS} from a cache. The result is the
+     * same, and so are all exceptions, calls of the fallback and traces.
+     *
+     * <p>Only the lookups that a font needs are read and added. Fonts and glyphs are still selected for every line, and
+     * the lookups are applied to them again. Even if the cache cannot keep anything, a line reads the lookups of each
+     * face only once.
+     *
+     * @param plans    belongs to the caller. The line does not refer to it.
+     * @param outlines has outlines and advance widths of earlier lines, if present. Both caches are independent.
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, LayoutSettings settings,
+            Consumer<PairAdjustment> trace, LayoutPlanCache plans, Optional<OutlineCache> outlines)
             throws FontFormatException {
-        Objects.requireNonNull(kerning, "kerning");
-        Objects.requireNonNull(substitutions, "substitutions");
-        Objects.requireNonNull(marks, "marks");
         Objects.requireNonNull(fallback, "fallback");
-        LayoutTable.parseTag(script); // also if they are not needed
-        LayoutTable.parseTag(language);
-        List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(
-                font.instance(), fallback, text, substitutions, script, language);
-        return layOutResolved(font, resolvedRuns, glyphs, kerning, substitutions, marks, script, language, trace);
+        LayoutGlyphs glyphs = outlines.isPresent() ? new LayoutGlyphs(outlines.get()) : new LayoutGlyphs();
+        List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(font.instance(), fallback, text, settings, plans);
+        return layOutResolved(font, resolvedRuns, glyphs, settings, trace, plans);
     }
 
     /**
@@ -430,22 +447,23 @@ final class TextLine {
             ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, Substitutions requested,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
-        return layOutResolved(
-                font, resolvedRuns, new LayoutGlyphs(), kerning, requested, marks, script, language, trace);
+        return layOutResolved(font, resolvedRuns, new LayoutGlyphs(),
+                new LayoutSettings(kerning, requested, marks, script, language), trace, new LayoutPlanCache(0));
     }
 
     /**
      * Lays out the same line as the method above, without reading the glyphs again that the caller has already checked.
      *
-     * @param shared glyphs of this line that are already known. The others are added.
+     * @param shared   glyphs of this line that are already known. The others are added.
+     * @param settings the same as for the runs
+     * @param plans    has lookups of earlier lines, and receives those that are missing
      */
     static TextLine layOutResolved(
-            ScaledFont font, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, Kerning kerning,
-            Substitutions requested, MarkPositioning marks, String script, String language,
-            Consumer<PairAdjustment> trace) throws FontFormatException {
-        // The adjustments are read only once for each instance, no matter how many runs it has.
+            ScaledFont font, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, LayoutSettings settings,
+            Consumer<PairAdjustment> trace, LayoutPlanCache plans) throws FontFormatException {
+        // The plans are requested only once for each instance, no matter how many runs it has or what the cache keeps.
         Map<FontInstance, FontPositioning> positioningByInstance = new HashMap<>();
-        FontPositioning primary = FontPositioning.select(font, kerning, requested, marks, script, language);
+        FontPositioning primary = FontPositioning.select(font, plans.plan(font.face(), settings));
         positioningByInstance.put(font.instance(), primary);
         List<Run> runs = new ArrayList<>();
         List<LineGlyph> glyphs = new ArrayList<>();
@@ -454,7 +472,7 @@ final class TextLine {
             FontInstance instance = resolved.instance();
             int start = glyphs.size();
             FontPositioning source = positioningByInstance.computeIfAbsent(instance, _ -> FontPositioning.select(
-                    new ScaledFont(instance, font.pixelsPerEm()), kerning, requested, marks, script, language));
+                    new ScaledFont(instance, font.pixelsPerEm()), plans.plan(instance.face(), settings)));
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
             int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
@@ -544,30 +562,13 @@ final class TextLine {
      * Kerning and other positioning selected for one font of the line.
      *
      * @param kerning source that is used, never {@link Kerning#AUTO}
-     * @param gpos    has the kerning and the marks only if it is their source, and the requested features in any case
+     * @param gpos    lookups of the {@link LayoutPlan} with their values in the instance
      */
     private record FontPositioning(ScaledFont font, Kerning kerning, Optional<GposPositioning> gpos) {
 
-        static FontPositioning select(
-                ScaledFont font, Kerning requested, Substitutions features, MarkPositioning marks, String script,
-                String language) {
-            FontInstance instance = font.instance();
-            Optional<GposPositioning> gposKerning = requested == Kerning.GPOS || requested == Kerning.AUTO
-                    ? instance.gposKerning(script, language)
-                    : Optional.empty();
-            // Other features do not replace a missing kerning.
-            boolean usesLegacy = gposKerning.isEmpty() && (requested == Kerning.LEGACY || requested == Kerning.AUTO)
-                    && font.face().hasLegacyKerning();
-            Optional<GposPositioning> gpos = GposPositioning.combine(
-                    gposKerning, instance.gposPositioning(script, language, features));
-            if (marks != MarkPositioning.NONE) {
-                gpos = GposPositioning.combine(gpos, instance.gposMarks(script, language));
-            }
-            if (marks == MarkPositioning.GPOS_STACKED) {
-                gpos = GposPositioning.combine(gpos, instance.gposStackedMarks(script, language));
-            }
-            return new FontPositioning(font,
-                    gposKerning.isPresent() ? Kerning.GPOS : usesLegacy ? Kerning.LEGACY : Kerning.NONE, gpos);
+        static FontPositioning select(ScaledFont font, LayoutPlan plan) {
+            LayoutPlan.Positioning positioning = plan.positioning();
+            return new FontPositioning(font, positioning.kerning(), font.instance().vary(positioning.gpos()));
         }
 
         MarkPositioning marks() {

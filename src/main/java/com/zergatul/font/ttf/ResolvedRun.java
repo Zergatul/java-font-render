@@ -38,11 +38,27 @@ record ResolvedRun(
     static List<ResolvedRun> resolve(
             FontInstance primary, FontFallback fallback, String text, Substitutions requested, String script,
             String language) throws FontFormatException {
+        return resolve(primary, fallback, text,
+                new LayoutSettings(Kerning.NONE, requested, MarkPositioning.NONE, script, language),
+                new LayoutPlanCache(0));
+    }
+
+    /**
+     * Returns the same as {@link #resolve(FontInstance, FontFallback, String, Substitutions, String, String)}.
+     *
+     * @param settings only the substitutions, script and language affect the result. The others select the plans, so
+     *                 use the same for {@link TextLine#layOutResolved}.
+     * @param plans    has lookups of earlier lines, and receives those that are missing
+     */
+    static List<ResolvedRun> resolve(
+            FontInstance primary, FontFallback fallback, String text, LayoutSettings settings, LayoutPlanCache plans)
+            throws FontFormatException {
+        Substitutions requested = settings.substitutions();
         List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary.face(), fallback, text);
         // Every face has a single instance, which is only requested once, even if the answers would differ.
         Map<FontFace, FontInstance> instances = new HashMap<>();
         instances.put(primary.face(), primary);
-        // The substitutions are read only once for each face, no matter how many runs it has.
+        // They are requested only once for each face, no matter how many runs it has or what the cache keeps.
         Map<FontFace, Optional<GsubSubstitution>> substitutionByFace = new HashMap<>();
         GsubSubstitution.ExpansionBudget budget = new GsubSubstitution.ExpansionBudget();
         List<ResolvedRun> runs = new ArrayList<>();
@@ -64,7 +80,7 @@ record ResolvedRun(
             List<SubstitutedGlyph> glyphs = characters.subList(start, end).stream().map(SubstitutedGlyph::of).toList();
             Optional<GsubSubstitution> rules = requested.equals(Substitutions.NONE)
                     ? Optional.empty()
-                    : substitutionByFace.computeIfAbsent(face, _ -> face.gsubSubstitution(script, language, requested));
+                    : substitutionByFace.computeIfAbsent(face, _ -> plans.plan(face, settings).substitution());
             if (rules.isEmpty()) {
                 runs.add(new ResolvedRun(instance, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
                 continue;

@@ -122,7 +122,8 @@ class SharedOutlineTest {
         FaceOutline checked = glyphs.get(font.instance(), BOX).outline();
         TextLine line = TextLine.layOutResolved(font,
                 ResolvedRun.resolve(font.instance(), FontFallback.NONE, "bjb", Substitutions.NONE, "latn", "dflt"),
-                glyphs, Kerning.NONE, Substitutions.NONE, MarkPositioning.NONE, "latn", "dflt", _ -> {});
+                glyphs, new LayoutSettings(Kerning.NONE, Substitutions.NONE, MarkPositioning.NONE), _ -> {},
+                new LayoutPlanCache(0));
         assertEquals(List.of(BOX, HOOK), provider.requests);
         assertSame(checked, line.glyphs().getFirst().outline());
         assertSharesByGlyph(line);

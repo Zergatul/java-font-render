@@ -56,7 +56,8 @@ record TextRender(
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings)
             throws FontFormatException {
-        return create(primary, fallback, text, settings, new CoverageMaskCache(0), new OutlineCache(0));
+        return create(primary, fallback, text, settings, new CoverageMaskCache(0), new OutlineCache(0),
+                new LayoutPlanCache(0));
     }
 
     /**
@@ -70,13 +71,15 @@ record TextRender(
      *                 not, so that a line does not depend on what was shown before.
      * @param outlines has outlines and metrics from earlier renders, to which the same applies. Color layers do not use
      *                 it.
+     * @param plans    has the lookups of the fonts from earlier renders
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph or a color layer that is
      *                                  needed is malformed
      */
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
-            GlyphCache<CoverageMask> masks, OutlineCache outlines) throws FontFormatException {
+            GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans)
+            throws FontFormatException {
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
@@ -84,18 +87,17 @@ record TextRender(
         FontFallback candidates = (fallback.isPresent()
                 ? FontFallback.ofInstances(fallback.get().instance()) : FontFallback.NONE)
                 .with(settings.fallbackStrategy());
-        List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, settings.substitutions(),
-                TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
+        LayoutSettings features = new LayoutSettings(settings.kerning(), settings.substitutions(), settings.marks());
+        List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, features, plans);
         LayoutGlyphs glyphs = checkOutlines(instance.face(), runs, outlines);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
-                new ScaledFont(instance, settings.pixelsPerEm()), runs, glyphs, settings.kerning(),
-                settings.substitutions(), settings.marks(), TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE,
+                new ScaledFont(instance, settings.pixelsPerEm()), runs, glyphs, features,
                 step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
                     }
-                });
+                }, plans);
         // A part of the steps would not add up to the actual kerning.
         boolean hasTooManyPairs = kerning.size() > MAX_KERNING_STEPS;
         List<KerningPair> pairs = hasTooManyPairs ? List.of() : KerningPair.group(kerning);

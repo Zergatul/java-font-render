@@ -33,6 +33,9 @@ import java.util.function.Consumer;
  * refers to a glyph that does not exist, reading fails instead of returning a part of the substitutions. Applying them
  * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups,
  * or if it creates too many glyphs.
+ *
+ * <p>Applying the lookups does not change them, and each run has its own buffer, cursors and limits. The result can thus
+ * be used for any number of runs. It refers to the data of the font through {@link GdefTable}.
  */
 final class GsubSubstitution {
 

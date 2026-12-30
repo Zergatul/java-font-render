@@ -721,12 +721,13 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                 () -> {
                     RenderCache cache = renderCache.forFonts(openFonts);
                     return TextRender.create(
-                            design, fallbackDesign, text, settings, cache.masks(), cache.outlines());
+                            design, fallbackDesign, text, settings, cache.masks(), cache.outlines(),
+                            cache.plans());
                 },
                 this::showText, this::showTextError);
     }
 
-    /** Returns the fonts whose masks and outlines can still be useful. The single glyph can be from an earlier fallback. */
+    /** Returns the fonts whose cached data can still be useful. The single glyph can be from an earlier fallback. */
     private Set<FontFace.Key> openFonts() {
         return Stream.of(font, fallback, glyphFont).filter(Objects::nonNull).map(open -> open.face().key())
                 .collect(Collectors.toUnmodifiableSet());
