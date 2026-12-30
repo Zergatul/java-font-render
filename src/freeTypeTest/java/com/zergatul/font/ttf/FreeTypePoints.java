@@ -4,11 +4,13 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.freetype.FT_Face;
+import org.lwjgl.util.freetype.FT_GlyphSlot;
 import org.lwjgl.util.freetype.FT_Outline;
 import org.lwjgl.util.freetype.FT_Vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Optional;
 
 import static org.lwjgl.util.freetype.FreeType.*;
@@ -25,8 +27,10 @@ final class FreeTypePoints implements AutoCloseable {
      * @param coordinates x and y of each point in turn as 26.6 numbers, relative to the first phantom point
      * @param touched     flags of {@link HintZone}
      * @param onCurve     false for control points
+     * @param contourEnds last point of each contour
+     * @param advance     distance between the first two phantom points, rounded to whole pixels, as a 26.6 number
      */
-    record Outline(int[] coordinates, byte[] touched, boolean[] onCurve) {}
+    record Outline(int[] coordinates, byte[] touched, boolean[] onCurve, int[] contourEnds, int advance) {}
 
     private final long library;
     private final ByteBuffer file;
@@ -49,23 +53,34 @@ final class FreeTypePoints implements AutoCloseable {
 
     /** Returns nothing if {@code fpgm}, {@code prep} or the program of the glyph fails. */
     Optional<Outline> load(int glyphId, int pixelsPerEm) throws IOException {
+        return load(0, glyphId, pixelsPerEm);
+    }
+
+    Optional<Outline> load(int faceIndex, int glyphId, int pixelsPerEm) throws IOException {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer pointer = stack.mallocPointer(1);
-            check(FT_New_Memory_Face(library, file, 0, pointer));
+            check(FT_New_Memory_Face(library, file, faceIndex, pointer));
             FT_Face face = FT_Face.create(pointer.get(0));
             try {
                 check(FT_Set_Pixel_Sizes(face, 0, pixelsPerEm));
-                int flags = FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | FT_LOAD_PEDANTIC | FT_RENDER_MODE_MONO << 16;
+                // FT_LOAD_COMPUTE_METRICS ignores the advance widths in hdmx.
+                int flags = FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | FT_LOAD_PEDANTIC | FT_LOAD_COMPUTE_METRICS
+                        | FT_RENDER_MODE_MONO << 16;
                 return FT_Load_Glyph(face, glyphId, flags) == 0
-                        ? Optional.of(copy(face.glyph().outline())) : Optional.empty();
+                        ? Optional.of(copy(face.glyph())) : Optional.empty();
             } finally {
                 FT_Done_Face(face);
             }
         }
     }
 
-    private static Outline copy(FT_Outline outline) {
+    private static Outline copy(FT_GlyphSlot slot) {
+        FT_Outline outline = slot.outline();
+        int advance = (int) slot.advance().x();
         int count = Short.toUnsignedInt(outline.n_points());
+        if (count == 0) { // Then there may be no arrays.
+            return new Outline(new int[0], new byte[0], new boolean[0], new int[0], advance);
+        }
         int[] coordinates = new int[2 * count];
         byte[] touched = new byte[count];
         boolean[] onCurve = new boolean[count];
@@ -77,7 +92,9 @@ final class FreeTypePoints implements AutoCloseable {
             touched[i] = (byte) (tags.get(i) >> 3 & 3); // FT_CURVE_TAG_TOUCH_X and FT_CURVE_TAG_TOUCH_Y
             onCurve[i] = (tags.get(i) & FT_CURVE_TAG_ON) != 0;
         }
-        return new Outline(coordinates, touched, onCurve);
+        int[] contourEnds = new int[Short.toUnsignedInt(outline.n_contours())];
+        Arrays.setAll(contourEnds, i -> Short.toUnsignedInt(outline.contours().get(i)));
+        return new Outline(coordinates, touched, onCurve, contourEnds, advance);
     }
 
     @Override

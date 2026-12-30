@@ -44,6 +44,11 @@ final class F26Dot6 {
         return value + ONE - 1 & -ONE;
     }
 
+    /** Returns the nearest integer, where a tie goes to the greater one, unlike the rounding of programs. */
+    static int round(int value) {
+        return floor(value + ONE / 2);
+    }
+
     /**
      * Converts font units to pixels, rounded to the nearest number, where a tie goes away from zero as in FreeType.
      *

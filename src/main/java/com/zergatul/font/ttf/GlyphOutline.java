@@ -156,9 +156,14 @@ final class GlyphOutline implements FaceOutline {
      * that starts and ends at its own control point.
      */
     void traceTo(QuadraticPathSink sink) {
+        trace(contourEnds, onCurve, xs, ys, sink);
+    }
+
+    /** Passes contours to the sink like {@link #traceTo(QuadraticPathSink)}, in the units of the coordinates. */
+    static void trace(int[] contourEnds, boolean[] onCurve, double[] xs, double[] ys, QuadraticPathSink sink) {
         int first = 0;
         for (int last : contourEnds) {
-            traceContour(first, last, sink);
+            traceContour(onCurve, xs, ys, first, last, sink);
             first = last + 1;
         }
     }
@@ -168,7 +173,8 @@ final class GlyphOutline implements FaceOutline {
         traceTo((QuadraticPathSink) sink);
     }
 
-    private void traceContour(int first, int last, QuadraticPathSink sink) {
+    private static void traceContour(
+            boolean[] onCurve, double[] xs, double[] ys, int first, int last, QuadraticPathSink sink) {
         double startX;
         double startY;
         int from = first; // Points from..to remain after the starting point.

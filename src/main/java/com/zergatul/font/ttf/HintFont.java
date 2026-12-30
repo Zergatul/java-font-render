@@ -4,14 +4,13 @@ package com.zergatul.font.ttf;
  * TrueType font whose {@code fpgm} has run, so that it can be prepared for any number of sizes.
  *
  * <p>It never changes and does not read the font anymore, so several threads can use it at once. Nothing is cached:
- * keep the {@link HintState} of a size to run several glyphs. Rendering does not use this class yet.
+ * keep the {@link HintState} of a size to run several glyphs. {@link HintedFace} does this together with the glyphs of
+ * the font. Rendering does not use either class yet.
  */
 final class HintFont {
 
     /** Largest size for which the scale of every font fits into a 16.16 fixed-point number. */
     static final int MAX_PIXELS_PER_EM = 8191;
-
-    private static final HintProgram NO_PROGRAM = new HintProgram(0, new byte[0]);
 
     private final HintState font; // after fpgm
     private final HintProgram prep;
@@ -37,8 +36,8 @@ final class HintFont {
         int unitsPerEm = hints.unitsPerEm();
         short[] controlValues = hints.controlValues(HintState.MAX_CONTROL_VALUES)
                 .map(TrueTypeHints.ControlValues::values).orElse(new short[0]);
-        HintProgram prep = hints.controlValueProgram().orElse(NO_PROGRAM);
-        HintProgram fpgm = hints.fontProgram().orElse(NO_PROGRAM);
+        HintProgram prep = hints.controlValueProgram().orElse(HintProgram.EMPTY);
+        HintProgram fpgm = hints.fontProgram().orElse(HintProgram.EMPTY);
         HintState font = HintInterpreter.run(HintInterpreter.Kind.FPGM, fpgm, initial).state();
         return new HintFont(font, prep, controlValues, unitsPerEm);
     }

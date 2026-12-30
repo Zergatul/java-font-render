@@ -114,15 +114,10 @@ final class HintZone {
         }
         Arrays.fill(zone.onCurve, count, zone.count(), false);
         for (int i = 0; i < 2; i++) {
-            zone.currentX[count + i] = roundPhantom(zone.currentX[count + i]);
-            zone.currentY[count + 2 + i] = roundPhantom(zone.currentY[count + 2 + i]);
+            zone.currentX[count + i] = F26Dot6.round(zone.currentX[count + i]);
+            zone.currentY[count + 2 + i] = F26Dot6.round(zone.currentY[count + 2 + i]);
         }
         return zone;
-    }
-
-    /** Unlike the rounding of programs, ties always go up. */
-    private static int roundPhantom(int coordinate) {
-        return F26Dot6.floor(coordinate + F26Dot6.ONE / 2);
     }
 
     /**

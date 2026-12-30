@@ -3,14 +3,15 @@ package com.zergatul.font.ttf;
 import java.util.Optional;
 
 /**
- * Reads the hinting data of a face with TrueType outlines for diagnostics and {@link HintFont}. Nothing is executed
- * here, and rendering does not use this class.
+ * Reads the hinting data of a face with TrueType outlines for diagnostics, {@link HintFont} and {@link HintedFace}.
+ * Nothing is executed here, and rendering does not use this class.
  *
  * <p>It is separate from {@link FontFace}, so that opening a font never reads this data. Every method reads its own
  * table when it is called, so one that is malformed does not affect the others. An optional table that the font does
  * not have is empty, while a malformed one is an error.
  *
- * <p>The glyph locations are kept after the first glyph. Instances must not be used by several threads at once.
+ * <p>The glyph locations are kept after the first glyph. Until {@link #outlines} has returned once, an instance must
+ * not be used by several threads at once.
  */
 final class TrueTypeHints {
 
@@ -115,6 +116,12 @@ final class TrueTypeHints {
 
     int numGlyphs() throws FontFormatException {
         return locations().numGlyphs();
+    }
+
+    /** Returns the descriptions of all glyphs, which use the same locations as {@link #glyph}. */
+    GlyfTable outlines() throws FontFormatException {
+        LocaTable loca = locations();
+        return new GlyfTable(glyf, loca);
     }
 
     /**

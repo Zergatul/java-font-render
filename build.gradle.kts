@@ -213,6 +213,11 @@ testing {
                     jvmArgs(lwjglArguments)
                     systemProperty("java.awt.headless", "true")
                     shouldRunAfter(tasks.test)
+                    providers.gradleProperty("comparisonFonts").orNull?.let {
+                        systemProperty("comparisonFonts", file(it).path)
+                        maxHeapSize = "1g"
+                        outputs.upToDateWhen { false }
+                    }
                 }
             }
         }

@@ -200,6 +200,17 @@ final class HintFontBuilder {
         tables.putIfAbsent("hmtx", hmtx.array());
     }
 
+    /** Returns the bytes of an {@code OS/2} table with nothing but typographic metrics. */
+    static int[] os2(int version, int ascender, int descender) {
+        int[] table = new int[version == 0 ? 78 : 100];
+        table[1] = version;
+        table[68] = ascender >> 8;
+        table[69] = ascender;
+        table[70] = descender >> 8;
+        table[71] = descender;
+        return table;
+    }
+
     static byte[] bytes(int... values) {
         byte[] bytes = new byte[values.length];
         for (int i = 0; i < values.length; i++) {
