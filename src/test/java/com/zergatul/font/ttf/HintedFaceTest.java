@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import static com.zergatul.font.ttf.CompositeGlyphTest.*;
 import static com.zergatul.font.ttf.HintFontBuilder.os2;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -150,6 +151,176 @@ class HintedFaceTest {
         }
     }
 
+    // Composite glyphs, at 15 pixels per em if not noted otherwise. The hinted square is 128 0 512 0 512 704 128 704.
+
+    @Test
+    void movesHintedComponents() throws FontFormatException {
+        // Both coordinates are rounded after scaling: 31.68 to 32, which is half a pixel and goes up, and 96.
+        assertPoints("128 0 512 0 512 704 128 704 160 96 544 96 544 800 160 800",
+                squares(null, new int[] { XY, 0, 33, 100 }));
+        HintedGlyph glyph = squares(null, new int[] { XY | ROUND, 0, 33, 100 });
+        assertPoints("128 0 512 0 512 704 128 704 192 128 576 128 576 832 192 832", glyph);
+        assertEquals("M 2 0 L 8 0 L 8 11 L 2 11 Z M 3 2 L 9 2 L 9 13 L 3 13 Z", path(glyph));
+        assertEquals(9 * 64, glyph.advanceWidth());
+    }
+
+    @Test
+    void transformsHintedComponents() throws FontFormatException {
+        String first = "128 0 512 0 512 704 128 704 ";
+        assertPoints(first + "160 96 352 96 352 448 160 448",
+                squares(null, new int[] { XY | SCALE, 0, 100, 100, 0x2000 }));
+        assertPoints(first + "-32 96 -416 96 -416 448 -32 448",
+                squares(null, new int[] { XY | XY_SCALE, 0, 100, 100, -0x4000, 0x2000 }));
+        // x is the negative y, and y is x.
+        assertPoints(first + "96 224 96 608 -608 608 -608 224",
+                squares(null, new int[] { XY | TWO_BY_TWO, 0, 100, 100, 0, 0x4000, -0x4000, 0 }));
+    }
+
+    /** Scaling an offset does not mirror or rotate it. FreeType also scales it if both flags are set. */
+    @Test
+    void scalesOffsets() throws FontFormatException {
+        String moved = "128 0 512 0 512 704 128 704 -16 48 -208 48 -208 400 -16 400";
+        int[] component = { XY | XY_SCALE | SCALED_OFFSET, 0, 100, 100, -0x2000, 0x2000 };
+        assertPoints(moved, squares(null, component));
+        component[0] |= UNSCALED_OFFSET;
+        assertPoints(moved, squares(null, component));
+        component[0] = XY | XY_SCALE | UNSCALED_OFFSET;
+        assertPoints("128 0 512 0 512 704 128 704 32 96 -160 96 -160 448 32 448", squares(null, component));
+        // Without a matrix, there is nothing to scale with.
+        assertPoints("128 0 512 0 512 704 128 704 224 96 608 96 608 800 224 800",
+                squares(null, new int[] { XY | SCALED_OFFSET, 0, 100, 100 }));
+    }
+
+    @Test
+    void attachesHintedPoints() throws FontFormatException {
+        assertPoints("128 0 512 0 512 704 128 704 512 704 896 704 896 1408 512 1408",
+                squares(null, new int[] { 0, 0, 2, 0 }));
+        // The matrix applies first, and a component without points is not attached at all.
+        assertPoints("128 0 512 0 512 704 128 704 512 704 704 704 704 1056 512 1056",
+                squares(null, new int[] { SCALE, 0, 2, 0, 0x2000 }));
+        assertPoints("128 0 512 0 512 704 128 704", squares(null, new int[] { 0, 1, 99, 99 }));
+    }
+
+    /** At 10 pixels per em, both glyphs have their origin at 26 / 64. */
+    @Test
+    void componentsCanProvideMetrics() throws FontFormatException {
+        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE)
+                .composite(100, 700, new int[][] { { XY, 0, 0, 0 } }, (int[]) null)
+                .composite(100, 700, new int[][] { { XY, 0, 0, 0 }, { XY | INSTRUCTIONS, 0, 0, 0 } })
+                .composite(100, 700, new int[][] { { XY | USE_MY_METRICS, 0, 100, 0 } }, (int[]) null)
+                .table("hmtx", metrics(570, 60, 1000, 60, 1000, 60, 1000, 60));
+        HintedSize size = read(builder).atSize(10);
+        // Neither missing nor empty instructions round the origin of the composite glyph itself.
+        for (int glyphId = 1; glyphId < 3; glyphId++) {
+            assertEquals(38, size.glyph(glyphId).x(0));
+            assertEquals(10 * 64, size.glyph(glyphId).advanceWidth());
+        }
+        // The component has rounded its own one, which does not follow the offset.
+        assertPoints("128 0 384 0 384 448 128 448", size.glyph(3));
+        assertEquals(6 * 64, size.glyph(3).advanceWidth());
+        size = read(builder.table("prep", HintAssembler.bytes("PUSHB 1 1 INSTCTRL"))).atSize(10);
+        assertEquals(128 - 26, size.glyph(3).x(0));
+    }
+
+    /** The program copies the original and current position of the first phantom point, and moves the second one. */
+    @Test
+    void compositeProgramsUseHintedComponents() throws FontFormatException {
+        HintedFace face = read(new HintFontBuilder().polygon(SQUARE, HintAssembler.bytes(ROUND_SQUARE))
+                .composite(100, 700, new int[][] { { XY, 0, 0, 0 }, { XY | INSTRUCTIONS, 0, 100, 0 } },
+                        HintAssembler.bytes("SVTCA[1] PUSHB 0 8 GC[1] SCFS PUSHB 1 8 GC[0] SCFS PUSHW 9 700 SCFS "
+                                + "PUSHB 2 6 7 MD[1] SCFS PUSHB 3 7 GC[1] SCFS"))
+                .table("hmtx", metrics(570, 60, 570, 60)));
+        HintedGlyph glyph = face.atSize(15).glyph(1);
+        // The origin is at 38 before and 64 after rounding. The hinted square is 384 wide and starts at 128 + 96.
+        assertPoints("-26 0 0 0 320 704 160 704 160 0 544 0 544 704 160 704", glyph);
+        assertEquals(10 * 64, glyph.advanceWidth()); // 636
+    }
+
+    @Test
+    void doesNotRoundOffsetsIfPrepDisablesHinting() throws FontFormatException {
+        HintedSize size = read(new HintFontBuilder().polygon(SQUARE)
+                .composite(0, 0, new int[][] { { XY | ROUND | INSTRUCTIONS, 0, 33, 100 } }, HintAssembler.bytes("POP"))
+                .table("prep", HintAssembler.bytes("PUSHB 1 1 INSTCTRL"))).atSize(15);
+        assertPoints("128 96 512 96 512 768 128 768", size.glyph(1));
+    }
+
+    /** The program needs 36 points in the twilight zone. The one of a small component only leaves 30 of them. */
+    @Test
+    void twilightZoneDoesNotGrowAgain() throws FontFormatException {
+        int[] program = HintAssembler.bytes("PUSHB 0 SZPS PUSHB 35 MDAP");
+        int[] same = { XY | INSTRUCTIONS, 0, 0, 0 };
+        HintedSize size = read(new HintFontBuilder().limits(2, 100, 64, 32, 8, 256, 1000)
+                .polygon(SQUARE).polygon(SQUARE, HintAssembler.bytes("PUSHB 0 MDAP"))
+                .composite(0, 0, new int[][] { same, same, same, same }, program)
+                .composite(0, 0, new int[][] { { XY, 1, 0, 0 }, same, same, same }, program)).atSize(10);
+        assertEquals(16, size.glyph(2).pointCount());
+        assertMessage("glyph 3: glyph program, byte 5 (MDAP[0]): point 35 does not exist, the twilight zone has 30 "
+                + "points", size, 3);
+    }
+
+    /** IUP would not move anything if the points were still touched by the programs of the components. */
+    @Test
+    void compositeProgramsStartWithUntouchedPoints() throws FontFormatException {
+        assertPoints("128 64 512 64 512 768 128 768 128 0 512 0 512 704 128 704",
+                squares("SVTCA[0] PUSHB 0 64 SCFS IUP[0]", new int[] { XY | INSTRUCTIONS, 0, 0, 0 }));
+    }
+
+    @Test
+    void onlyLastComponentEnablesInstructions() throws FontFormatException {
+        HintedSize size = read(new HintFontBuilder().polygon(SQUARE).glyph(new byte[0])
+                .composite(0, 0, new int[][] { { XY | INSTRUCTIONS, 0, 0, 0 }, { XY, 0, 0, 0 } },
+                        HintAssembler.bytes("POP"))
+                .composite(0, 0, new int[][] { { XY | INSTRUCTIONS, 1, 0, 0 } }, HintAssembler.bytes("POP")))
+                .atSize(10);
+        assertEquals(8, size.glyph(2).pointCount());
+        HintedGlyph empty = size.glyph(3); // Its instructions do not run either.
+        assertEquals(0, empty.contourCount());
+        assertEquals(6 * 64, empty.advanceWidth());
+    }
+
+    /** Each program increases numbers in the storage area, the control values and the twilight zone. */
+    @Test
+    void programsOfOneGlyphShareTheirState() throws FontFormatException {
+        String increase = "SVTCA[1] PUSHB 0 DUP RS PUSHB 1 ADD WS PUSHB 0 DUP RCVT PUSHB 2 ADD WCVTP "
+                + "PUSHB 0 SZPS PUSHB 0 DUP GC[0] PUSHB 4 ADD SCFS PUSHB 0 GC[0] PUSHB 1 SZPS ";
+        // Record the rounded value before disabling rounding for the rest of this program.
+        String copy = increase + "PUSHB 0 RS ADD PUSHB 0 RCVT ADD PUSHB 0 SWAP SCFS PUSHB 2 77 ROUND[00] ROFF SCFS";
+        HintedFace face = read(new HintFontBuilder().table("cvt ", 0, 0).polygon(SQUARE, HintAssembler.bytes(copy))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY, 0, 0, 0 }, { XY | INSTRUCTIONS, 0, 0, 0 } },
+                        HintAssembler.bytes(copy.replace("PUSHB 0 SWAP", "PUSHB 1 SWAP"))));
+        HintedSize size = face.atSize(10);
+        for (int i = 0; i < 2; i++) { // The next glyph does not see any of it.
+            assertEquals(7, size.glyph(0).x(0));
+            HintedGlyph glyph = size.glyph(1);
+            assertEquals("7 14 21 28", join(new int[] { glyph.x(0), glyph.x(4), glyph.x(8), glyph.x(1) }));
+            assertEquals("64 64 64", join(new int[] { glyph.x(2), glyph.x(6), glyph.x(10) }));
+        }
+    }
+
+    @Test
+    void nestedGlyphsNumberTheirOwnPoints() throws FontFormatException {
+        // The inner glyph moves its second contour, and the outer one attaches the inner one to its first component.
+        HintedGlyph glyph = read(new HintFontBuilder().polygon(SQUARE)
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { INSTRUCTIONS, 0, 2, 0 } },
+                        HintAssembler.bytes("SVTCA[1] PUSHB 4 0 SCFS PUSHB 4 SRP1 PUSHB 1 SHC[1]"))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { 0, 1, 1, 4 } }, (int[]) null)).atSize(10).glyph(2);
+        assertPoints("64 0 320 0 320 448 64 448 384 -448 640 -448 640 0 384 0 320 0 576 0 576 448 320 448", glyph);
+        assertEquals(3, glyph.contourCount());
+        assertEquals(11, glyph.contourEnd(2));
+    }
+
+    @Test
+    void nestedZoneShiftPreservesTheOrigin() throws FontFormatException {
+        // SHZ must stop at the last local contour point even when another component precedes this one.
+        HintedGlyph glyph = read(new HintFontBuilder().polygon(SQUARE)
+                .composite(0, 0, new int[][] { { XY | INSTRUCTIONS, 0, 0, 0 } },
+                        HintAssembler.bytes("SVTCA[1] PUSHB 0 64 SHPIX PUSHB 0 SRP1 PUSHB 1 SHZ[1]"))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY | USE_MY_METRICS, 1, 0, 0 } }, (int[]) null))
+                .atSize(10).glyph(2);
+        assertPoints("64 0 320 0 320 448 64 448 128 0 384 0 384 448 128 448", glyph);
+        assertEquals(6 * 64, glyph.advanceWidth());
+    }
+
     // Phantom points
 
     @Test
@@ -213,12 +384,83 @@ class HintedFaceTest {
     // Problems
 
     @Test
-    void rejectsCompositeGlyphs() throws FontFormatException {
-        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE).polygon(SQUARE).composite(0, 1, 0);
-        for (String prep : new String[] { "", "PUSHB 1 1 INSTCTRL" }) {
-            HintedSize size = read(builder.table("prep", HintAssembler.bytes(prep))).atSize(10);
-            assertMessage("glyph 2: hinting does not support composite glyphs yet", size, 2);
-            assertEquals(4, size.glyph(0).pointCount());
+    void rejectsMalformedCompositeGlyphs() throws FontFormatException {
+        HintedSize size = read(new HintFontBuilder().polygon(SQUARE).polygon(SQUARE, HintAssembler.bytes("POP"))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY, 1, 0, 0 } }, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY | INSTRUCTIONS, 0, 0, 0 } },
+                        HintAssembler.bytes("PUSHB 12 MDAP"))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { 0, 0, 4, 0 } }, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { 0, 0, 0, 4 } }, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 7, 0, 0 } }, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY, 6, 0, 0 } }, (int[]) null)).atSize(10);
+        assertMessage("glyph 1: glyph program, byte 0 (POP): there are too few elements on the stack", size, 2);
+        assertMessage("glyph 3: glyph program, byte 2 (MDAP[0]): point 12 does not exist, the glyph has 12 points",
+                size, 3);
+        String unsupported = " such points and phantom points are not supported";
+        assertMessage("glyph 4: component 1 is attached by preceding point 4, but there are only 4" + unsupported,
+                size, 4);
+        assertMessage("glyph 5: component 1 is attached by its own point 4, but there are only 4" + unsupported,
+                size, 5);
+        assertMessage("glyph 6: glyph is a component of itself", size, 6);
+        assertMessage("glyph 7: glyph is a component of itself", size, 7);
+        assertEquals(4, size.glyph(0).pointCount());
+    }
+
+    /** Every glyph from 1 on only contains the previous one. */
+    @Test
+    void limitsNestedGlyphs() throws FontFormatException {
+        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE);
+        for (int i = 0; i < 65; i++) {
+            builder.composite(0, 0, new int[][] { { XY, i, 100, 0 } }, (int[]) null);
+        }
+        HintedSize size = read(builder).atSize(10);
+        assertEquals(64 + 64 * 64, size.glyph(64).x(0));
+        assertMessage("glyph 1: composite glyphs are nested more than 64 levels deep", size, 65);
+    }
+
+    @Test
+    void limitsPointsAndComponentsInTotal() throws FontFormatException {
+        int[][] many = new int[16382][];
+        Arrays.fill(many, new int[] { XY, 0, 0, 0 });
+        int[][] empty = new int[40000][];
+        Arrays.fill(empty, new int[] { XY, 1, 0, 0 });
+        HintedSize size = read(new HintFontBuilder().polygon(SQUARE).glyph(new byte[0])
+                .composite(0, 0, many, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 2, 0, 0 }, { XY, 0, 0, 0 } }, (int[]) null)
+                .composite(0, 0, empty, (int[]) null)
+                .composite(0, 0, new int[][] { { XY, 4, 0, 0 }, { XY, 4, 0, 0 } }, (int[]) null)).atSize(10);
+        assertEquals(65528, size.glyph(2).pointCount());
+        assertMessage("glyph 0: hinting supports up to 65531 points, but there are 65532", size, 3);
+        assertEquals(0, size.glyph(4).pointCount());
+        assertMessage("glyph 4: outline exceeds 65535 components in total", size, 5);
+    }
+
+    @Test
+    void limitsStepsOfAllPrograms() throws FontFormatException {
+        int[][] many = new int[1000][];
+        Arrays.fill(many, new int[] { XY, 2, 0, 0 });
+        // The 70th storage copy alone takes the total over the limit. There is no later program to catch it.
+        int[][] writers = new int[70][];
+        Arrays.fill(writers, new int[] { XY, 3, 0, 0 });
+        HintFontBuilder builder = new HintFontBuilder().limits(2, 16, 60000, 32, 8, 256, 1000)
+                .table("fpgm", HintAssembler.bytes("PUSHB 0 FDEF " + "NOT ".repeat(1000) + "ENDF"))
+                .polygon(SQUARE, HintAssembler.bytes("PUSHB 0 PUSHW 2500 0 LOOPCALL"))
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, { XY, 0, 0, 0 } }, (int[]) null)
+                // Few steps, but a program that is long, and one that copies the storage area
+                .polygon(SQUARE, HintAssembler.bytes("PUSHW 30001 JMPR " + "NOT ".repeat(30000)))
+                .polygon(SQUARE, HintAssembler.bytes("PUSHB 0 1 WS"))
+                .composite(0, 0, many, (int[]) null)
+                .composite(0, 0, writers, (int[]) null)
+                .composite(0, 0, Arrays.copyOf(writers, 69), (int[]) null);
+        HintedSize size = read(builder).atSize(10);
+        assertEquals(69 * 4, size.glyph(6).pointCount());
+        for (int glyphId : new int[] { 0, 2, 3 }) {
+            assertEquals(4, size.glyph(glyphId).pointCount());
+        }
+        for (int glyphId : new int[] { 1, 4, 5 }) {
+            String message = assertThrows(FontFormatException.class, () -> size.glyph(glyphId)).getMessage();
+            assertTrue(message.endsWith("this program and those of preceding components need more than 4194304 steps"),
+                    message);
         }
     }
 
@@ -308,6 +550,17 @@ class HintedFaceTest {
         assertThrows(FontFormatException.class, () -> read(builder));
         FontFace face = new FontFile(new FontReader(builder.build())).face(0);
         assertEquals("M 100 0 L 500 0 L 500 700 L 100 700 Z", path(face.outline(0)));
+    }
+
+    /**
+     * Hints a glyph at 15 pixels per em, whose first component is the unchanged square. Glyph 1 is empty.
+     *
+     * @param program null for no instructions
+     */
+    private static HintedGlyph squares(String program, int[] second) throws FontFormatException {
+        return read(new HintFontBuilder().polygon(SQUARE, HintAssembler.bytes(ROUND_SQUARE)).glyph(new byte[0])
+                .composite(0, 0, new int[][] { { XY, 0, 0, 0 }, second },
+                        program == null ? null : HintAssembler.bytes(program))).atSize(15).glyph(2);
     }
 
     private static HintedFace read(HintFontBuilder builder) throws FontFormatException {

@@ -4,15 +4,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Glyph assembled from other glyphs. Instructions are skipped.
+ * Glyph assembled from other glyphs. Its own instructions are skipped, see {@link TrueTypeHints#glyph} for them.
  *
  * <p>This is the description as stored in the font. Referenced glyphs are known to exist, but have not been read,
  * so point numbers are not verified and the references can form a cycle. {@link OutlineResolver} deals with both.
  *
  * @param components components in the order in which their points are numbered, at least one
  * @param overlap    whether the font declares that components could overlap, which it is not required to do
+ * @param runsInstructions whether the last component declares instructions. If only another one does, they are there as
+ *                   well, but FreeType does not run them.
  */
-record CompositeGlyph(GlyphBounds bounds, List<Component> components, boolean overlap) implements Glyph {
+record CompositeGlyph(GlyphBounds bounds, List<Component> components, boolean overlap, boolean runsInstructions)
+        implements Glyph {
 
     /** Largest component count that {@code maxp} can declare. */
     static final int MAX_COMPONENTS = 65535;
@@ -61,9 +64,11 @@ record CompositeGlyph(GlyphBounds bounds, List<Component> components, boolean ov
          * Moves the component by a vector in font units.
          *
          * @param scaled      whether the matrix of the component applies to the vector as well
+         * @param ambiguous   whether the font asks for both a scaled and an unscaled vector. Then {@code scaled} is
+         *                    false, which is the default, but FreeType scales it.
          * @param roundToGrid whether the vector should be rounded to whole pixels when the glyph is grid-fitted
          */
-        record Offset(int x, int y, boolean scaled, boolean roundToGrid) implements Placement {}
+        record Offset(int x, int y, boolean scaled, boolean ambiguous, boolean roundToGrid) implements Placement {}
 
         /**
          * Moves the component so that two points coincide.
@@ -100,7 +105,7 @@ record CompositeGlyph(GlyphBounds bounds, List<Component> components, boolean ov
         if (hasInstructions) {
             glyph.skip(glyph.readUInt16());
         }
-        return new CompositeGlyph(bounds, components, overlap);
+        return new CompositeGlyph(bounds, components, overlap, (flags & WE_HAVE_INSTRUCTIONS) != 0);
     }
 
     /** Reads a component from a reader positioned after its flags. */
@@ -152,7 +157,9 @@ record CompositeGlyph(GlyphBounds bounds, List<Component> components, boolean ov
         int x = areWords ? glyph.readInt16() : glyph.readInt8();
         int y = areWords ? glyph.readInt16() : glyph.readInt8();
         // Offsets are unscaled by default, which also applies if both flags are set.
-        boolean scaled = (flags & (SCALED_COMPONENT_OFFSET | UNSCALED_COMPONENT_OFFSET)) == SCALED_COMPONENT_OFFSET;
-        return new Placement.Offset(x, y, scaled, (flags & ROUND_XY_TO_GRID) != 0);
+        boolean asksForScaled = (flags & SCALED_COMPONENT_OFFSET) != 0;
+        boolean asksForUnscaled = (flags & UNSCALED_COMPONENT_OFFSET) != 0;
+        return new Placement.Offset(x, y, asksForScaled && !asksForUnscaled, asksForScaled && asksForUnscaled,
+                (flags & ROUND_XY_TO_GRID) != 0);
     }
 }

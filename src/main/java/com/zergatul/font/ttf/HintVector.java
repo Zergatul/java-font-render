@@ -1,4 +1,5 @@
-// Vector normalization adapted from FreeType 2.14.3, src/base/ftcalc.c (FT_Vector_NormLen).
+// Vector normalization adapted from FreeType 2.14.3, src/base/ftcalc.c (FT_Vector_NormLen), and vector length from
+// src/base/fttrigon.c (FT_Vector_Length).
 // Copyright (C) 1996-2026 by David Turner, Robert Wilhelm, and Werner Lemberg.
 // Distributed under the FreeType Project License, see META-INF/freetype/FTL.TXT.
 package com.zergatul.font.ttf;
@@ -9,6 +10,9 @@ record HintVector(int x, int y) {
     static final int ONE = 0x4000;
     static final HintVector X_AXIS = new HintVector(ONE, 0);
     static final HintVector Y_AXIS = new HintVector(0, ONE);
+
+    private static final int LENGTH_STEPS = 23;
+    private static final long LENGTH_SCALE = 0xDBD95B16L; // 0.8587853 as a 0.32 number, which undoes all steps
 
     /**
      * Returns the unit vector with the direction of another one, which cannot be (0, 0).
@@ -52,6 +56,40 @@ record HintVector(int x, int y) {
             reciprocal += change;
         } while (change > 0);
         return new HintVector(Integer.signum(x) * (unitX / 4), Integer.signum(y) * (unitY / 4));
+    }
+
+    /**
+     * Returns the length of a vector in the unit of its coordinates, which have to be between -2<sup>29</sup> and
+     * 2<sup>29</sup>.
+     *
+     * <p>It is the same as in {@code FT_Vector_Length} of FreeType, which is not always the nearest integer. It rotates
+     * the vector towards the x axis in steps that only need shifts, and finally divides by how much these stretch it.
+     */
+    static int length(int x, int y) {
+        if (x == 0 || y == 0) {
+            return Math.abs(x + y);
+        }
+        int shift = Integer.numberOfLeadingZeros(Math.abs(x) | Math.abs(y)) - 2;
+        x <<= shift;
+        y <<= shift;
+        // Start with a rotation by a multiple of 90 degrees, so that at most 45 degrees remain.
+        int start = x;
+        if (y > x) {
+            x = y > -start ? y : -start;
+            y = y > -start ? -start : -y;
+        } else if (y < -x) {
+            x = -y;
+            y = start;
+        }
+        for (int i = 1; i < LENGTH_STEPS; i++) {
+            int half = 1 << i - 1;
+            int changeX = y + half >> i;
+            int changeY = x + half >> i;
+            x += y > 0 ? changeX : -changeX;
+            y += y > 0 ? -changeY : changeY;
+        }
+        x = (int) (x * LENGTH_SCALE + 0x40000000L >> 32);
+        return shift == 0 ? x : (x + (1 << (shift - 1))) >> shift;
     }
 
     /**

@@ -38,8 +38,8 @@ class CompositeGlyphTest {
                 .int16(WORDS).int16(4).int16(32768).int16(65535));
         assertEquals(GlyfTableTest.BOUNDS, glyph.bounds());
         assertEquals(List.of(
-                unscaled(1, new Placement.Offset(127, -128, false, false)),
-                unscaled(2, new Placement.Offset(32767, -32768, false, false)),
+                unscaled(1, new Placement.Offset(127, -128, false, false, false)),
+                unscaled(2, new Placement.Offset(32767, -32768, false, false, false)),
                 unscaled(3, new Placement.PointMatch(127, 255)),
                 unscaled(4, new Placement.PointMatch(32768, 65535))), glyph.components());
         assertFalse(glyph.overlap());
@@ -59,14 +59,14 @@ class CompositeGlyphTest {
 
     @ParameterizedTest
     @CsvSource({
-            "0, false",
-            SCALED_OFFSET + ", true",
-            UNSCALED_OFFSET + ", false",
-            (SCALED_OFFSET | UNSCALED_OFFSET) + ", false" // contradictory, so the default applies
+            "0, false, false",
+            SCALED_OFFSET + ", true, false",
+            UNSCALED_OFFSET + ", false, false",
+            (SCALED_OFFSET | UNSCALED_OFFSET) + ", false, true" // contradictory, so the default applies
     })
-    void offsetsAreUnscaledByDefault(int flags, boolean scaled) throws IOException {
+    void offsetsAreUnscaledByDefault(int flags, boolean scaled, boolean ambiguous) throws IOException {
         CompositeGlyph glyph = read(composite().int16(XY | flags).int16(0).int8(1, 2));
-        assertEquals(List.of(unscaled(0, new Placement.Offset(1, 2, scaled, false))), glyph.components());
+        assertEquals(List.of(unscaled(0, new Placement.Offset(1, 2, scaled, ambiguous, false))), glyph.components());
     }
 
     @Test
@@ -75,7 +75,7 @@ class CompositeGlyphTest {
                 .int16(XY | ROUND | MORE).int16(0).int8(1, 2)
                 .int16(XY | USE_MY_METRICS).int16(0).int8(1, 2));
         assertEquals(List.of(
-                unscaled(0, new Placement.Offset(1, 2, false, true)),
+                unscaled(0, new Placement.Offset(1, 2, false, false, true)),
                 new Component(0, 1, 0, 0, 1, offset(1, 2), true)), glyph.components());
     }
 
@@ -97,11 +97,17 @@ class CompositeGlyphTest {
 
     @Test
     void skipsInstructionsDeclaredByAnyComponent() throws IOException {
-        assertEquals(2, read(composite()
+        CompositeGlyph glyph = read(composite()
                 .int16(XY | INSTRUCTIONS | MORE).int16(0).int8(0, 0)
                 .int16(XY).int16(0).int8(0, 0)
                 .int16(3).int8(1, 2, 3)
-                .int8(0)).components().size()); // padding
+                .int8(0)); // padding
+        assertEquals(2, glyph.components().size());
+        assertFalse(glyph.runsInstructions());
+        assertTrue(read(composite()
+                .int16(XY | MORE).int16(0).int8(0, 0)
+                .int16(XY | INSTRUCTIONS).int16(0).int8(0, 0)
+                .int16(0)).runsInstructions());
     }
 
     @Test
@@ -163,7 +169,7 @@ class CompositeGlyphTest {
     }
 
     private static Placement offset(int x, int y) {
-        return new Placement.Offset(x, y, false, false);
+        return new Placement.Offset(x, y, false, false, false);
     }
 
     private static Data composite() {

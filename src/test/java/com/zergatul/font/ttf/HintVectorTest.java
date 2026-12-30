@@ -36,6 +36,26 @@ class HintVectorTest {
         assertThrows(IllegalArgumentException.class, () -> HintVector.normalize(0, 0));
     }
 
+    /** The coordinates are 2.14 numbers of a matrix as 16.16 ones. */
+    @ParameterizedTest
+    @CsvSource({
+            "0, 0, 0", "0, -65536, 65536", "-131072, 0, 131072", "12, -16, 20", "-196608, 262144, 327680",
+            "65536, 65536, 92682", "-46340, 46340, 65535", "-131072, -131072, 185364", "4, 131072, 131072",
+            "536870912, 1, 536870913", "-536870912, 536870912, 759250123",
+    })
+    void measuresLength(int x, int y, int expected) {
+        assertEquals(expected, HintVector.length(x, y));
+    }
+
+    @Test
+    void lengthIsCloseToTheExactOne() {
+        for (int x = -0x20000; x <= 0x20000; x += 1028) {
+            for (int y = -0x20000; y <= 0x20000; y += 1028) {
+                assertEquals(Math.hypot(x, y), HintVector.length(x, y), 0.51, x + " " + y);
+            }
+        }
+    }
+
     @Test
     void projectsPositions() {
         assertEquals(7, HintVector.X_AXIS.project(7, 100));

@@ -1362,7 +1362,7 @@ result.state().twilight.current();  // temporary points
 - The interpreter adds four points to the declared twilight zone size. As in FreeType, it caps the result at the larger of 30 and twice the sum of the glyph point count and the control value count.
 - A point that does not exist is an error, as in the strict mode of FreeType. The only exception is `rp2` in `IP`, because some fonts depend on it.
 
-[`HintedFace`](#hinting-simple-glyphs) reads the points of a glyph from the font. Other callers supply the contour ends, the types of the points and four phantom points to `HintZone.glyph`. This example defines a curved shape at the origin with an advance width of 600 font units.
+[`HintedFace`](#hinting-glyphs) reads the points of a glyph and its components from the font. Other callers supply the contour ends, the types of the points and four phantom points to `HintZone.glyph`. This example defines a curved shape at the origin with an advance width of 600 font units.
 
 ```java
 int[] contourEnds = { 2 };                  // last point of each contour
@@ -1394,11 +1394,11 @@ The optional `freeTypeTest` suite compares calculations, the graphics state and 
 
 For geometry instructions, the suite compares coordinates, touch flags and on-curve flags directly. It runs selected and randomized programs on simple and composite glyphs with multiple contours and quadratic curves. Extra programs copy phantom and twilight point coordinates into the outline so the tests can read them through FreeType. The overflow comparison is skipped on platforms with 64-bit C `long`, where FreeType can retain values that wrap at 32 bits in Java.
 
-This software is based in part on the work of the [FreeType Team](https://freetype.org/). `HintVector.normalize` adapts the normalization part of FreeType 2.14.3's `FT_Vector_NormLen` to Java, returning 2.14 coordinates and omitting the length calculation. The [FreeType Project License](src/main/resources/META-INF/freetype/FTL.TXT) is included in the JAR.
+This software is based in part on the work of the [FreeType Team](https://freetype.org/). `HintVector.normalize` adapts the normalization part of FreeType 2.14.3's `FT_Vector_NormLen` to Java, returning 2.14 coordinates and omitting the length calculation. `HintVector.length` adapts `FT_Vector_Length` without the calculation of the angle. The [FreeType Project License](src/main/resources/META-INF/freetype/FTL.TXT) is included in the JAR.
 
-### Hinting simple glyphs
+### Hinting glyphs
 
-`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph, adds the phantom points, runs the program and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines.
+`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines.
 
 ```java
 HintedFace face = HintedFace.read(new FontFile(reader).directory(0)); // runs fpgm
@@ -1413,26 +1413,43 @@ glyph.traceTo(sink);                                                  // in pixe
 - `onCurve(point)` and the paths use the flags after the program. Points implied between two control points are only added to the paths, without rounding them to 1/64 of a pixel.
 - The outline is moved horizontally so that the first phantom point is the origin. The advance width is the distance to the second one, rounded to whole pixels as in FreeType, and can be negative.
 - The phantom points use the declared bounds of the glyph and its metrics in `hmtx`. For the vertical ones, the metrics come from `vhea` and `vmtx`. If either table is missing or empty, the typographic ascender and descender in `OS/2` are used instead, or those in `hhea` if `OS/2` has none.
-- A glyph without instructions is only scaled, but its phantom points are still rounded. This can move the outline by less than a pixel.
+- A simple glyph without instructions is only scaled, but its phantom points are still rounded. This can move the outline by less than a pixel.
 - If `prep` disables the programs of glyphs with `INSTCTRL`, no point is rounded, and only the advance width is a whole number of pixels.
 - A glyph without contours, such as a space, has an empty outline and an advance width. As in FreeType, its instructions are not run and its declared bounds do not count.
+
+A composite glyph is assembled in the same order as in FreeType. Every step rounds its result, so another order would give other coordinates.
+
+1. Each component is scaled and runs its own program, starting with the innermost ones.
+2. The matrix of the component applies to its hinted points.
+3. The component is moved by its offset, which is scaled and then rounded to whole pixels if the font sets ROUND_XY_TO_GRID. Or it is attached by the hinted positions of two points.
+4. The program of the composite glyph runs. The hinted components are its original outline, all points are untouched again, and the phantom points follow the last one.
+
+- The phantom points are those of the composite glyph itself, or those of the last component with USE_MY_METRICS after its program. The matrix and offset of this component do not apply to them.
+- If a composite glyph has no instructions or an empty program, its own phantom points are not rounded. The outline can then be moved by a fraction of a pixel.
+- The programs of a composite glyph and its components see each other's changes to the storage area, the control values and the twilight zone, in the order in which they run. The graphics state always starts as `prep` has left it. The next glyph sees none of this.
+- Only the flag of the last component enables the instructions of a composite glyph. If only another one declares them, they are not run.
+- For SCALED_COMPONENT_OFFSET, each coordinate of the offset is multiplied by the length of a row of the matrix, so it is neither mirrored nor rotated. This also applies if the font sets UNSCALED_COMPONENT_OFFSET as well. Unhinted outlines multiply it by the matrix, and do not scale it if both flags are set.
+- If `prep` disables the programs of glyphs, offsets are not rounded either.
 
 Some fonts and glyphs cannot be hinted. There is no fallback to unhinted outlines, so that the caller notices.
 
 - `HintedFace.read` throws `FontFormatException` for CFF outlines, missing or malformed required tables, malformed vertical metrics, and if `fpgm` fails. FreeType accepts metrics tables that are too short. `FontFace` can still open many of these fonts.
 - `atSize` throws the same exception if `prep` fails at this size.
-- `glyph` throws it with the glyph ID if the glyph is malformed, has more than 65,531 points or its program fails. This does not affect other glyphs.
-- Composite glyphs are not supported yet and also cause this exception.
+- `glyph` throws it with the ID of the glyph or component that is malformed or whose program fails. This does not affect glyphs that do not use it.
+- A glyph can have at most 65,531 points, 65,535 components in total and 64 levels of nesting. Cycles are errors. All programs of a composite glyph and its components share a limit of 2<sup>22</sup> steps, including the bytes of the programs and the number of elements copied for changes to storage, control values and the twilight zone.
+- `SHZ` stops at the last contour point of the current glyph. In a nested composite following another component, FreeType can include phantom points in this shift.
+- Components can only be attached by points of contours, not by phantom points. A component without points is not attached at all, so its point numbers do not matter, unless it is the first one.
+- Conflicting scale flags of a component and instructions that go beyond the end of the glyph are always errors. FreeType tolerates some of these.
 - Variable fonts always have their default coordinates. `cvar` and other variations are not used.
 - Advance widths in `hdmx` are not used. FreeType prefers them for proportional fonts unless `FT_LOAD_COMPUTE_METRICS` is set, so its advance width can differ without this flag.
 
-The optional `freeTypeTest` suite compares all points, flags, contours and advance widths with FreeType, without any tolerance. It uses generated fonts with each source of vertical metrics, whose programs also move phantom points, change flags or copy phantom points into the outline. Fonts in a directory are compared as well if it is set.
+The optional `freeTypeTest` suite compares all points, flags, contours and advance widths with FreeType, without any tolerance. It uses generated fonts with each source of vertical metrics, whose programs also move phantom points, change flags or copy phantom points into the outline. Other generated fonts have nested composite glyphs with all kinds of matrices, offsets, attachments and metrics, whose programs pass numbers on to each other. Fonts in a directory are compared as well if it is set.
 
 ```powershell
 .\gradlew.bat freeTypeTest --tests "*HintedFace*" "-PcomparisonFonts=C:/Windows/Fonts"
 ```
 
-This samples up to 300 glyphs per face at six sizes from 9 to 50 pixels per em. The test reports how many cases it compared, why it skipped any faces and the first error for each face where both implementations rejected a glyph.
+This samples up to 300 glyphs per face at six sizes from 9 to 50 pixels per em. This includes composite glyphs. The test reports how many cases it compared, why it skipped any faces and the first error for each face where both implementations rejected a glyph.
 
 ### Counting instructions
 
@@ -1459,7 +1476,7 @@ Use the Gradle wrapper with JDK 25. On Windows, run the following commands from 
 .\gradlew.bat comparisonTest
 ```
 
-The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-simple-glyphs) with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-glyphs) with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
 ### Comparison with HarfBuzz
 

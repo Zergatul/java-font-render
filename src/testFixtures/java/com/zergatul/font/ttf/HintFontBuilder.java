@@ -130,6 +130,33 @@ final class HintFontBuilder {
         return glyph(glyph.array());
     }
 
+    /**
+     * Adds a glyph from any components.
+     *
+     * @param xMin         declared left side, which the origin depends on. The left side bearing is the same.
+     * @param yMax         declared top, which the vertical phantom points depend on
+     * @param components   for each one its flags, glyph ID, two arguments and up to four 2.14 numbers for the matrix.
+     *                     The flags for more components and arguments of 16 bits are added.
+     * @param instructions null to not write any. The flags of the components have to declare them.
+     */
+    HintFontBuilder composite(int xMin, int yMax, int[][] components, int... instructions) {
+        int size = 10 + (instructions == null ? 0 : 2 + instructions.length);
+        for (int[] component : components) {
+            size += 2 * component.length;
+        }
+        ByteBuffer glyph = ByteBuffer.allocate(size);
+        put(glyph, -1, xMin, 0, 0, yMax);
+        for (int i = 0; i < components.length; i++) {
+            put(glyph, components[i][0] | 0x0001 | (i < components.length - 1 ? 0x0020 : 0));
+            put(glyph, Arrays.copyOfRange(components[i], 1, components[i].length));
+        }
+        if (instructions != null) {
+            put(glyph, instructions.length);
+            glyph.put(bytes(instructions));
+        }
+        return glyph(glyph.array());
+    }
+
     byte[] build() {
         return build(0);
     }

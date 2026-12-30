@@ -36,9 +36,11 @@ final class HintInterpreter {
      * condition or definition, including those of functions each time they are called. So do the pushed values, the
      * elements that {@code MINDEX} moves, the points of instructions that use {@code SLOOP}, and all points of the
      * contours, zones or ranges that {@code IUP}, {@code SHC}, {@code SHZ}, {@code FLIPRGON} and {@code FLIPRGOFF} go
-     * through. This limits loops of any kind.
+     * through. This limits loops of any kind. The programs of a composite glyph and its components share this amount.
      */
     static final int MAX_STEPS = 1 << 22;
+    static final String COMPOSITE_STEP_ERROR =
+            "this program and those of preceding components need more than " + MAX_STEPS + " steps";
 
     /** Maximum number of nested calls, which is the same as in FreeType. */
     static final int MAX_CALLS = 32;
@@ -195,7 +197,7 @@ final class HintInterpreter {
      * @param state  including the points of the twilight zone, see {@link HintState#twilight}
      * @param points those of the glyph, which are empty for other programs
      * @param stack  elements that are left, starting with the lowest one. They are not passed on to other programs.
-     * @param steps  amount of work, see {@link #MAX_STEPS}
+     * @param steps  amount of work, see {@link #MAX_STEPS}. This includes the steps that the program started with.
      */
     record Result(HintState state, HintZone points, int[] stack, int steps) {}
 
@@ -231,7 +233,8 @@ final class HintInterpreter {
 
     private int[] stack = new int[INITIAL_STACK]; // grows up to the limit
     private int count;
-    private int steps;
+    private final int previousSteps;
+    private int steps; // including the previous ones
 
     private HintFunction[] functions;
     private int functionCount;
@@ -244,7 +247,7 @@ final class HintInterpreter {
     private final HintGraphics graphics; // unlike the arrays never shared with the state
     private HintMovement movement = HintMovement.of(HintVector.X_AXIS, HintVector.X_AXIS); // for the latest vectors
 
-    private HintInterpreter(Kind kind, HintProgram program, HintState state, HintZone points) {
+    private HintInterpreter(Kind kind, HintProgram program, HintState state, HintZone points, int previousSteps) {
         this.kind = kind;
         this.state = state;
         this.functions = state.functions;
@@ -254,7 +257,10 @@ final class HintInterpreter {
         this.storage = state.storage;
         this.controlValues = state.controlValues;
         int twilightCount = kind == Kind.FPGM ? 0 : state.maxTwilightPoints(points.count());
-        this.twilight = twilightCount > state.twilight.count() ? state.twilight.copy(twilightCount) : state.twilight;
+        // There can also be fewer points than for a preceding component.
+        this.twilight = twilightCount == state.twilight.count() ? state.twilight : state.twilight.copy(twilightCount);
+        this.previousSteps = previousSteps;
+        this.steps = previousSteps;
         this.points = points.copy();
         this.graphics = kind == Kind.GLYPH ? state.graphics.forGlyph() : new HintGraphics();
         this.frame = new Frame(null, new HintFunction(kind, program, 0, program.bytes().length), 1);
@@ -268,7 +274,7 @@ final class HintInterpreter {
      *                             The state is still the same then.
      */
     static Result run(Kind kind, HintProgram program, HintState state) throws FontFormatException {
-        return new HintInterpreter(kind, program, state, NO_POINTS).run();
+        return new HintInterpreter(kind, program, state, NO_POINTS, 0).run();
     }
 
     /**
@@ -278,7 +284,18 @@ final class HintInterpreter {
      * @param points all points that the program can refer to, see {@link HintZone#glyph} for those of a font
      */
     static Result runGlyph(HintProgram program, HintState state, HintZone points) throws FontFormatException {
-        return new HintInterpreter(Kind.GLYPH, program, state, points).run();
+        return runGlyph(program, state, points, 0);
+    }
+
+    /**
+     * Runs one of several programs for the same composite glyph.
+     *
+     * @param state         see {@link HintState#withChangesOf}
+     * @param previousSteps work of the preceding programs, which counts towards {@link #MAX_STEPS}
+     */
+    static Result runGlyph(HintProgram program, HintState state, HintZone points, int previousSteps)
+            throws FontFormatException {
+        return new HintInterpreter(Kind.GLYPH, program, state, points, previousSteps).run();
     }
 
     private Result run() throws FontFormatException {
@@ -286,7 +303,7 @@ final class HintInterpreter {
             execute();
         }
         HintState result = new HintState(state.limits, functions, functionCount, instructions, instructionCount,
-                storage, controlValues, twilight, graphics, state.scale, state.pixelsPerEm);
+                storage, controlValues, twilight, state.twilightLimit(), graphics, state.scale, state.pixelsPerEm);
         return new Result(result, points, Arrays.copyOf(stack, count), steps);
     }
 
@@ -310,7 +327,8 @@ final class HintInterpreter {
     private void use(int work) throws FontFormatException {
         steps += work;
         if (steps > MAX_STEPS) {
-            throw error("the program needs more than " + MAX_STEPS + " steps");
+            throw error(previousSteps == 0 ? "the program needs more than " + MAX_STEPS + " steps"
+                    : COMPOSITE_STEP_ERROR);
         }
     }
 
