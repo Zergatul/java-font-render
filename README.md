@@ -1303,9 +1303,9 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 - all round states, `ROUND`, `NROUND`, `ODD` and `EVEN`
 - `MPPEM`, `MPS`, `GETINFO`, `SCANCTRL`, `SCANTYPE` and `INSTCTRL`
 - measuring points of the glyph and the twilight zone (`GC`, `MD`)
-- moving them to absolute positions (`MDAP`, `MIAP`, `SCFS`), relative to other points (`MSIRP`, `ALIGNRP`, `IP`) or by a distance (`SHPIX`, `DELTAP1` to `DELTAP3`), and `UTP`
+- moving them to absolute positions (`MDAP`, `MIAP`, `SCFS`), relative to other points (`MDRP`, `MIRP`, `MSIRP`, `ALIGNRP`, `IP`) or by a distance (`SHPIX`, `DELTAP1` to `DELTAP3`), and `UTP`
 
-`MDRP`, `MIRP`, `SHP`, `SHC`, `SHZ`, `IUP`, `ISECT`, `ALIGNPTS`, `FLIPPT`, `FLIPRGON`, `FLIPRGOFF` and `DEBUG` are not supported. Executing one of them produces an error that names it. Skipping one is allowed.
+`SHP`, `SHC`, `SHZ`, `IUP`, `ISECT`, `ALIGNPTS`, `FLIPPT`, `FLIPRGON`, `FLIPRGOFF` and `DEBUG` are not supported. Executing one of them produces an error that names it. Skipping one is allowed.
 
 `HintFont` runs the font program once and the control value program for each requested size.
 
@@ -1341,10 +1341,13 @@ result.state().twilight.current();  // temporary points
 ```
 
 - The interpreter copies the input points so callers can reuse them. A glyph can have up to 65,535 points. When working with real glyphs, callers currently have to append the four phantom points and round their current positions themselves.
-- `HintZone.scaled` accepts font units and the scale of the size. `MD` and `IP` measure original distances before scaling. The points of `HintZone.of` count as unscaled too, as for the instructions of composite glyphs.
+- `HintZone.scaled` accepts font units and a scale. For glyph points, `MD`, `IP` and `MDRP` measure original distances before scaling. `MIRP` and measurements involving the twilight zone use scaled positions. With `HintZone.of`, the unscaled and scaled positions are identical, as for composite glyph instructions.
 - Points move along the freedom vector to reach the requested distance along the projection vector. If the absolute value of the cosine of the angle between these vectors is below 1/16, the interpreter leaves the points untouched. `SHPIX` ignores the projection vector.
 - `prep` starts with all points of the twilight zone at the origin. Every glyph starts with the zone after `prep`, and its changes are only visible in its result. In FreeType, they remain for the next glyph.
-- `MIAP` and `MSIRP` create points in the twilight zone, whose original positions are not rounded. `SCFS` also changes the original position there.
+- `MDRP` moves a point relative to the reference point `rp0` using their original distance along the dual projection vector. `MIRP` takes the distance from the control value table. With auto flip enabled, the interpreter gives it the sign of the original distance.
+- Both instructions support all 32 variants. They can substitute the font's preferred stem width for nearby distances, round the distance, enforce a minimum distance and make the moved point the next reference.
+- As in FreeType, `MIRP` treats control value index -1 as zero. It applies the control value cut-in only when rounding is enabled and both points are in the same zone. If the control value differs from the original distance by more than the cut-in, the interpreter rounds the original distance instead.
+- `MIAP`, `MSIRP` and `MIRP` create points in the twilight zone, whose original positions are not rounded. `SCFS` also changes the original position there.
 - The interpreter adds four points to the declared twilight zone size. As in FreeType, it caps the result at the larger of 30 and twice the sum of the glyph point count and the control value count.
 - A point that does not exist is an error, as in the strict mode of FreeType. The only exception is `rp2` in `IP`, because some fonts depend on it.
 
@@ -1354,7 +1357,7 @@ The interpreter targets FreeType version 35 behavior for monochrome glyphs with 
 - `MPS` returns the pixels per em like `MPPEM`, not the size in points that the specification describes.
 - `GETVARIATION` does what the font defines with `IDEF`, which the specification requires for this case. Otherwise, it is an error. An `IDEF` for any other opcode of the specification has no effect.
 - Without `fpgm` and `prep`, FreeType 2.14.3 runs glyphs with 0 for the cut-in, minimum distance and similar values. This library uses the defaults of the specification.
-- Distance types (`ROUND[ab]`, `NROUND[ab]`) have no compensation. `SCANCTRL` ignores all conditions about rotated or stretched glyphs. The obsolete `SANGW` and `AA` only remove their operand.
+- Distance types (the two lowest bits of `ROUND`, `NROUND`, `MDRP` and `MIRP`) have no compensation. `SCANCTRL` ignores all conditions about rotated or stretched glyphs. The obsolete `SANGW` and `AA` only remove their operand.
 
 The optional `freeTypeTest` suite compares calculations, the graphics state and its transition from `prep` to glyphs with FreeType at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover it from the rendered pixels. For instructions that move points, it compares the coordinates and touch flags of the outline directly, for selected and random programs. The programs also copy the twilight zone to the outline, because FreeType has no access to it.
 

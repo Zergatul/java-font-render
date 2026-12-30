@@ -15,14 +15,15 @@ import java.util.Arrays;
  * <li>{@code MPS} returns the pixels per em like {@code MPPEM}, and not a size in points.
  * <li>{@code GETVARIATION} is what the font defines with {@code IDEF}. The specification requires such a definition for
  *     interpreters without this instruction.
- * <li>The engine does not compensate any distance type, so {@code NROUND} does nothing.
+ * <li>The engine does not compensate any distance type, so {@code NROUND} does nothing, and the type in
+ *     {@code MDRP} and {@code MIRP} has no effect.
  * <li>{@code SCANCTRL} ignores the conditions for rotated and stretched glyphs.
  * <li>{@code SANGW} and {@code AA} only remove their operand, because they are obsolete.
  * </ul>
  *
- * <p>The remaining instructions for points and {@code DEBUG} are not supported: {@code MDRP}, {@code MIRP},
- * {@code ISECT}, {@code ALIGNPTS}, {@code SHP}, {@code SHC}, {@code SHZ}, {@code IUP}, {@code FLIPPT},
- * {@code FLIPRGON} and {@code FLIPRGOFF}. They are an error when they are executed, but not if they are skipped.
+ * <p>The remaining instructions for points and {@code DEBUG} are not supported: {@code ISECT}, {@code ALIGNPTS},
+ * {@code SHP}, {@code SHC}, {@code SHZ}, {@code IUP}, {@code FLIPPT}, {@code FLIPRGON} and {@code FLIPRGOFF}. They are
+ * an error when they are executed, but not if they are skipped.
  *
  * <p>Too few operands and out-of-range indices are errors. Branches are checked as they are traversed, without a
  * separate validation pass over unreachable code.
@@ -158,6 +159,14 @@ final class HintInterpreter {
     private static final int SCANTYPE = 0x8D;
     private static final int INSTCTRL = 0x8E;
     private static final int GETVARIATION = 0x91;
+    private static final int MDRP = 0xC0;
+    private static final int MIRP = 0xE0;
+
+    // Flags in the opcodes of MDRP and MIRP. The two lowest bits are the distance type.
+    private static final int VARIANTS = 0x1F;
+    private static final int ROUNDS = 0x04; // For MIRP, this also enables the cut-in.
+    private static final int KEEPS_MINIMUM_DISTANCE = 0x08;
+    private static final int SETS_REFERENCE = 0x10;
 
     enum Kind {
         FPGM("fpgm"), PREP("prep"), GLYPH("glyph program");
@@ -457,7 +466,13 @@ final class HintInterpreter {
                 int number = pop();
                 call(number, pop());
             }
-            default -> executeUnknown(code.opcode());
+            default -> {
+                switch (code.opcode() & ~VARIANTS) {
+                    case MDRP -> movePointByOriginalDistance();
+                    case MIRP -> movePointByControlValue();
+                    default -> executeUnknown(code.opcode());
+                }
+            }
         }
     }
 
@@ -599,7 +614,10 @@ final class HintInterpreter {
 
     /** Pops an index and checks it. */
     private int index(String name, int[] values) throws FontFormatException {
-        int index = pop();
+        return checkIndex(name, values, pop());
+    }
+
+    private int checkIndex(String name, int[] values, int index) throws FontFormatException {
         if (index < 0 || index >= values.length) {
             throw error(name + " index " + Integer.toUnsignedString(index) + " is out of range, there are "
                     + values.length + " values");
@@ -775,6 +793,15 @@ final class HintInterpreter {
                         zone.unscaledY[point] - baseZone.unscaledY[base]);
     }
 
+    /** Returns the distance of two points in their original positions in pixels, rounded as rarely as possible. */
+    private int measureOriginal(int zoneNumber, int point, int baseZoneNumber, int base) throws FontFormatException {
+        HintZone zone = checkPoint(zoneNumber, point);
+        HintZone baseZone = checkPoint(baseZoneNumber, base);
+        boolean isScaled = zoneNumber == 0 || baseZoneNumber == 0;
+        int distance = measureOriginal(zone, point, baseZone, base, isScaled);
+        return isScaled ? distance : F26Dot6.scale(distance, points.scale);
+    }
+
     /** Returns how to move points along the freedom vector by a distance along the projection vector. */
     private HintMovement movement() {
         if (movement.projection() != graphics.projection || movement.freedom() != graphics.freedom) {
@@ -817,14 +844,9 @@ final class HintInterpreter {
     private int measureDistance(boolean isOriginal) throws FontFormatException {
         int start = popPoint();
         int end = popPoint();
-        HintZone endZone = checkPoint(graphics.zp0, end);
-        HintZone startZone = checkPoint(graphics.zp1, start);
-        if (!isOriginal) {
-            return measure(endZone, end, startZone, start);
-        }
-        boolean isScaled = graphics.zp0 == 0 || graphics.zp1 == 0;
-        int distance = measureOriginal(endZone, end, startZone, start, isScaled);
-        return isScaled ? distance : F26Dot6.scale(distance, points.scale);
+        return isOriginal
+                ? measureOriginal(graphics.zp0, end, graphics.zp1, start)
+                : measure(checkPoint(graphics.zp0, end), end, checkPoint(graphics.zp1, start), start);
     }
 
     /** Touches a point without moving it, unless it should be rounded. */
@@ -870,7 +892,76 @@ final class HintInterpreter {
                     movement().moveY(referenceZone.originalY[reference], distance));
         }
         move(zone, point, distance - measure(zone, point, referenceZone, reference));
-        graphics.rp1 = reference;
+        updateReferences(point, isNextReference);
+    }
+
+    /** Moves a point to its original distance from the first reference point, which the opcode can modify. */
+    private void movePointByOriginalDistance() throws FontFormatException {
+        int point = popPoint();
+        int original = measureOriginal(graphics.zp1, point, graphics.zp0, graphics.rp0);
+        int width = graphics.singleWidth;
+        int cutIn = graphics.singleWidthCutIn;
+        // Not the absolute difference as for MIRP, because FreeType gets other results if these overflow.
+        if (cutIn > 0 && original < width + cutIn && original > width - cutIn) {
+            original = original >= 0 ? width : -width; // This is also what the minimum distance takes the sign from.
+        }
+        movePointToDistance(point, original, original);
+    }
+
+    /** Moves a point to a distance from the first reference point that is a control value. */
+    private void movePointByControlValue() throws FontFormatException {
+        checkControlValues();
+        int index = pop();
+        // Not in the specification, but -1 stands for a distance of 0 in FreeType.
+        int target = index == -1 ? 0 : controlValues[checkIndex("cvt", controlValues, index)];
+        int point = popPoint();
+        int reference = graphics.rp0;
+        HintZone zone = checkMovablePoint(graphics.zp1, point);
+        HintZone referenceZone = checkPoint(graphics.zp0, reference);
+        if (Math.abs(target - graphics.singleWidth) < graphics.singleWidthCutIn) {
+            target = target >= 0 ? graphics.singleWidth : -graphics.singleWidth;
+        }
+        if (graphics.zp1 == 0) { // This creates the point, wherever it was before.
+            zone.place(point, referenceZone.originalX[reference] + graphics.freedom.multiplyX(target),
+                    referenceZone.originalY[reference] + graphics.freedom.multiplyY(target));
+        }
+        // Unlike for MDRP, FreeType measures scaled positions.
+        int original = measureOriginal(zone, point, referenceZone, reference, true);
+        if (graphics.autoFlip && (original ^ target) < 0) {
+            target = -target;
+        }
+        // Distances between different zones have no cut-in. This is not in the specification either.
+        if ((frame.code.opcode() & ROUNDS) != 0 && graphics.zp0 == graphics.zp1
+                && Math.abs(target - original) > graphics.controlValueCutIn) {
+            target = original;
+        }
+        movePointToDistance(point, target, original);
+    }
+
+    /**
+     * Does what {@code MDRP} and {@code MIRP} have in common after choosing the distance: rounding it, applying the
+     * minimum distance, moving the point and updating the reference points.
+     *
+     * @param original distance whose sign the minimum distance has
+     */
+    private void movePointToDistance(int point, int distance, int original) throws FontFormatException {
+        int opcode = frame.code.opcode();
+        if ((opcode & ROUNDS) != 0) {
+            distance = graphics.rounding.round(distance);
+        }
+        if ((opcode & KEEPS_MINIMUM_DISTANCE) != 0) {
+            distance = original >= 0
+                    ? Math.max(distance, graphics.minimumDistance) : Math.min(distance, -graphics.minimumDistance);
+        }
+        HintZone zone = checkMovablePoint(graphics.zp1, point);
+        HintZone referenceZone = checkPoint(graphics.zp0, graphics.rp0);
+        move(zone, point, distance - measure(zone, point, referenceZone, graphics.rp0));
+        updateReferences(point, (opcode & SETS_REFERENCE) != 0);
+    }
+
+    /** Remembers the points of an instruction that has moved one relative to the first reference point. */
+    private void updateReferences(int point, boolean isNextReference) {
+        graphics.rp1 = graphics.rp0;
         graphics.rp2 = point;
         if (isNextReference) {
             graphics.rp0 = point;

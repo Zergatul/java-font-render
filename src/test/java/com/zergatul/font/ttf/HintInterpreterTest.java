@@ -528,7 +528,7 @@ class HintInterpreterTest {
     @Test
     void doesNotSupportSomeInstructionsForPoints() throws FontFormatException {
         List<String> unsupported = List.of("""
-                ISECT ALIGNPTS IUP SHP SHC SHZ FLIPPT FLIPRGON FLIPRGOFF MDRP MIRP DEBUG GETVARIATION""".split("\\s+"));
+                ISECT ALIGNPTS IUP SHP SHC SHZ FLIPPT FLIPRGON FLIPRGOFF DEBUG GETVARIATION""".split("\\s+"));
         for (int opcode = 0; opcode < InstructionReader.OPCODE_COUNT; opcode++) {
             String name = InstructionReader.mnemonic(opcode);
             HintProgram program = new HintProgram(0, new byte[] { (byte) opcode });

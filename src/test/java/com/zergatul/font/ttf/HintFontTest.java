@@ -69,10 +69,10 @@ class HintFontTest {
 
     @Test
     void failureOfPrepAffectsOneSize() throws FontFormatException {
-        HintFont font = prepare(font("", "PUSHB 0 9 WS MPPEM PUSHB 12 EQ IF MIRP EIF"));
+        HintFont font = prepare(font("", "PUSHB 0 9 WS MPPEM PUSHB 12 EQ IF POP EIF"));
         for (int i = 0; i < 2; i++) {
             String message = assertThrows(FontFormatException.class, () -> font.atSize(12)).getMessage();
-            assertEquals("prep, byte 9 (MIRP[00000]): the instruction is not supported", message);
+            assertEquals("prep, byte 9 (POP): there are too few elements on the stack", message);
             assertEquals(9, font.atSize(13).storage[0]);
         }
     }

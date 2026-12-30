@@ -61,7 +61,7 @@ class HintPointTest {
         assertFails(message, () -> size("PUSHB 0 MDAP"));
         assertFails(message, () -> HintInterpreter.run(Kind.GLYPH, HintAssembler.program("PUSHB 0 MDAP"), size("")));
         for (String program : new String[] { "PUSHB 0 SZPS PUSHB 0 GC", "PUSHB 0 0 SCFS", "PUSHB 0 0 IP",
-                "PUSHB 0 DELTAP1" }) {
+                "PUSHB 0 DELTAP1", "PUSHB 0 MDRP" }) {
             HintState font = HintState.initial(limits(16));
             assertFails("points are unavailable in fpgm",
                     () -> HintInterpreter.run(Kind.FPGM, HintAssembler.program(program), font));
@@ -225,6 +225,217 @@ class HintPointTest {
         assertTwilight("0 0 0 0 30 69", "0 0 0 0 30 45", result);
     }
 
+    // Relative distances
+
+    /**
+     * All variants with a distance type of 0. The original distance is 40 and the minimum 64. The control value is 100,
+     * and the original distance is within its cut-in.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "MDRP[00000], 40, 0", "MDRP[00100], 64, 0", "MDRP[01000], 64, 0", "MDRP[01100], 64, 0",
+            "MDRP[10000], 40, 1", "MDRP[10100], 64, 1", "MDRP[11000], 64, 1", "MDRP[11100], 64, 1",
+            "MIRP[00000], 100, 0", "MIRP[00100], 128, 0", "MIRP[01000], 100, 0", "MIRP[01100], 128, 0",
+            "MIRP[10000], 100, 1", "MIRP[10100], 128, 1", "MIRP[11000], 100, 1", "MIRP[11100], 128, 1",
+    })
+    void movesPointsToRelativeDistances(String instruction, int distance, int rp0) throws FontFormatException {
+        String operands = instruction.startsWith("MDRP") ? "PUSHB 1 " : "PUSHB 1 1 ";
+        for (int type = 0; type < 4; type++) { // They have no effect.
+            String bits = Integer.toBinaryString(4 | type).substring(1);
+            // The reference point has moved from 0 to 1000.
+            Result result = glyph("PUSHW 0 1000 SCFS PUSHB 2 SRP1 " + operands + instruction.replace("00]", bits + "]"),
+                    0, 0, 40, 7, 0, 0);
+            assertPoints("1000 0 " + (1000 + distance) + " 7 0 0", "1 1 0", result);
+            assertArrayEquals(new int[] { 0, 0, 40, 7, 0, 0 }, result.points().original());
+            assertReferencePoints(rp0, 0, 1, result);
+            assertEquals(0, result.stack().length);
+        }
+    }
+
+    /** When both flags are set, rounding happens before the minimum distance is applied. */
+    @ParameterizedTest
+    @CsvSource({
+            "MDRP[01000], '', 10, 64", "MDRP[01000], '', -10, -64", "MDRP[01000], '', 0, 64", // 0 is positive.
+            "MDRP[01000], '', 65, 65", "MDRP[01000], '', -65, -65",
+            "MDRP[01100], '', 95, 64", "MDRP[01100], '', 96, 128", "MDRP[01100], '', -96, -128",
+            "MDRP[01100], PUSHB 100 SMD, 40, 100", // The minimum distance is not rounded.
+            "MDRP[01100], PUSHB 0 SMD, -10, 0", "MDRP[00100], '', 10, 0",
+            "MDRP[01000], PUSHW -50 SMD, 10, 10", "MDRP[01000], PUSHW -50 SMD, -10, -10",
+            "MDRP[00100], RTHG, 0, 32", "MDRP[00100], RTHG, -1, -32", "MDRP[00100], RUTG, 1, 64",
+            "MDRP[00100], RDTG, -127, -64", "MDRP[00100], RTDG, 50, 64", "MDRP[00100], ROFF, 50, 50",
+            "MDRP[00000], RTHG, 50, 50",
+    })
+    void roundsRelativeDistances(String instruction, String state, int original, int expected)
+            throws FontFormatException {
+        assertDistance(expected, state + " PUSHB 1 " + instruction, original);
+    }
+
+    /** The single width is 100 or -100. It only replaces distances that are closer than the cut-in. */
+    @ParameterizedTest
+    @CsvSource({
+            "MDRP[00000], 100, 20, 81, 100", "MDRP[00000], 100, 20, 80, 80", "MDRP[00000], 100, 20, 119, 100",
+            "MDRP[00000], 100, 20, 120, 120", "MDRP[00000], 100, 0, 100, 100",
+            "MDRP[00000], 100, 20, -100, -100", // too far away, because the signs are different
+            "MDRP[00000], 100, 150, -49, -100", "MDRP[00000], 100, 150, -50, -50",
+            "MDRP[00000], -100, 20, -95, 100", // The sign of the distance decides about negating the width.
+            "MDRP[01000], -100, 150, 10, -100", // This changes the sign of the minimum distance too.
+            "MDRP[00000], 100, -20, 95, 95", "MDRP[00100], 100, 20, 81, 128", "MDRP[00100], 100, 20, 80, 64",
+    })
+    void prefersTheSingleWidth(String instruction, int width, int cutIn, int original, int expected)
+            throws FontFormatException {
+        String state = "PUSHW " + width + " SSW PUSHW " + cutIn + " SSWCI ";
+        assertDistance(expected, state + "PUSHB 1 " + instruction, original);
+    }
+
+    /** The control values are 100, -100 and 1000. */
+    @ParameterizedTest
+    @CsvSource({
+            "90, 20, 1, 100, 90", "80, 20, 1, 100, 100", "120, 20, 1, 100, 100", "119, 20, 1, 100, 119",
+            "90, 200, 2, -100, -90", // The control value is negative.
+            "-90, 20, 2, -100, 90", // as for MDRP
+            "90, 0, 1, 100, 100", "90, -1, 1, 100, 100", "90, 20, 3, 100, 1000",
+    })
+    void comparesControlValuesWithTheSingleWidth(int width, int cutIn, int index, int original, int expected)
+            throws FontFormatException {
+        assertDistance(expected, "FLIPOFF PUSHW " + width + " SSW PUSHW " + cutIn + " SSWCI PUSHB 1 " + index
+                + " MIRP[00000]", original);
+    }
+
+    /** The control value 1 is 100, 2 is -100, and the cut-in 68. */
+    @ParameterizedTest
+    @CsvSource({
+            "1, 32, 128", "1, 31, 0", "1, 168, 128", "1, 169, 192", // A difference of 68 is still accepted.
+            "2, 32, 128", "1, -168, -128", "1, -169, -192", "2, -32, -128", // after auto flip
+            "0, 68, 0", "0, 69, 64", "3, 100, 128",
+    })
+    void comparesTheCutInWithTheOriginalDistance(int index, int original, int expected) throws FontFormatException {
+        assertDistance(expected, "PUSHB 1 " + index + " MIRP[00100]", original);
+    }
+
+    @Test
+    void flipsControlValues() throws FontFormatException {
+        assertDistance(100, "PUSHB 1 2 MIRP[00000]", 5);
+        assertDistance(100, "PUSHB 1 2 MIRP[00000]", 0); // 0 is positive.
+        assertDistance(-100, "PUSHB 1 1 MIRP[00000]", -5);
+        assertDistance(-100, "FLIPOFF PUSHB 1 2 MIRP[00000]", 5);
+        assertDistance(100, "FLIPOFF PUSHB 1 1 MIRP[00000]", -5);
+        assertDistance(-100, "FLIPOFF FLIPON PUSHB 1 1 MIRP[00000]", -5);
+        // Without it, the difference is 105 and exceeds the cut-in.
+        assertDistance(0, "FLIPOFF PUSHB 1 2 MIRP[00100]", 5);
+        // The minimum distance always has the sign of the original one.
+        assertDistance(64, "FLIPOFF PUSHB 1 2 MIRP[01000]", 5);
+        assertDistance(-64, "FLIPOFF PUSHB 1 1 MIRP[01000]", -5);
+    }
+
+    @Test
+    void controlValueBeforeTheFirstOneIsZero() throws FontFormatException {
+        assertDistance(0, "PUSHW 1 -1 MIRP[00000]", 50);
+        assertDistance(0, "PUSHW 1 -1 MIRP[00100]", 50);
+        assertDistance(128, "PUSHW 1 -1 MIRP[00100]", 100); // The cut-in rejects it like any other.
+        assertDistance(-64, "PUSHW 1 -1 MIRP[01000]", -50);
+        // Single width counts too.
+        assertDistance(15, "PUSHB 15 SSW PUSHB 16 SSWCI PUSHW 1 -1 MIRP[00000]", 50);
+        // Even without any control values
+        Result result = HintInterpreter.runGlyph(HintAssembler.program("PUSHW 1 -1 MIRP[00000]"), state(0, 0),
+                HintZone.of(3, 0, 50, 0));
+        assertX("3 3", "0 1", result);
+        assertFails("cvt index 4294967294 is out of range, there are 4 values", () -> glyph("PUSHW 0 -2 MIRP", 1, 2));
+    }
+
+    /** {@code MDRP} rounds a distance in font units once, but {@code MIRP} measures positions after rounding them. */
+    @Test
+    void measuresRelativeDistancesInFontUnits() throws FontFormatException {
+        HintZone points = HintZone.scaled(Fixed.ONE / 2, 1, 0, 2, 0); // Both are 1 after scaling.
+        assertX("1 2", "0 1", run(points, "PUSHB 1 MDRP[00000]"));
+        // The twilight zone has no font units, and its point is at 0.
+        assertX("1 1", "0 1", run(points, "PUSHB 0 SZP0 PUSHB 1 MDRP[00000]"));
+        // The original distance is 0, so -100 becomes positive.
+        assertX("-49 51", "1 1", run(HintZone.scaled(Fixed.ONE / 2, 2, 0, 1, 0),
+                "PUSHW 0 -49 SCFS PUSHB 1 2 MIRP[00000]"));
+        assertX("-49 -50", "1 1", run(HintZone.scaled(Fixed.ONE / 2, 2, 0, 1, 0),
+                "PUSHW 0 -49 SCFS PUSHB 1 MDRP[00000]"));
+    }
+
+    @Test
+    void movesTemporaryPointsRelativeToAReference() throws FontFormatException {
+        // MDRP uses the original positions of the points, which do not change.
+        String points = TWILIGHT + "PUSHB 0 30 SCFS PUSHB 1 80 SCFS PUSHB 0 MDAP[1] ";
+        assertTwilight("0 0 50 0", "30 0 80 0", glyph(points + "PUSHB 1 MDRP[00000]"));
+        // MIRP creates the point next to the original position of the reference point, and then moves it.
+        assertTwilight("0 0 100 0", "30 0 130 0", glyph(points + "PUSHB 1 1 MIRP[00000]"));
+        assertTwilight("0 0 128 0", "30 0 130 0", glyph(points + "PUSHB 1 1 MIRP[00100]"));
+        // Auto flip has nothing to do then, and the single width counts for the original position too.
+        assertTwilight("0 0 -100 0", "30 0 -70 0", glyph(points + "PUSHB 1 2 MIRP[00000]"));
+        assertTwilight("0 0 90 0", "30 0 120 0",
+                glyph(points + "PUSHB 90 SSW PUSHB 20 SSWCI PUSHB 1 1 MIRP[00000]"));
+        // A point can be its own reference.
+        Result result = glyph(points + "PUSHB 0 1 MIRP[10000]");
+        assertTwilight("230 0", "130 0", result);
+        assertReferencePoints(0, 0, 0, result);
+    }
+
+    @Test
+    void relativeDistancesUseTheFirstTwoZonePointers() throws FontFormatException {
+        // From a temporary point at 200 to one of the glyph at 230, which is rounded to 192 before.
+        String start = "PUSHB 0 SZP0 PUSHB 0 SZP2 PUSHB 3 200 SCFS PUSHB 3 MDAP[1] ";
+        assertX("222", "1", glyph(start + "PUSHB 0 MDRP[00000]", 230, 0));
+        assertX("292", "1", glyph(start + "PUSHB 0 1 MIRP[00000]", 230, 0));
+        // There is no cut-in between zones. In the glyph, 1000 is too far away.
+        assertX("1216", "1", glyph(start + "PUSHB 0 3 MIRP[00100]", 230, 0));
+        assertX("0 64", "0 1", glyph("PUSHB 1 3 MIRP[00100]", 0, 0, 40, 0));
+        // From a point of the glyph to a temporary one
+        String reverse = "PUSHB 0 MDAP[1] PUSHB 0 SZP1 ";
+        Result result = glyph(reverse + "PUSHB 2 1 MIRP[10000]", 40, 9);
+        assertPoints("64 9", "1", result);
+        assertTwilight("0 0 0 0 164 9", "0 0 0 0 140 9", result);
+        assertReferencePoints(2, 0, 2, result);
+        result = glyph(reverse + "PUSHB 2 MDRP[00000]", 40, 9);
+        assertTwilight("0 0 0 0 24 0", "0 0 0 0 0 0", result);
+    }
+
+    @Test
+    void relativeDistancesUseAllVectors() throws FontFormatException {
+        // The original line is (30, 40) and the current one (30, 0), so the dual distance is 50 along the x axis.
+        String dual = "SVTCA[0] PUSHB 1 0 SCFS PUSHB 1 0 SDPVTL[0] SFVTCA[1] ";
+        assertPoints("0 0 50 0", "0 3", glyph(dual + "PUSHB 1 MDRP[00000]", 0, 0, 30, 40));
+        // The original distance is 50 for the cut-in as well, so that 1000 is replaced.
+        assertPoints("0 0 64 0", "0 3", glyph(dual + "PUSHB 1 3 MIRP[00100]", 0, 0, 30, 40));
+        assertPoints("0 0 100 0", "0 3", glyph(dual + "PUSHB 1 1 MIRP[00000]", 0, 0, 30, 40));
+        // Along (0.6, 0.8), while distances are measured along the x axis
+        String freedom = "PUSHB 3 4 SFVFS ";
+        assertPoints("0 0 64 57", "0 3", glyph(freedom + "PUSHB 1 MDRP[00100]", 0, 0, 40, 25));
+        // The new point is at (60, 80), and then x moves by 40 to the control value.
+        assertTwilight("0 0 100 133", "0 0 60 80", glyph(freedom + TWILIGHT + "PUSHB 1 1 MIRP[00000]"));
+        // Almost perpendicular vectors move and touch nothing, but the reference points change.
+        String perpendicular = "SPVTCA[1] SFVTCA[0] ";
+        Result result = glyph(perpendicular + "PUSHB 1 MDRP[11100]", 0, 0, 40, 25);
+        assertPoints("0 0 40 25", "0 0", result);
+        assertReferencePoints(1, 0, 1, result);
+        assertTwilight("0 0 0 100", "0 0 0 100", glyph(perpendicular + TWILIGHT + "PUSHB 1 1 MIRP[11100]"));
+    }
+
+    /** The largest cut-in would accept every distance if the sum with the single width did not overflow. */
+    @Test
+    void overflowsAffectSingleWidth() throws FontFormatException {
+        String state = "PUSHB 100 SSW PUSHW 32767 DUP PUSHW 4096 MUL MUL DUP ADD"
+                + " PUSHW 32767 DUP ADD DUP ADD ADD PUSHB 1 ADD DUP SSWCI PUSHB 1 ";
+        assertEquals(Integer.MAX_VALUE, glyph(state, 0, 0).stack()[0]);
+        assertDistance(50, state + "MDRP[00000]", 50);
+        assertDistance(100, state + "3 MIRP[00000]", 50); // It compares the difference instead.
+    }
+
+    @Test
+    void prepSetsLimitsForRelativeDistances() throws FontFormatException {
+        HintState size = size("PUSHB 20 SMD PUSHB 5 SCVTCI PUSHB 90 SSW PUSHB 11 SSWCI FLIPOFF");
+        for (int i = 0; i < 2; i++) { // The glyph does not change them for the next one.
+            assertX("0 20", "0 1", run(size, "PUSHB 1 MDRP[01000] PUSHB 200 SMD", 0, 0, 10, 0));
+            assertX("0 90", "0 1", run(size, "PUSHB 1 MDRP[00000] PUSHB 0 SSWCI", 0, 0, 100, 0));
+            assertX("0 90", "0 1", run(size, "PUSHB 1 1 MIRP[00000] PUSHB 0 SSW", 0, 0, 10, 0));
+            assertX("0 128", "0 1", run(size, "PUSHB 1 1 MIRP[00100] PUSHB 99 SCVTCI", 0, 0, 97, 0));
+            assertX("0 90", "0 1", run(size, "PUSHB 1 1 MIRP[00000] FLIPON", 0, 0, -10, 0));
+        }
+    }
+
     @Test
     void alignsAndShiftsPoints() throws FontFormatException {
         Result result = glyph("PUSHB 0 SRP0 PUSHB 1 2 2 SLOOP ALIGNRP PUSHB 3 ALIGNRP", 100, 0, 1, 1, 2, 2, 3, 3);
@@ -306,6 +517,9 @@ class HintPointTest {
         assertTwilight("64 0 64 0 64 0", "64 0 128 0 100 0",
                 run(size, TWILIGHT + "PUSHB 0 SRP0 PUSHB 1 2 2 SLOOP ALIGNRP"));
         assertTwilight("64 0 128 0 69 0", "64 0 128 0 69 0", run(size, TWILIGHT + "PUSHB 0 SRP0 PUSHB 2 5 MSIRP"));
+        assertTwilight("64 0 128 0 100 0", "64 0 128 0 100 0", run(size, TWILIGHT + "PUSHB 2 MDRP"));
+        assertTwilight("64 0 128 0 164 0", "64 0 128 0 164 0", run(size, TWILIGHT + "PUSHB 2 1 MIRP"));
+        assertEquals("64 0 128 0 100 0", join(Arrays.copyOf(size.twilight.current(), 6)));
         assertTwilight("64 0 128 0 100 0", "64 0 128 0 100 0",
                 run(size, TWILIGHT + "PUSHB 0 SRP1 PUSHB 1 SRP2 PUSHB 0 1 2 3 SLOOP IP"));
     }
@@ -340,7 +554,8 @@ class HintPointTest {
             "PUSHB 2 0 SPVTL", "PUSHB 0 2 SPVTL", "PUSHB 2 0 SFVTL", "PUSHB 0 2 SFVTL", "PUSHB 2 0 SDPVTL",
             "PUSHB 0 2 SDPVTL", "PUSHB 2 UTP", "PUSHB 2 1 MSIRP", "PUSHB 2 SRP0 PUSHB 0 1 MSIRP", "PUSHB 2 1 SHPIX",
             "PUSHB 2 ALIGNRP", "PUSHB 2 SRP0 PUSHB 0 ALIGNRP", "PUSHB 2 IP", "PUSHB 2 SRP1 PUSHB 0 IP",
-            "PUSHB 0 2 1 DELTAP1",
+            "PUSHB 0 2 1 DELTAP1", "PUSHB 2 MDRP", "PUSHB 2 SRP0 PUSHB 0 MDRP", "PUSHB 2 1 MIRP",
+            "PUSHB 2 SRP0 PUSHB 0 1 MIRP",
     })
     void rejectsPointsThatDoNotExist(String program) {
         // Not even with a delta base for this size
@@ -353,7 +568,7 @@ class HintPointTest {
             "GC", "SCFS", "PUSHB 0 SCFS", "MD", "PUSHB 0 MD", "MDAP", "MIAP", "PUSHB 0 MIAP", "UTP", "SPVTL",
             "PUSHB 0 SPVTL", "SFVTL", "SDPVTL", "MSIRP", "PUSHB 0 MSIRP", "SHPIX", "PUSHB 0 SHPIX", "ALIGNRP", "IP",
             "PUSHB 0 0 3 SLOOP ALIGNRP", "PUSHB 0 0 3 SLOOP IP", "PUSHB 0 0 3 SLOOP PUSHB 1 SHPIX", "DELTAP1",
-            "PUSHB 0 1 DELTAP2", "PUSHW 0 0 -1 DELTAP3",
+            "PUSHB 0 1 DELTAP2", "PUSHW 0 0 -1 DELTAP3", "MDRP", "MIRP", "PUSHB 0 MIRP", "PUSHW -1 MIRP",
     })
     void rejectsTooFewOperands(String program) {
         assertFails("too few elements", () -> glyph(program, 1, 2, 3, 4));
@@ -363,6 +578,7 @@ class HintPointTest {
     void rejectsControlValuesOutOfRange() {
         assertFails("cvt index 4 is out of range, there are 4 values", () -> glyph("PUSHB 0 4 MIAP", 1, 2));
         assertFails("cvt index 4294967295 is out of range", () -> glyph("PUSHW 0 -1 MIAP", 1, 2));
+        assertFails("cvt index 4 is out of range, there are 4 values", () -> glyph("PUSHB 0 4 MIRP", 1, 2));
     }
 
     @Test
@@ -370,6 +586,8 @@ class HintPointTest {
         // 65536 + 1, which FreeType only rejects for GC and IP.
         String point = "PUSHW 16384 256 MUL PUSHB 1 ADD ";
         assertPoints("0 0 64 0", "0 1", glyph(point + "MDAP[1]", 0, 0, 60, 0));
+        assertPoints("0 0 64 0", "0 1", glyph(point + "MDRP[00100]", 0, 0, 60, 0));
+        assertPoints("0 0 100 0", "0 1", glyph(point + "PUSHB 1 MIRP[00000]", 0, 0, 60, 0));
         assertFails("point 65537 does not exist", () -> glyph(point + "GC", 0, 0, 60, 0));
         assertFails("point 65537 does not exist", () -> glyph(point + "IP", 0, 0, 60, 0));
         assertFails("point 4294967295 does not exist", () -> glyph("PUSHW -1 GC", 0, 0));
@@ -391,6 +609,10 @@ class HintPointTest {
         return HintInterpreter.runGlyph(HintAssembler.program(program), size, HintZone.of(coordinates));
     }
 
+    private static Result run(HintZone points, String program) throws FontFormatException {
+        return HintInterpreter.runGlyph(HintAssembler.program(program), size(""), points);
+    }
+
     private static HintState size(String prep) throws FontFormatException {
         HintState state = HintState.initial(limits(16)).withControlValues(CONTROL_VALUES, Fixed.ONE, PPEM);
         return HintInterpreter.run(Kind.PREP, HintAssembler.program(prep), state).state();
@@ -403,6 +625,11 @@ class HintPointTest {
 
     private static HintLimits limits(int twilightPoints) {
         return new HintLimits(2, twilightPoints, 0, 0, 0, 10, 0);
+    }
+
+    /** Runs a program that moves point 1 relative to point 0, which stays at 0. */
+    private static void assertDistance(int expected, String program, int original) throws FontFormatException {
+        assertX("0 " + expected, "0 1", glyph(program, 0, 0, original, 0));
     }
 
     private static void assertPoints(String coordinates, String touched, Result result) {

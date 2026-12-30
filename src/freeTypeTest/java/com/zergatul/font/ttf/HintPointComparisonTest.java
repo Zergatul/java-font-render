@@ -131,6 +131,84 @@ class HintPointComparisonTest {
         compare(PREP, programs);
     }
 
+    /** Every variant of both instructions, for all zones of the two points. */
+    @Test
+    void movesPointsToRelativeDistances() throws IOException {
+        List<String> programs = new ArrayList<>();
+        // The original and current positions of the reference points are different.
+        String start = "SVTCA[0] PUSHB 1 MDAP[1] PUSHB 0 SZP0 PUSHB 1 MDAP[1] PUSHB 1 SRP0 ";
+        // The next movements depend on the new reference points.
+        String end = " PUSHB 1 SZPS PUSHB 3 IP PUSHB 0 MDRP";
+        for (int zones = 0; zones < 4; zones++) {
+            String pointers = " PUSHB " + (zones & 1) + " SZP0 PUSHB " + (zones >> 1) + " SZP1 ";
+            for (String vectors : new String[] { "SVTCA[0]", "SVTCA[1]", "PUSHW 3 4 SPVFS SFVTPV",
+                    "PUSHB 1 2 SDPVTL[1] SFVTCA[0]" }) {
+                for (int variant = 0; variant < 32; variant++) {
+                    String bits = "[" + Integer.toBinaryString(32 | variant).substring(1) + "]";
+                    programs.add(start + vectors + pointers + "PUSHB 2 MDRP" + bits + end);
+                    programs.add(start + vectors + pointers + "PUSHB 2 5 MIRP" + bits + end);
+                }
+            }
+        }
+        compare(PREP, programs);
+    }
+
+    /** The distance of points 1 and 2 is 260 units vertically, and 203 is one of the control values. */
+    @Test
+    void comparesCutInsAndTheMinimumDistance() throws IOException {
+        List<String> programs = new ArrayList<>();
+        for (int limit = -8; limit < 700; limit += limit < 260 ? 1 : 20) {
+            for (String use : new String[] { "PUSHB 2 MDRP[01100]", "PUSHB 2 0 MIRP[01100]",
+                    "PUSHB 2 3 MIRP[01100]" }) {
+                String program = "ROFF SVTCA[0] PUSHB 1 SRP0 PUSHW " + limit;
+                programs.add(program + " SCVTCI " + use);
+                programs.add(program + " SMD " + use);
+                programs.add(program + " SSWCI PUSHB 200 SSW " + use);
+                programs.add(program + " SSWCI PUSHW -200 SSW FLIPOFF " + use);
+            }
+        }
+        compare(PREP, programs);
+    }
+
+    /** Point 2 is the rightmost one, so distances from it are negative. Those from point 0 are positive. */
+    @Test
+    void flipsAndReplacesRelativeDistances() throws IOException {
+        List<String> programs = new ArrayList<>();
+        for (String flip : new String[] { "FLIPON ", "FLIPOFF " }) {
+            for (String rounding : new String[] { "", "RTHG ", "RTDG ", "RUTG ", "RDTG ", "ROFF ",
+                    "PUSHB 121 SROUND ", "PUSHB 113 S45ROUND " }) {
+                for (int point = 0; point < 2 * POINTS; point++) { // One of them is the reference point itself.
+                    String start = flip + rounding + "PUSHB " + (point < POINTS ? 2 : 0) + " SRP0 PUSHW "
+                            + point % POINTS;
+                    for (int value = -1; value < CONTROL_VALUES.length; value++) {
+                        for (String bits : new String[] { "00000", "00100", "01100" }) {
+                            programs.add(start + " " + value + " MIRP[" + bits + "]");
+                        }
+                    }
+                    programs.add(start + " MDRP[00100]");
+                }
+            }
+        }
+        compare(PREP, programs);
+    }
+
+    /** Glyphs start with the limits that {@code prep} has set. */
+    @Test
+    void usesLimitsOfPrepForRelativeDistances() throws IOException {
+        List<String> programs = new ArrayList<>();
+        for (int point = 0; point < POINTS; point++) {
+            programs.add("PUSHB " + point + " MDRP[11100] PUSHB 0 MDRP[01000]");
+            for (int value = 0; value < CONTROL_VALUES.length; value++) {
+                programs.add("PUSHB " + point + " " + value + " MIRP[11100] SVTCA[0] PUSHB 0 1 MIRP[01100]");
+            }
+        }
+        String limits = " PUSHB 150 SMD PUSHB 40 SCVTCI PUSHW 333 SSW PUSHB 30 SSWCI FLIPOFF";
+        compare(PREP + limits, programs);
+        compare(PREP + limits + " PUSHB 2 2 INSTCTRL", programs); // defaults for glyphs
+        // Relative movements of prep itself
+        compare(PREP + limits + " SVTCA[0] PUSHB 0 SRP0 PUSHB 1 3 MIRP[11101] PUSHB 2 MDRP[01110]", programs);
+    }
+
     /** The same programs in every run. Points have valid numbers, and there is no limit for their positions. */
     @ParameterizedTest
     @ValueSource(longs = { 1, 2, 3 })
@@ -152,7 +230,7 @@ class HintPointComparisonTest {
         int point = random.nextInt(TWILIGHT_POINTS); // exists in both zones
         int other = random.nextInt(TWILIGHT_POINTS);
         int value = random.nextInt(4) == 0 ? random.nextInt(-5000, 5000) : random.nextInt(-200, 200);
-        return switch (random.nextInt(22)) {
+        return switch (random.nextInt(28)) {
             case 0 -> "SVTCA[" + bit + "]";
             case 1 -> "SPVTCA[" + bit + "]";
             case 2 -> "SFVTCA[" + bit + "]";
@@ -174,10 +252,20 @@ class HintPointComparisonTest {
             case 18 -> "PUSHB " + point + " " + other + " 2 SLOOP PUSHW " + value + " SHPIX";
             case 19 -> "PUSHB " + point + " UTP";
             case 20 -> "PUSHB " + other + " " + point + " GC[" + bit + "] SCFS";
+            case 21, 22 -> "PUSHB " + point + " MDRP[" + randomVariant(random) + "]";
+            case 23, 24 -> "PUSHW " + point + " " + random.nextInt(-1, CONTROL_VALUES.length) + " MIRP["
+                    + randomVariant(random) + "]";
+            case 25 -> "PUSHW " + value + " " + new String[] { "SMD", "SCVTCI" }[bit];
+            case 26 -> "PUSHW " + value + " SSW PUSHW " + random.nextInt(-20, 300) + " SSWCI"
+                    + new String[] { " FLIPOFF", " FLIPON" }[bit];
             // One of 16 exceptions for a point applies to the sizes above in turn.
             default -> "PUSHB " + random.nextInt(32, 48) + " " + point + " " + random.nextInt(112, 128) + " " + other
                     + " 2 DELTAP" + (1 + random.nextInt(3));
         };
+    }
+
+    private static String randomVariant(Random random) {
+        return Integer.toBinaryString(random.nextInt(32, 64)).substring(1);
     }
 
     @ParameterizedTest
@@ -188,6 +276,9 @@ class HintPointComparisonTest {
             "PUSHB 10 SRP0 PUSHB 1 ALIGNRP", "PUSHB 10 SRP0 PUSHB 0 SLOOP ALIGNRP", "PUSHB 10 IP",
             "PUSHB 10 SRP1 PUSHB 1 IP", "PUSHB 1 2 3 SLOOP IP", "PUSHB 1 2 3 SLOOP ALIGNRP", "PUSHB 0 10 1 DELTAP1",
             "PUSHB 0 1 2 DELTAP1", "PUSHB 0 SZPS PUSHB 20 GC", "PUSHB 0 SZPS PUSHB 20 1 SCFS",
+            "PUSHB 10 MDRP", "PUSHB 10 SRP0 PUSHB 1 MDRP", "PUSHB 0 SZP0 PUSHB 20 SRP0 PUSHB 1 MDRP", "MDRP",
+            "PUSHB 10 1 MIRP", "PUSHB 10 SRP0 PUSHB 1 1 MIRP", "PUSHB 0 SZP1 PUSHB 20 1 MIRP", "PUSHB 1 MIRP",
+            "PUSHB 1 8 MIRP", "PUSHW 1 -2 MIRP",
     })
     void rejectsTheSamePrograms(String program) throws IOException {
         byte[] file = font("", List.of(program), HintFontBuilder.LIMITS);
