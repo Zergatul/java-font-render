@@ -1,0 +1,152 @@
+package com.zergatul.font.ttf;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Builds a TrueType font with 1000 units per em and instructions. It has no character mapping, and every glyph has an
+ * advance width of 600 and a left side bearing that matches its bounds. {@link #tables} can be changed before building.
+ */
+final class HintFontBuilder {
+
+    /** Limits in {@code maxp}: zones, twilight points, storage, functions, definitions, stack and size. */
+    static final int[] LIMITS = { 2, 16, 64, 32, 8, 256, 1000 };
+
+    final Map<String, byte[]> tables = new LinkedHashMap<>();
+    private final List<byte[]> glyphs = new ArrayList<>();
+
+    /** Adds a table such as {@code prep}. */
+    HintFontBuilder table(String tag, int... bytes) {
+        tables.put(tag, bytes(bytes));
+        return this;
+    }
+
+    /** Adds a glyph description as it is, which can be malformed. */
+    HintFontBuilder glyph(byte[] description) {
+        glyphs.add(description);
+        return this;
+    }
+
+    /** Adds a rectangle that starts at the baseline. */
+    HintFontBuilder box(int left, int width, int height, int... instructions) {
+        ByteBuffer glyph = ByteBuffer.allocate(34 + instructions.length);
+        put(glyph, 1, left, 0, left + width, height, 3, instructions.length);
+        glyph.put(bytes(instructions)).put(bytes(1, 1, 1, 1));
+        put(glyph, left, 0, width, 0, 0, height, 0, -height);
+        return glyph(glyph.array());
+    }
+
+    /** Adds a glyph without contours, but with instructions. */
+    HintFontBuilder withoutContours(int... instructions) {
+        ByteBuffer glyph = ByteBuffer.allocate(12 + instructions.length);
+        put(glyph, 0, 0, 0, 0, 0, instructions.length);
+        return glyph(glyph.put(bytes(instructions)).array());
+    }
+
+    /**
+     * Adds a glyph from two unchanged components.
+     *
+     * @param instructions null to not declare any
+     */
+    HintFontBuilder composite(int first, int second, int... instructions) {
+        ByteBuffer glyph = ByteBuffer.allocate(22 + (instructions == null ? 0 : 2 + instructions.length));
+        put(glyph, -1, 0, 0, 0, 0); // header
+        put(glyph, 0x0022, first, 0); // offsets as bytes, and more components
+        put(glyph, instructions == null ? 0x0002 : 0x0102, second, 0);
+        if (instructions != null) {
+            put(glyph, instructions.length);
+            glyph.put(bytes(instructions));
+        }
+        return glyph(glyph.array());
+    }
+
+    byte[] build() {
+        return build(0);
+    }
+
+    /** Builds a collection whose faces are all the same and share every table. */
+    byte[] buildCollection(int faceCount) {
+        byte[] header = new byte[12 + 4 * faceCount];
+        ByteBuffer buffer = ByteBuffer.wrap(header).put("ttcf".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(0x00010000).putInt(faceCount);
+        for (int i = 0; i < faceCount; i++) {
+            buffer.putInt(header.length);
+        }
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        file.writeBytes(header);
+        file.writeBytes(build(header.length));
+        return file.toByteArray();
+    }
+
+    private byte[] build(int start) {
+        addRequiredTables();
+        int offset = 12 + 16 * tables.size();
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        ByteBuffer directory = ByteBuffer.allocate(offset);
+        directory.putInt(0x00010000);
+        put(directory, tables.size(), 0, 0, 0);
+        List<String> tags = new ArrayList<>(tables.keySet()); // The directory has to be sorted.
+        Collections.sort(tags);
+        for (String tag : tags) {
+            byte[] table = tables.get(tag);
+            directory.put(tag.getBytes(StandardCharsets.US_ASCII)).putInt(0);
+            directory.putInt(start + offset + data.size()).putInt(table.length);
+            data.writeBytes(table);
+            data.writeBytes(new byte[-table.length & 3]);
+        }
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        file.writeBytes(directory.array());
+        file.writeBytes(data.toByteArray());
+        return file.toByteArray();
+    }
+
+    /** Adds the tables that depend on the glyphs, except for those that were set explicitly. */
+    private void addRequiredTables() {
+        int count = glyphs.size();
+        ByteBuffer loca = ByteBuffer.allocate(4 * count + 4);
+        ByteBuffer hmtx = ByteBuffer.allocate(4 * count);
+        ByteArrayOutputStream glyf = new ByteArrayOutputStream();
+        for (byte[] glyph : glyphs) {
+            loca.putInt(glyf.size());
+            glyf.writeBytes(glyph);
+            glyf.writeBytes(new byte[glyph.length & 1]);
+            put(hmtx, 600, glyph.length < 4 ? 0 : ByteBuffer.wrap(glyph).getShort(2));
+        }
+        loca.putInt(glyf.size());
+        ByteBuffer maxp = ByteBuffer.allocate(32).putInt(0x00010000);
+        put(maxp, count, 64, 8, 64, 8);
+        put(maxp, LIMITS);
+        put(maxp, 8, 4);
+        ByteBuffer head = ByteBuffer.allocate(54).putShort(0, (short) 1).putInt(12, 0x5F0F3CF5);
+        head.putShort(18, (short) 1000).putShort(40, (short) 1000).putShort(42, (short) 1000);
+        head.putShort(50, (short) 1); // 32-bit locations
+        ByteBuffer hhea = ByteBuffer.allocate(36).putShort(0, (short) 1).putShort(4, (short) 800);
+        hhea.putShort(6, (short) -200).putShort(10, (short) 600).putShort(34, (short) count);
+        tables.putIfAbsent("glyf", glyf.toByteArray());
+        tables.putIfAbsent("loca", loca.array());
+        tables.putIfAbsent("maxp", maxp.array());
+        tables.putIfAbsent("head", head.array());
+        tables.putIfAbsent("hhea", hhea.array());
+        tables.putIfAbsent("hmtx", hmtx.array());
+    }
+
+    static byte[] bytes(int... values) {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++) {
+            bytes[i] = (byte) values[i];
+        }
+        return bytes;
+    }
+
+    private static void put(ByteBuffer buffer, int... values) {
+        for (int value : values) {
+            buffer.putShort((short) value);
+        }
+    }
+}

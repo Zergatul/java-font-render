@@ -455,6 +455,11 @@ class ControlPanelTest {
         public void glyphStepped(int direction) {}
 
         @Override
+        public void hintingRequested() {
+            events.add("hinting");
+        }
+
+        @Override
         public void lineGlyphOpened() {
             events.add("open");
         }

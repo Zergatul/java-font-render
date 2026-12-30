@@ -40,11 +40,47 @@ val viewer = sourceSets.create("viewer") {
     runtimeClasspath += sourceSets.main.get().output
 }
 
+// Optional FreeType renderer of the viewer. Nothing resolves or compiles it unless -PfreeType or freeTypeTest is used.
+val freeType = sourceSets.create("freeType") {
+    compileClasspath += sourceSets.main.get().output + viewer.output
+}
+val lwjglVersion = providers.gradleProperty("lwjglVersion").getOrElse("3.4.3")
+val lwjglNatives = providers.gradleProperty("lwjglNatives").getOrElse(run {
+    val system = System.getProperty("os.name")
+    val platform = when {
+        system.startsWith("Windows") -> "natives-windows"
+        system.startsWith("Mac") -> "natives-macos"
+        else -> "natives-linux"
+    }
+    if (System.getProperty("os.arch") == "aarch64") "$platform-arm64" else platform
+})
+dependencies {
+    for (module in listOf("lwjgl", "lwjgl-freetype")) {
+        freeType.implementationConfigurationName("org.lwjgl:$module:$lwjglVersion")
+        freeType.runtimeOnlyConfigurationName("org.lwjgl:$module:$lwjglVersion:$lwjglNatives")
+    }
+}
+val lwjglArguments = listOf(
+    // LWJGL loads its libraries with JNI and uses sun.misc.Unsafe.
+    "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
+)
+
 tasks.register<JavaExec>("viewer") {
     group = "application"
-    description = "Opens the glyph viewer. Pass a font file with --args."
+    description = "Opens the glyph viewer. Pass a font file with --args, and -PfreeType to compare hinted glyphs."
     classpath = viewer.runtimeClasspath
     mainClass = "com.zergatul.font.ttf.Viewer"
+    if (providers.gradleProperty("freeType").isPresent) {
+        classpath += freeType.runtimeClasspath
+        jvmArgs(lwjglArguments)
+    }
+}
+
+tasks.register<JavaExec>("hintCensus") {
+    group = "verification"
+    description = "Counts the TrueType instructions in font files. Pass files, directories or --installed with --args."
+    classpath = viewer.runtimeClasspath
+    mainClass = "com.zergatul.font.ttf.HintCensusTool"
 }
 
 // Reference shaper for the comparison tests. It is only resolved when they run.
@@ -157,6 +193,25 @@ testing {
                             systemProperty("hbShape.unavailable", problem)
                         }
                     }
+                }
+            }
+        }
+
+        // Not a part of check, because it needs the native library.
+        register<JvmTestSuite>("freeTypeTest") {
+            dependencies {
+                implementation(project())
+                implementation(testFixtures(project()))
+                implementation(viewer.output)
+            }
+
+            targets.configureEach {
+                testTask.configure {
+                    description = "Tests the optional FreeType renderer of the viewer with its native library."
+                    classpath += freeType.runtimeClasspath
+                    jvmArgs(lwjglArguments)
+                    systemProperty("java.awt.headless", "true")
+                    shouldRunAfter(tasks.test)
                 }
             }
         }

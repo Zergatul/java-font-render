@@ -72,7 +72,8 @@ final class InstalledFonts {
         return fonts.stream().filter(font -> lowerCaseName(font).contains(lowerCase)).toList();
     }
 
-    private static boolean isFont(Path path) {
+    /** Tells whether the path is a file with one of the usual extensions. */
+    static boolean isFont(Path path) {
         String name = lowerCaseName(path);
         return (name.endsWith(".ttf") || name.endsWith(".ttc") || name.endsWith(".otf") || name.endsWith(".otc"))
                 && Files.isRegularFile(path);

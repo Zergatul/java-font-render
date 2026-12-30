@@ -77,6 +77,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         /** Called for the previous or next glyph ID, or for a neighbor in the line, depending on the mode. */
         void glyphStepped(int direction);
 
+        /** Called when the user wants to inspect the instructions of the single glyph. */
+        void hintingRequested();
+
         /** Called when the selected glyph of the line should be shown on its own. */
         void lineGlyphOpened();
 
@@ -123,6 +126,8 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JButton previousGlyph = new JButton("‹");
     private final JButton nextGlyph = new JButton("›");
     private final JTextArea selectionNote = note();
+    private final JButton hinting = Theme.describe(new JButton("Hinting…"), "Hinting",
+            "Show the TrueType instructions and compare hinted pixels (Ctrl+H)");
     private String shownCharacter = "";
     private String shownGlyphId = "";
     private final AxisSelection axisSelection = new AxisSelection();
@@ -425,7 +430,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         for (JComponent component : new JComponent[] { character, previousCharacter, nextCharacter }) {
             component.setEnabled(hasCharacters);
         }
-        for (JComponent component : new JComponent[] { glyphId, previousGlyph, nextGlyph }) {
+        for (JComponent component : new JComponent[] { glyphId, previousGlyph, nextGlyph, hinting }) {
             component.setEnabled(font != null);
         }
         if (font == null) {
@@ -673,6 +678,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         });
 
         addWide(selectionNote, 8);
+        hinting.addActionListener(_ -> listener.hintingRequested());
+        addWide(hinting, 8);
         showOnlyIn(ViewMode.GLYPH, first);
     }
 

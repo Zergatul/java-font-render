@@ -65,6 +65,15 @@ final class ViewerFont {
         return face;
     }
 
+    /**
+     * Prepares reading the instructions, which nothing else in the viewer uses.
+     *
+     * @throws FontFormatException if the font does not have TrueType outlines
+     */
+    TrueTypeHints hints() throws FontFormatException {
+        return file.hints(faceIndex);
+    }
+
     /** Returns the axes of the font, which are empty if it is not variable. */
     FontAxes axes() {
         return axes;

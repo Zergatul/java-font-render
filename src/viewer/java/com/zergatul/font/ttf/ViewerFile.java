@@ -7,16 +7,18 @@ import java.util.List;
 /** Holds the file across face changes. Opening faces and decoding names run on the font loader thread. */
 final class ViewerFile {
 
+    private static final int MAX_FACES = 4096;
+
     private final Path path;
+    private final byte[] bytes;
     private final FontFile file;
     private final List<String> faces;
 
     ViewerFile(Path path, byte[] bytes) throws FontFormatException {
         this.path = path;
+        this.bytes = bytes;
         file = new FontFile(new FontReader(bytes));
-        if (file.faceCount() > 4096) {
-            throw new FontFormatException("Too many faces for the viewer (" + file.faceCount() + ")");
-        }
+        checkFaceCount(file);
         List<String> labels = new ArrayList<>();
         if (file.faceCount() > 1) {
             for (int i = 0; i < file.faceCount(); i++) {
@@ -35,8 +37,29 @@ final class ViewerFile {
         faces = List.copyOf(labels);
     }
 
+    /** Rejects collections with so many faces that reading all of them would take too long. */
+    static void checkFaceCount(FontFile file) throws FontFormatException {
+        if (file.faceCount() > MAX_FACES) {
+            throw new FontFormatException("Too many faces for the viewer (" + file.faceCount() + ")");
+        }
+    }
+
     Path path() {
         return path;
+    }
+
+    /** Returns the whole file as it was opened, which must not be modified. */
+    byte[] bytes() {
+        return bytes;
+    }
+
+    /**
+     * Prepares reading the instructions of a face.
+     *
+     * @throws FontFormatException if it does not have TrueType outlines
+     */
+    TrueTypeHints hints(int index) throws FontFormatException {
+        return TrueTypeHints.open(file.directory(index));
     }
 
     List<String> faceLabels() {

@@ -34,6 +34,8 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.event.ActionEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.File;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.NoSuchFileException;
@@ -66,6 +68,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private final LatestTask fallbackTask = new LatestTask(worker("fallback loader"), SwingUtilities::invokeLater);
     private final LatestTask fallbackListTask = new LatestTask(worker("fallback list"), SwingUtilities::invokeLater);
     private final LatestTask renderTask = new LatestTask(worker("renderer"), SwingUtilities::invokeLater);
+    private final LatestTask hintTask = new LatestTask(worker("hint inspector"), SwingUtilities::invokeLater);
     private final RenderCache renderCache = new RenderCache(); // only used within the tasks of the renderer
 
     private final JLabel fontName = Theme.label("No font", Theme.TEXT);
@@ -94,6 +97,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private TextRender textRender; // null until the line is rendered, or if that is not possible
     private TextRender.Selection lineGlyph; // selected in the line, or null
     private TextRender.Selection pairPartner; // the other glyph of the selected kerning pair, or null to choose any
+    private HintDialog hintDialog; // null unless it is open
     private Path directory;
 
     ViewerFrame() {
@@ -250,6 +254,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         addShortcut("ctrl I", this::openInstalledFont);
         addShortcut("ctrl G", () -> setMode(ViewMode.GLYPH));
         addShortcut("ctrl T", () -> setMode(ViewMode.TEXT));
+        addShortcut("ctrl H", this::hintingRequested);
         addShortcut("alt LEFT", () -> glyphStepped(-1));
         addShortcut("alt RIGHT", () -> glyphStepped(1));
         addShortcut("alt shift LEFT", () -> characterOrPairStepped(-1));
@@ -565,6 +570,34 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         }
     }
 
+    @Override
+    public void hintingRequested() {
+        if (font == null || mode != ViewMode.GLYPH) {
+            return;
+        }
+        if (hintDialog == null) {
+            hintDialog = new HintDialog(this, hintTask);
+            hintDialog.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosed(WindowEvent e) {
+                    hintDialog = null; // drops everything that it has read
+                }
+            });
+            hintDialog.setLocationRelativeTo(this);
+        }
+        updateHintDialog(controls.settings());
+        hintDialog.setVisible(true);
+        hintDialog.toFront();
+    }
+
+    /** Shows the single glyph in the dialog if it is open. Its own worker does not delay the canvas. */
+    private void updateHintDialog(RenderSettings settings) {
+        if (hintDialog != null) {
+            hintDialog.show(glyphFont, selection.glyphId(), settings,
+                    controls.axisValues(glyphFont).equals(glyphFont.axes().defaults()));
+        }
+    }
+
     private void select(GlyphSelection selection) {
         this.selection = selection;
         controls.showSelection(glyphFont, selection);
@@ -685,6 +718,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         }
         RenderSettings settings = controls.settings();
         controls.showOrigins(settings);
+        updateHintDialog(settings);
         switch (mode) {
             case GLYPH -> requestGlyph(settings);
             case TEXT -> requestText(settings);

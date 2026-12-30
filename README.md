@@ -1181,6 +1181,7 @@ The viewer checks the format of each face inside the file. The library reads Tru
 | Fit the glyph or line | Ctrl+0 or double-click |
 | Show at 100% | Ctrl+1 |
 | Open a file or an installed font | Ctrl+O, Ctrl+I |
+| Show the [hinting](#hinting-in-the-viewer) of the single glyph | `Hinting…` in the side panel, or Ctrl+H |
 
 - The size in pixels per em changes the rendering, while the zoom only magnifies its pixels. After zooming or panning, the view stays in place until it is fitted again.
 - The steps for each axis are those of `SubpixelPositioning`, and `Any` leaves the axis unrestricted. The offsets are the requested glyph origin. The panel shows it together with the resolved origin.
@@ -1263,6 +1264,48 @@ Text lines need horizontal metrics, whatever the outlines are. Without them, the
 
 The field accepts up to 2,000 UTF-16 code units and truncates longer input without splitting a surrogate pair. Pasted line breaks become spaces. The viewer reports tabs and other control characters. It rejects lines with more than 1,048,576 outline points before layout, counting every occurrence of a glyph after substitutions, and lines whose different color glyphs have more than that many points, components and layers. If the combined mask would exceed about 16 million pixels or rendering would take too long, the measurements and overlays remain available.
 
+### Hinting in the viewer
+
+`Hinting…` opens a window that stays next to the viewer and follows its glyph and size. It shows the TrueType instructions of the font and compares three images of the glyph: the one of this library, which is never hinted, and hinted monochrome and grayscale from [FreeType](https://freetype.org). This is for investigating hinting. The library itself does not execute any instructions.
+
+FreeType needs a native library, so it is optional. Without it, the instructions and the unhinted image are still available. To use it, add `-PfreeType`:
+
+```powershell
+.\gradlew.bat viewer -PfreeType
+.\gradlew.bat viewer -PfreeType --args="'C:\My Fonts\Example.ttf'"
+```
+
+- Gradle loads [LWJGL](https://www.lwjgl.org) 3.4.3 from Maven Central or its cache. The Windows x64 binding includes FreeType 2.14.3. Gradle selects the native library for Windows, Linux or macOS on x64 or ARM64. Use `-PlwjglNatives=natives-windows-x86` to select another platform or `-PlwjglVersion=3.4.1` to select another version. The library artifact and the default build have no native dependency.
+- All images have the same face, glyph ID, size and scale, and the origin of each one is at the corner between four pixels. They always show the default instance of a variable font, without the selected offset and without color layers. The window says when this differs from the main one. The red lines are the origin and baseline, the green one is the advance width, and the blue outline is the unhinted one.
+- `FreeType interpreter` selects how FreeType executes TrueType instructions. Version 40 suppresses most horizontal movements in grayscale. Version 35 uses traditional grid fitting. Both modes disable automatic hinting and embedded bitmaps.
+- FreeType can continue after an instruction error. The viewer also loads the glyph in strict mode on a fresh face and reports any error below the image.
+- FreeType moves a glyph whose left side bearing does not match its outline, also without hinting. A note tells by how much. For fonts with CFF outlines, FreeType uses their own kind of hints, and there are no instructions to show.
+- `Overview` lists the limits in `maxp`, the tables and the glyph. `Glyph`, `prep` and `fpgm` list the instructions with their byte offset, opcode and pushed values, as described [below](#truetype-instructions), and `cvt` the control values. For a composite glyph, these are only its own instructions and not those of its components. Each list ends after about 5,000 lines and says so.
+
+## TrueType instructions
+
+`TrueTypeHints` reads the data for hinting for diagnostics: the limits in `maxp`, the control values in `cvt`, the programs `fpgm` and `prep`, and the instructions of each glyph. `FontFace` does not use it, so opening and rendering fonts neither reads nor validates this data. Each part is read separately. Optional tables that are missing are empty, malformed ones are an error, and fonts with CFF outlines are rejected with an explanation.
+
+- The instructions of a glyph are only its own. Glyphs without contours can have some too. A composite glyph can have no place for instructions, which is different from an empty program.
+- The rest of a glyph is only read up to its instructions, so they can be available even if the outline is malformed.
+- `InstructionReader` steps through a program in the order in which it is stored, and `Disassembler` lists it as text. Bits that select a variant follow the name, such as `MIRP[01101]`. The data of a push belongs to its instruction, with unsigned bytes and signed words.
+- Opcodes that the specification does not define are listed as `undefined_7B` and take one byte, because a font can define them with `IDEF`. If a program ends within the data of a push, this is the last instruction, and it is marked as truncated.
+
+### Counting instructions
+
+`hintCensus` counts the instructions in font files. It needs neither the viewer window nor FreeType.
+
+```powershell
+.\gradlew.bat hintCensus --args="--installed"
+.\gradlew.bat hintCensus --args="'C:\My Fonts' 'C:\Other\Example.ttc'"
+```
+
+- Directories are searched for `.ttf`, `.ttc`, `.otf` and `.otc` files, including subdirectories. `--installed` adds the Windows font directories. Files given directly can have any extension. A file counts once, even if it is given twice.
+- The table has a row for each opcode with separate counts for `fpgm`, `prep` and glyphs, and the number of faces that use it. The totals above it only include programs with at least one byte. Pushed values are counted, but never as opcodes.
+- The count is static. It does not tell how often an instruction runs, or whether it can be reached. Glyphs whose instructions precede a malformed part of their outline are included.
+- Every face of a collection counts, also if it shares its tables with another one. `shared in collections` is the number of programs whose bytes had already been counted for an earlier face.
+- Malformed glyphs and tables, and unreadable faces and files are listed at the end, up to 200 of them, and do not stop the count. The command only fails if no face can be read at all.
+
 ## Running tests
 
 Use the Gradle wrapper with JDK 25. On Windows, run the following commands from the project root.
@@ -1273,7 +1316,7 @@ Use the Gradle wrapper with JDK 25. On Windows, run the following commands from 
 .\gradlew.bat comparisonTest
 ```
 
-The default `check` and `build` tasks run the regular and viewer tests. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) with generated fonts, and needs its native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
 ### Comparison with HarfBuzz
 
@@ -1455,11 +1498,13 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/main/java` | Library code |
 | `src/test/java` | Deterministic unit tests and permanent regressions independent of other renderers and installed fonts |
 | `src/testFixtures/java` | Test helpers shared by all suites |
-| `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D, though never to read fonts |
+| `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D, though never to read fonts, and the instruction census |
+| `src/freeType/java` | Optional FreeType renderer of the viewer, only compiled with `-PfreeType` or for its tests |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
+| `src/freeTypeTest/java` | Tests of the FreeType renderer with its native library, not a part of `build` |
 | `src/comparisonTest/java` | Reference renderer, font and shaper adapters, and differential tests |
 
-Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
+Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`, except for the optional FreeType renderer, which has its own source set. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.
 
 ## Investigating a mismatch
 
