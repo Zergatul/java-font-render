@@ -3,8 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Optional;
 
 /**
- * Reads the hinting data of a face with TrueType outlines for diagnostics. Nothing is executed, and rendering does not
- * use this class.
+ * Reads the hinting data of a face with TrueType outlines for diagnostics and {@link HintFont}. Nothing is executed
+ * here, and rendering does not use this class.
  *
  * <p>It is separate from {@link FontFace}, so that opening a font never reads this data. Every method reads its own
  * table when it is called, so one that is malformed does not affect the others. An optional table that the font does
@@ -68,12 +68,26 @@ final class TrueTypeHints {
         return HintLimits.read(directory.open(MaxpTable.TAG));
     }
 
+    /** Returns the size of the em square in {@code head}, which control values are relative to. */
+    int unitsPerEm() throws FontFormatException {
+        return HeadTable.read(directory.open(HeadTable.TAG)).unitsPerEm();
+    }
+
     Optional<ControlValues> controlValues() throws FontFormatException {
+        return controlValues(Integer.MAX_VALUE);
+    }
+
+    /** Check the interpreter's limit before allocating the array. Diagnostics may read larger tables. */
+    Optional<ControlValues> controlValues(int maxValues) throws FontFormatException {
         if (directory.find(CVT_TAG).isEmpty()) {
             return Optional.empty();
         }
         FontReader table = directory.open(CVT_TAG);
-        short[] values = new short[table.length() / 2];
+        int count = table.length() / 2;
+        if (count > maxValues) {
+            throw new FontFormatException("cvt has " + count + " values, but at most " + maxValues + " are supported");
+        }
+        short[] values = new short[count];
         for (int i = 0; i < values.length; i++) {
             values[i] = (short) table.readInt16();
         }

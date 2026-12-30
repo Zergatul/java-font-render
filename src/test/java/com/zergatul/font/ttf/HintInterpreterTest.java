@@ -8,32 +8,19 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Programs are written as names of instructions, each followed by the data that belongs to it. {@code PUSHB} and
- * {@code PUSHW} select the variant for the number of values, and {@code x7B} is a byte as it is.
- */
+/** Stack, calculations, control flow and functions, see {@link HintGraphicsTest} for the graphics state. */
 class HintInterpreterTest {
 
-    private static final HintLimits LIMITS = new HintLimits(2, 0, 4, 2, 0, 10, 0);
+    private static final HintLimits LIMITS = new HintLimits(2, 0, 4, 2, 2, 10, 0);
     private static final int MIN = Integer.MIN_VALUE;
     private static final int MAX = Integer.MAX_VALUE;
     private static final int HALF = 0x8000; // scale of half a unit per font unit
-
-    private static final Map<String, Integer> OPCODES = new HashMap<>();
-
-    static {
-        for (int opcode = InstructionReader.OPCODE_COUNT - 1; opcode >= 0; opcode--) {
-            OPCODES.put(InstructionReader.mnemonic(opcode).replaceAll("\\[.*", ""), opcode); // The first variant wins.
-        }
-    }
 
     // Stack
 
@@ -152,7 +139,7 @@ class HintInterpreterTest {
     void overflowsKeepTheLowestBits() throws FontFormatException {
         String max = "PUSHB 0 RS ";
         String min = "PUSHB 1 RS ";
-        HintState state = new HintState(LIMITS, new HintFunction[0], 0, new int[] { MAX, MIN }, new int[0], 0);
+        HintState state = extremes();
         assertArrayEquals(new int[] { MIN }, run(Kind.GLYPH, state, max + "PUSHB 1 ADD").stack());
         assertArrayEquals(new int[] { MAX }, run(Kind.GLYPH, state, min + "PUSHB 1 SUB").stack());
         assertArrayEquals(new int[] { MIN, MIN }, run(Kind.GLYPH, state, min + "NEG " + min + "ABS").stack());
@@ -196,7 +183,7 @@ class HintInterpreterTest {
 
     @Test
     void scalesControlValues() throws FontFormatException {
-        HintState state = HintState.initial(LIMITS).withControlValues(new short[] { 100, 1, -1, -32768 }, HALF);
+        HintState state = HintState.initial(LIMITS).withControlValues(new short[] { 100, 1, -1, -32768 }, HALF, 12);
         assertArrayEquals(new int[] { 50, 1, -1, -16384 }, state.controlValues); // Ties go away from zero.
         Result result = run(Kind.GLYPH, state, "PUSHB 0 RCVT PUSHB 0 33 WCVTP PUSHW 1 -33 WCVTF PUSHB 1 RCVT");
         assertArrayEquals(new int[] { 50, -17 }, result.stack());
@@ -210,7 +197,7 @@ class HintInterpreterTest {
         assertFails(Kind.FPGM, "unavailable in fpgm", "PUSHB 0 7 WCVTP");
         assertFails(Kind.FPGM, "unavailable in fpgm", "PUSHB 0 7 WCVTF");
         HintState font = run(Kind.FPGM, HintState.initial(LIMITS), definition).state();
-        HintState size = font.withControlValues(new short[] { 42 }, HALF);
+        HintState size = font.withControlValues(new short[] { 42 }, HALF, 12);
         assertArrayEquals(new int[] { 21 }, run(Kind.PREP, size, "PUSHB 0 CALL").stack());
         assertArrayEquals(new int[] { 21 }, run(Kind.GLYPH, size, "PUSHB 0 CALL").stack());
     }
@@ -218,8 +205,8 @@ class HintInterpreterTest {
     @Test
     void limitsControlValues() throws FontFormatException {
         HintState state = HintState.initial(LIMITS);
-        assertEquals(65536, state.withControlValues(new short[65536], HALF).controlValues.length);
-        assertThrows(FontFormatException.class, () -> state.withControlValues(new short[65537], HALF));
+        assertEquals(65536, state.withControlValues(new short[65536], HALF, 12).controlValues.length);
+        assertThrows(FontFormatException.class, () -> state.withControlValues(new short[65537], HALF, 12));
     }
 
     // Separation of state
@@ -228,7 +215,7 @@ class HintInterpreterTest {
     void programsDoNotModifyTheStateBefore() throws FontFormatException {
         HintState font = run(Kind.FPGM, HintState.initial(LIMITS), "PUSHB 0 FDEF PUSHB 1 ENDF PUSHB 0 9 WS").state();
         assertEquals(9, font.storage[0]);
-        HintState size = font.withControlValues(new short[] { 10, 20 }, Fixed.ONE);
+        HintState size = font.withControlValues(new short[] { 10, 20 }, Fixed.ONE, 12);
         assertEquals(0, size.storage[0]); // Only functions remain.
         HintState prepared = run(Kind.PREP, size, """
                 PUSHB 0 FDEF PUSHB 2 ENDF PUSHB 1 FDEF PUSHB 3 ENDF PUSHB 0 5 WS PUSHB 0 6 WCVTP PUSHB 8""").state();
@@ -245,13 +232,13 @@ class HintInterpreterTest {
             assertEquals(78, result.state().controlValues[0]);
         }
         // Another size does not see anything of the first one.
-        assertArrayEquals(new int[] { 0, 5, 1 }, run(Kind.PREP, font.withControlValues(new short[] { 10 }, HALF),
+        assertArrayEquals(new int[] { 0, 5, 1 }, run(Kind.PREP, font.withControlValues(new short[] { 10 }, HALF, 12),
                 "PUSHB 0 RS PUSHB 0 RCVT PUSHB 0 CALL").stack());
     }
 
     @Test
     void errorsDoNotModifyTheState() throws FontFormatException {
-        HintState state = HintState.initial(LIMITS).withControlValues(new short[] { 10 }, Fixed.ONE);
+        HintState state = HintState.initial(LIMITS).withControlValues(new short[] { 10 }, Fixed.ONE, 12);
         assertThrows(FontFormatException.class, () -> run(Kind.PREP, state,
                 "PUSHB 0 1 WS PUSHB 0 1 WCVTP PUSHB 0 FDEF ENDF POP"));
         assertArrayEquals(new int[4], state.storage);
@@ -262,7 +249,7 @@ class HintInterpreterTest {
     @Test
     void unmodifiedPartsAreShared() throws FontFormatException {
         HintState state = run(Kind.FPGM, HintState.initial(LIMITS), "PUSHB 0 FDEF ENDF").state()
-                .withControlValues(new short[] { 10 }, Fixed.ONE);
+                .withControlValues(new short[] { 10 }, Fixed.ONE, 12);
         HintState result = run(Kind.GLYPH, state, "PUSHB 0 RS PUSHB 0 RCVT PUSHB 0 CALL").state();
         assertSame(state.storage, result.storage);
         assertSame(state.controlValues, result.controlValues);
@@ -341,7 +328,7 @@ class HintInterpreterTest {
         assertFails("the target -32765 of the jump", "PUSHW -32768 JMPR");
         assertFails("too few elements", "PUSHB 0 0 JMPR"); // jumps to itself as long as there are elements
         assertStack("", "PUSHB 200 0 JROT"); // not taken
-        HintState state = new HintState(LIMITS, new HintFunction[0], 0, new int[] { MAX, MIN }, new int[0], 0);
+        HintState state = extremes();
         for (int i = 0; i < 2; i++) { // The sum would overflow.
             String program = "PUSHB " + i + " RS JMPR";
             assertThrows(FontFormatException.class, () -> run(Kind.GLYPH, state, program));
@@ -422,7 +409,7 @@ class HintInterpreterTest {
         assertFails(Kind.FPGM, "byte 3 (IDEF): a function cannot contain", "PUSHB 0 FDEF IDEF ENDF ENDF");
         assertFails(Kind.FPGM, "function number 4294967295 exceeds the limit", "PUSHW -1 FDEF ENDF");
         assertFails(Kind.PREP, "prep, byte 0 (ENDF): there is no function to end", "ENDF");
-        assertFails(Kind.GLYPH, "byte 2 (FDEF): a glyph cannot define functions", "PUSHB 0 FDEF ENDF");
+        assertFails(Kind.GLYPH, "byte 2 (FDEF): a glyph cannot define functions or instructions", "PUSHB 0 FDEF ENDF");
         // A jump into data can still reach a definition.
         assertFails(Kind.FPGM, "a function cannot define another one",
                 "PUSHB 0 FDEF PUSHB 0 PUSHB 2 JMPR PUSHB 44 ENDF PUSHB 0 CALL");
@@ -451,6 +438,54 @@ class HintInterpreterTest {
         assertFails("more than 32 nested calls", "PUSHB 0 FDEF PUSHB 0 CALL ENDF", "PUSHB 0 CALL");
         assertFails("more than 32 nested calls",
                 "PUSHB 0 FDEF PUSHB 1 CALL ENDF PUSHB 1 FDEF PUSHB 0 CALL ENDF", "PUSHB 0 CALL");
+    }
+
+    // Instructions of the font
+
+    @Test
+    void fontsDefineInstructions() throws FontFormatException {
+        String definition = "PUSHB 123 IDEF PUSHB 3 ADD ENDF ";
+        assertArrayEquals(new int[] { 8, 6 }, runBoth(definition, "PUSHB 5 x7B PUSHB 3 x7B").stack());
+        assertStack(Kind.PREP, "4", definition + "PUSHB 1 x7B");
+        // The last definition counts. It replaces the first one, and there can be only two.
+        HintState state = run(Kind.FPGM, HintState.initial(LIMITS),
+                definition + "PUSHB 146 IDEF ENDF PUSHB 123 IDEF PUSHB 9 ENDF").state();
+        assertEquals(2, state.instructionCount);
+        assertArrayEquals(new int[] { 9 }, run(Kind.GLYPH, state, "x92 x7B").stack());
+        assertFails(Kind.FPGM, "byte 10 (IDEF): there are more than 2 instruction definitions",
+                "PUSHB 123 IDEF ENDF PUSHB 146 IDEF ENDF PUSHB 131 IDEF ENDF");
+        // Both use the same limits for calls.
+        assertFails("more than 32 nested calls", "PUSHB 123 IDEF x7B ENDF", "x7B");
+        assertFails("fpgm, byte 3 (POP), called by glyph program: there are too few", "PUSHB 123 IDEF POP ENDF", "x7B");
+        assertFails("the opcode is not defined", definition, "x92");
+    }
+
+    @Test
+    void definitionsDoNotReplaceInstructions() throws FontFormatException {
+        assertArrayEquals(new int[] { 3 }, runBoth("PUSHB 96 IDEF PUSHB 99 ENDF", "PUSHB 1 2 ADD").stack());
+        assertFails("byte 0 (IUP[0]): the instruction is not supported", "PUSHB 48 IDEF ENDF", "IUP");
+        // This one belongs to interpreters for variable fonts. Fonts have to define it for all others.
+        assertArrayEquals(new int[] { 0, 0 },
+                runBoth("PUSHB 145 IDEF PUSHB 0 0 ENDF", "GETVARIATION").stack());
+    }
+
+    @Test
+    void rejectsMalformedInstructionDefinitions() {
+        assertFails(Kind.GLYPH, "byte 2 (IDEF): a glyph cannot define", "PUSHB 123 IDEF ENDF");
+        assertFails(Kind.FPGM, "fpgm, byte 2 (IDEF): there is no ENDF", "PUSHB 123 IDEF POP");
+        assertFails(Kind.FPGM, "byte 3 (FDEF): a function cannot contain", "PUSHB 123 IDEF FDEF ENDF");
+        assertFails(Kind.FPGM, "opcode 256 does not fit into a byte", "PUSHW 256 IDEF ENDF");
+        assertFails(Kind.FPGM, "opcode 4294967295 does not fit", "PUSHW -1 IDEF ENDF");
+        assertFails(Kind.FPGM, "too few elements", "IDEF ENDF");
+    }
+
+    @Test
+    void instructionsOfPrepAreOnlyVisibleToItsSize() throws FontFormatException {
+        HintState font = run(Kind.FPGM, HintState.initial(LIMITS), "PUSHB 123 IDEF PUSHB 1 ENDF").state();
+        HintState size = font.withControlValues(new short[0], HALF, 12);
+        HintState prepared = run(Kind.PREP, size, "PUSHB 123 IDEF PUSHB 2 ENDF").state();
+        assertArrayEquals(new int[] { 2 }, run(Kind.GLYPH, prepared, "x7B").stack());
+        assertArrayEquals(new int[] { 1 }, run(Kind.GLYPH, size, "x7B").stack());
     }
 
     // Limits of execution
@@ -491,22 +526,32 @@ class HintInterpreterTest {
     // Unsupported and incomplete instructions
 
     @Test
-    void supportsOnlyTheseInstructions() {
-        String supported = """
-                NPUSHB NPUSHW PUSHB PUSHW DUP POP CLEAR SWAP DEPTH CINDEX MINDEX ROLL LT LTEQ GT GTEQ EQ NEQ AND OR NOT
-                ADD SUB DIV MUL ABS NEG FLOOR CEILING MAX MIN RS WS RCVT WCVTP WCVTF IF ELSE EIF JMPR JROT JROF
-                FDEF ENDF CALL LOOPCALL""";
+    void doesNotSupportInstructionsForPoints() throws FontFormatException {
+        List<String> unsupported = List.of("""
+                SPVTL SFVTL SDPVTL ISECT ALIGNPTS UTP MDAP IUP SHP SHC SHZ SHPIX IP MSIRP ALIGNRP MIAP GC SCFS MD FLIPPT
+                FLIPRGON FLIPRGOFF DELTAP1 DELTAP2 DELTAP3 MDRP MIRP DEBUG GETVARIATION""".split("\\s+"));
         for (int opcode = 0; opcode < InstructionReader.OPCODE_COUNT; opcode++) {
             String name = InstructionReader.mnemonic(opcode);
-            byte[] bytes = new byte[20]; // The others are SVTCA, which is not supported.
-            bytes[0] = (byte) opcode;
-            HintProgram program = new HintProgram(0, bytes);
-            FontFormatException e = assertThrows(FontFormatException.class,
-                    () -> HintInterpreter.run(Kind.GLYPH, program, HintState.initial(LIMITS)));
-            String expected = "glyph program, byte 0 (" + name + "): " + (InstructionReader.isDefined(opcode)
-                    ? "the instruction is not supported" : "the opcode is not defined");
-            assertEquals(!Arrays.asList(supported.split("\\s+")).contains(name.replaceAll("\\[.*", "")),
-                    e.getMessage().equals(expected), name + ": " + e.getMessage());
+            HintProgram program = new HintProgram(0, new byte[] { (byte) opcode });
+            String expected = "glyph program, byte 0 (" + name + "): ";
+            if (!InstructionReader.isDefined(opcode)) {
+                expected += "the opcode is not defined";
+            } else if (unsupported.contains(name.replaceAll("\\[.*", ""))) {
+                expected += "the instruction is not supported";
+            } else {
+                expected = ""; // Most of the others need operands.
+            }
+            String actual = "";
+            try {
+                HintInterpreter.run(Kind.GLYPH, program, HintState.initial(LIMITS));
+            } catch (FontFormatException e) {
+                actual = e.getMessage();
+            }
+            if (expected.isEmpty()) {
+                assertFalse(actual.contains("not supported") || actual.contains("not defined"), actual);
+            } else {
+                assertEquals(expected, actual);
+            }
         }
     }
 
@@ -520,14 +565,14 @@ class HintInterpreterTest {
 
     @Test
     void runsProgramsOfAFont() throws FontFormatException {
-        byte[] file = new HintFontBuilder().box(0, 100, 100, bytes("PUSHB 1 RCVT PUSHB 0 CALL"))
-                .table("cvt ", 0, 10, 0, 20).table("fpgm", bytes("PUSHB 0 FDEF PUSHB 2 RS ADD ENDF"))
-                .table("prep", bytes("PUSHB 2 7 WS")).build();
+        byte[] file = new HintFontBuilder().box(0, 100, 100, HintAssembler.bytes("PUSHB 1 RCVT PUSHB 0 CALL"))
+                .table("cvt ", 0, 10, 0, 20).table("fpgm", HintAssembler.bytes("PUSHB 0 FDEF PUSHB 2 RS ADD ENDF"))
+                .table("prep", HintAssembler.bytes("PUSHB 2 7 WS")).build();
         TrueTypeHints hints = TrueTypeHints.open(new FontFile(new FontReader(file)).directory(0));
         HintState font = HintInterpreter.run(
                 Kind.FPGM, hints.fontProgram().orElseThrow(), HintState.initial(hints.limits())).state();
         HintState size = HintInterpreter.run(Kind.PREP, hints.controlValueProgram().orElseThrow(),
-                font.withControlValues(hints.controlValues().orElseThrow().values(), 2 * Fixed.ONE)).state();
+                font.withControlValues(hints.controlValues().orElseThrow().values(), 2 * Fixed.ONE, 12)).state();
         assertArrayEquals(new int[] { 47 }, HintInterpreter.run(
                 Kind.GLYPH, hints.glyph(0).program().orElseThrow(), size).stack());
     }
@@ -547,7 +592,8 @@ class HintInterpreterTest {
     }
 
     private static void assertFails(Kind kind, String message, String program) {
-        assertMessage(message, () -> run(kind, HintState.initial(LIMITS).withControlValues(new short[4], 0), program));
+        assertMessage(message,
+                () -> run(kind, HintState.initial(LIMITS).withControlValues(new short[4], 0, 12), program));
     }
 
     private static void assertFails(String message, String fontProgram, String glyphProgram) {
@@ -559,13 +605,21 @@ class HintInterpreterTest {
         assertTrue(actual.contains(message), actual);
     }
 
+    /** Returns a state whose storage area has the greatest and the least value at the start. */
+    private static HintState extremes() {
+        HintState state = HintState.initial(LIMITS);
+        state.storage[0] = MAX;
+        state.storage[1] = MIN;
+        return state;
+    }
+
     private static Result runBoth(String fontProgram, String glyphProgram) throws FontFormatException {
         HintState state = run(Kind.FPGM, HintState.initial(LIMITS), fontProgram).state();
         return run(Kind.GLYPH, state, glyphProgram);
     }
 
     private static Result run(Kind kind, HintState state, String program) throws FontFormatException {
-        return HintInterpreter.run(kind, new HintProgram(0, HintFontBuilder.bytes(bytes(program))), state);
+        return HintInterpreter.run(kind, HintAssembler.program(program), state);
     }
 
     private static String definitions(int count) {
@@ -578,41 +632,5 @@ class HintInterpreterTest {
 
     private static String join(int[] values) {
         return String.join(" ", Arrays.stream(values).mapToObj(Integer::toString).toList());
-    }
-
-    private static int[] bytes(String program) {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        String[] tokens = program.isBlank() ? new String[0] : program.trim().split("\\s+");
-        for (int i = 0; i < tokens.length; i++) {
-            String name = tokens[i];
-            if (name.startsWith("x")) {
-                bytes.write(Integer.parseInt(name.substring(1), 16));
-                continue;
-            }
-            int first = i + 1;
-            while (i + 1 < tokens.length && tokens[i + 1].matches("-?\\d+")) {
-                i++;
-            }
-            int count = i + 1 - first;
-            boolean hasCount = name.startsWith("N");
-            boolean isPush = name.contains("PUSH");
-            assertTrue(isPush ? hasCount ? count < 256 : count >= 1 && count <= 8 : count == 0, name);
-            bytes.write(OPCODES.get(name) + (isPush && !hasCount ? count - 1 : 0));
-            if (isPush && hasCount) {
-                bytes.write(count);
-            }
-            for (int j = first; j <= i; j++) {
-                int value = Integer.parseInt(tokens[j]);
-                if (name.endsWith("W")) {
-                    assertEquals((short) value, value);
-                    bytes.write(value >> 8);
-                } else {
-                    assertEquals(value & 0xFF, value);
-                }
-                bytes.write(value);
-            }
-        }
-        byte[] result = bytes.toByteArray();
-        return IntStream.range(0, result.length).map(i -> Byte.toUnsignedInt(result[i])).toArray();
     }
 }

@@ -1293,29 +1293,49 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 
 ### Executing instructions
 
-`HintInterpreter` can run small programs independently of rendering. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
+`HintInterpreter` can run programs independently of rendering, as long as they do not need points. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
 
 - all pushes, and the instructions that manipulate the stack
 - comparisons, logic and signed 26.6 arithmetic
-- reading and writing the storage area and control values, in pixels (`WCVTP`) or font units (`WCVTF`)
-- `IF`, relative jumps, function definitions, `CALL` and `LOOPCALL`
+- reading and writing the storage area and control values, in pixels (`WCVTP`) or font units (`WCVTF`), and exceptions for certain sizes (`DELTAC1` to `DELTAC3`)
+- `IF`, relative jumps, functions, and instructions that the font defines (`IDEF`)
+- the graphics state, except for vectors that depend on points (`SPVTL`, `SFVTL`, `SDPVTL`)
+- all round states, `ROUND`, `NROUND`, `ODD` and `EVEN`
+- `MPPEM`, `MPS`, `GETINFO`, `SCANCTRL`, `SCANTYPE` and `INSTCTRL`
 
-Instructions that need points or graphics state, including `ROUND`, `ODD` and `EVEN`, are still unsupported. The same applies to `GETINFO` and `IDEF`. Executing an unsupported instruction produces an error that names it. Skipping one is allowed.
+Executing an unsupported instruction produces an error that names it. Skipping one is allowed. Some fonts, including Arial and Times New Roman, use `MIAP` to position temporary points in the twilight zone during `prep`. Their size programs cannot complete yet.
+
+`HintFont` runs the font program once and the control value program for each requested size.
 
 ```java
-HintState font = HintInterpreter.run(Kind.FPGM, fpgm, HintState.initial(limits)).state();
-HintState size = HintInterpreter.run(Kind.PREP, prep, font.withControlValues(cvt, scale)).state();
-HintInterpreter.Result glyph = HintInterpreter.run(Kind.GLYPH, program, size); // glyph.stack(), glyph.state()
+HintFont font = HintFont.prepare(TrueTypeHints.open(directory)); // runs fpgm
+HintState size = font.atSize(16);                                // scales cvt and runs prep
+if (!size.skipsGlyphs()) {
+    HintInterpreter.Result glyph = HintInterpreter.run(HintInterpreter.Kind.GLYPH, program, size);
+}
 ```
 
-- A `HintState` never changes. Each program returns a new one, and arrays are only copied before the first change. All glyphs start from the state after `prep`, so what they write is never visible to other glyphs. `withControlValues` keeps the functions, scales the control values and clears the storage area. The stack is always empty at the start.
-- `fpgm` belongs to no size and therefore has no control values. Accessing them there is an error.
-- Values have 32 bits, are signed in comparisons, and wrap on overflow. `DIV` truncates. `MUL` and the scale round to the nearest number, with ties away from zero as in FreeType. Unwritten storage is 0. Scaling assumes square pixels.
-- Errors include the program, byte offset and instruction. They cover stack underflow, invalid indices and running out of code while looking for a matching `ELSE` or `EIF`. There is no separate check for balanced branches. Jumps must stay within the current program or function, but can land inside the data of a push.
-- Some fonts exceed their declared limits. The interpreter allows at least 64 functions and adds 50% or 128 elements to the declared stack size, whichever adds more. The storage area has exactly the declared size.
+- Keep both objects. A `HintFont` can prepare any size from 1 to 8,191 pixels per em, and a `HintState` can run any number of glyphs. Neither changes, so sizes and glyphs do not affect each other.
+- `fpgm`, `prep` and `cvt` are optional. If `fpgm` fails, so does `prepare`. If `prep` fails, this only affects its size.
+- `prep` can disable the programs of all glyphs with `INSTCTRL`. The caller has to check `skipsGlyphs()`. This flag applies to every glyph even when the font also requests default graphics settings. Within glyph programs the strict interpreter accepts only selector 3, which has no effect in monochrome mode.
+- All arrays are only copied before the first change. The storage area is 0 before `prep`, and the stack is always empty at the start.
+- `fpgm` belongs to no size. Using the size or control values there is an error.
+- As in FreeType, glyphs start with the minimum distance, cut-ins, single width, delta base and shift, auto flip and scan conversion settings of `prep`, or with the defaults if it requests this with `INSTCTRL`. Vectors, reference points, zones, the loop and the round state always start with their defaults.
+- Values have 32 bits, are signed in comparisons, and wrap on overflow. `DIV` truncates. `MUL` and the scale round to the nearest number, with ties away from zero as in FreeType. Negative distances are rounded like positive ones, so rounding down is towards zero.
+- Errors include the program, byte offset and instruction. They cover stack underflow, invalid indices, zones and arguments, and running out of code while looking for a matching `ELSE` or `EIF`. There is no separate check for balanced branches. Jumps must stay within the current program or function, but can land inside the data of a push.
+- Some fonts exceed their declared limits. The interpreter allows at least 64 functions and adds 50% or 128 elements to the declared stack size, whichever adds more. The storage area and the number of defined instructions have exactly the declared limits.
 - A program can have up to 32 nested calls and 4,194,304 steps. Each instruction is a step, whether executed or skipped, and so are pushed values and the elements that `MINDEX` moves. This also stops endless loops and huge counts of `LOOPCALL`. `cvt` can have up to 65,536 values.
 
-The optional `freeTypeTest` suite checks calculations at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover FreeType's result from the rendered pixels and compare it with the Java stack.
+The interpreter targets FreeType version 35 behavior for monochrome glyphs with square pixels, no transformation and default variation coordinates.
+
+- `GETINFO` returns version 35 if asked for it. All other bits are 0, including the one for variable fonts.
+- `MPS` returns the pixels per em like `MPPEM`, not the size in points that the specification describes.
+- `GETVARIATION` does what the font defines with `IDEF`, which the specification requires for this case. Otherwise, it is an error. An `IDEF` for any other opcode of the specification has no effect.
+- Distance types (`ROUND[ab]`, `NROUND[ab]`) have no compensation. `SCANCTRL` ignores all conditions about rotated or stretched glyphs. The obsolete `SANGW` and `AA` only remove their operand.
+
+The optional `freeTypeTest` suite compares calculations, the graphics state and its transition from `prep` to glyphs with FreeType at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover it from the rendered pixels.
+
+This software is based in part on the work of the [FreeType Team](https://freetype.org/). `HintVector.normalize` adapts the normalization part of FreeType 2.14.3's `FT_Vector_NormLen` to Java, returning 2.14 coordinates and omitting the length calculation. The [FreeType Project License](src/main/resources/META-INF/freetype/FTL.TXT) is included in the JAR.
 
 ### Counting instructions
 
