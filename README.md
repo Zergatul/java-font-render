@@ -226,7 +226,7 @@ double lineHeight = font.lineMetrics().lineHeight();
 - Variable fonts are used at their default instance, for both TrueType and CFF2 outlines. `variations()` describes their [axes and named instances](#variable-fonts) and calculates coordinates. `instance(settings)` returns the outlines, horizontal metrics and `GPOS` positioning of [other instances](#other-instances), also for [lines of text](#variable-fonts-in-lines). `defaultInstance()` is what the face itself uses. It exists for every face, even if its outlines are not usable.
 - A malformed `CFF` or `CFF2` table does not prevent a face from being opened. Its characters, metrics and layout tables stay available, while every outline fails with the reason and the face cannot be used for lines. `checkOutlines()` throws this reason right away. It does not read any glyphs, whose problems only show when their outlines are requested. Outlines never come from anywhere else in either case. If a font has both tables, only `CFF2` is used, even if it is malformed.
 - Color layers and legacy kerning are only used with TrueType outlines.
-- Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request, except that the [layout of a line](#text-lines) asks once for each different glyph. The provider must therefore return an equivalent outline every time, not depend on the number or order of requests, and not change the arrays of an outline later. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
+- Applications can supply the outlines of CFF and CFF2 faces with `face.withOutlines(provider)`. They replace all outlines of the face, even if it has usable ones, and do not fall back to these for single glyphs. TrueType faces do not accept a provider. The method returns a separate face that shares the parsed tables and can be used for lines and as a fallback. The `OutlineProvider` receives a glyph ID and returns a `GlyphOutline` in font units with that ID as its `metricsGlyphId()`, or throws a `FontFormatException`. The face asks the provider on every request, except that the [layout of a line](#text-lines) asks once for each different glyph, and that an [`OutlineCache`](#caching-outlines-and-metrics) keeps the results. The provider must therefore return an equivalent outline every time, not depend on the number or order of requests, and not change the arrays of an outline later. This is only meant for fonts that the library cannot read or whose outlines should be replaced. The [viewer](#cff-fonts-in-lines) does not use it.
 - Scaled measurements are fractional pixels and are never rounded. Outlines stay in font units, and `ScaledFont.scale()` is the scale that the rasterizer expects. Sizes that underflow the scale to zero or overflow the range needed for line height or 16-bit advances are rejected.
 
 Line metrics are always available. The first usable entry in the following list supplies all three values. `LineMetrics.source()` reports which one was chosen.
@@ -568,7 +568,7 @@ For a whole-pixel background, round the left and top edges down and the right an
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
 - The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
 - Each glyph in the line needs usable horizontal metrics and an outline, either from the TrueType, `CFF` or `CFF2` tables or from an `OutlineProvider`. Missing metrics, missing outlines and malformed glyphs cause a `FontFormatException`. Advance widths are never guessed.
-- During layout, the library reads each glyph's outline and unadjusted advance width once per font instance, using the glyph ID after substitutions. These values are shared across runs of the same line. Each occurrence keeps its own characters, position, kerning and mark attachments. The next layout starts with an empty cache, even if the previous one failed. Direct calls to `FontInstance.outline` still read the glyph every time. Color layers are read on demand and each occurrence is rasterized separately, unless you draw with a [cache](#caching-rendered-glyphs).
+- During layout, the library reads each glyph's outline and unadjusted advance width once per font instance, using the glyph ID after substitutions. These values are shared across runs of the same line. Each occurrence keeps its own characters, position, kerning and mark attachments. The next layout reads them again, unless you pass an [`OutlineCache`](#caching-outlines-and-metrics). Direct calls to `FontInstance.outline` still read the glyph every time. Color layers are read on demand and each occurrence is rasterized separately, unless you draw with a [`GlyphCache`](#caching-rendered-glyphs).
 
 ### Variable fonts in lines
 
@@ -629,8 +629,8 @@ for (var glyph : kerned.glyphs()) {
 - All adjustments are applied before scaling and positioning on the pixel grid.
 - With `LEGACY`, only glyphs next to each other form a pair. `GPOS` lookups can skip marks, so that letters around a combining mark are kerned. The mark then moves together with the glyphs after it. To keep it on its letter, and to let `LEGACY` skip marks too, turn on the attachment of [combining marks](#combining-marks).
 - The distance to the next glyph can become zero or negative, so glyphs can overlap or go backwards.
-- The lookups are read again for each line, since there is no cache yet.
-- To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` as the last argument of the longest `layOut`. It receives every pair that a subtable of the kerning matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables. Single adjustments and other features are not reported.
+- Each layout reads the kerning lookups again, even when outlines and masks are cached.
+- To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` to `layOut` after the language tag and before the optional outline cache. It receives every pair that a subtable of the kerning matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables. Single adjustments and other features are not reported.
 
 ### Substitutions
 
@@ -720,7 +720,7 @@ The following applies to all substitutions.
 - U+FE0E after any character of a ligature turns off the color layers of the whole ligature. After an expansion, this applies to all parts.
 - A result can be glyph 0, and `.notdef` can be replaced. To find missing characters, check `character.glyphId() == 0` for each character instead of the glyph ID of the result.
 - The script and language are the same as for `GPOS`, with Latin as the default. The longest `layOut` accepts others.
-- A font without usable substitutions or positions is not an error. If it has only one of them, that one still applies. They are read again for each line, since there is no cache yet.
+- Each layout reads the substitution and positioning lookups again. If the font supports only one of these operations, the library still applies it. Layout also works when the font supports neither.
 - To prevent a single ligature, lay out its parts separately. A zero-width non-joiner (U+200C) also separates them, but it is looked up like any other character and can appear as `.notdef`.
 
 ### Combining marks
@@ -804,7 +804,7 @@ int second = line.glyphs().get(2).attachment().orElseThrow().base(); // 1, the c
 
 ### Fallback fonts
 
-Fallback is off unless you pass a `FontFallback`. It supplies other faces for characters that the primary font does not have. The application chooses where to look for fonts, when to load them and how long to cache them. A laid-out line holds references to its primary face and the faces used by its runs. The library keeps no separate font registry or cache between layouts.
+Fallback is off unless you pass a `FontFallback`. It supplies other faces for characters that the primary font does not have. The application chooses where to look for fonts, when to load them and how long to cache them. A laid-out line holds references to its primary face and the faces used by its runs. The library keeps no separate font registry, and nothing between layouts except in a cache that you pass.
 
 ```java
 FontFallback fallback = FontFallback.of(symbols, emoji);  // loaded faces, in the order of preference
@@ -940,6 +940,36 @@ Some glyphs have the color of the text and others their own, even within the sam
 - Outlines of layers are only read when they are measured or drawn. A malformed one causes a `FontFormatException`, but does not affect the layout or drawing without colors. If `colorInkBounds()` succeeds, all layers of the line can be read. Otherwise, everything below the malformed layer has already been drawn when `draw` fails.
 - The same exception limits a glyph to 1,024 layers, and to 1,048,576 points, components and layers in total. Only one layer is kept in memory at a time.
 
+### Caching outlines and metrics
+
+By default, every layout reads the outlines and advance widths of its glyphs again. Keep an `OutlineCache` to share them between lines, for example if the text changes often.
+
+```java
+OutlineCache outlines = new OutlineCache(8 << 20); // bytes, keep it between layouts
+
+TextLine line = TextLine.layOut(font, "AVATAR", Kerning.AUTO, Substitutions.STANDARD,
+        MarkPositioning.GPOS, outlines);
+
+// The same with fallback fonts, script, language and trace
+TextLine mixed = TextLine.layOut(font, fallback, "AVATAR →", Kerning.AUTO, Substitutions.STANDARD,
+        MarkPositioning.GPOS, "latn", LayoutTable.DEFAULT_LANGUAGE, _ -> {}, outlines);
+
+// A single glyph
+OutlineCache.CachedGlyph glyph = outlines.glyph(font.instance(), glyphId);
+FaceOutline outline = glyph.outline();
+Optional<InstanceMetrics> metrics = glyph.metrics();
+```
+
+The key combines the face, normalized variation coordinates and glyph ID after substitutions. Outlines and metrics use font units, so the same entry works at any size, color or position. It also works when the face serves as a fallback or you recreate an instance at the same coordinates. Reopening the file creates a new face with its own entries.
+
+Each layout still selects glyphs, applies substitutions and positions pairs and marks. For unchanged text, keep the `TextLine` to reuse that work too. Drawing [color layers](#color-glyphs) reads their outlines separately. You can use the [mask cache](#caching-rendered-glyphs) independently of the outline cache.
+
+- The byte limit covers outline arrays, variation coordinates, metric diagnostics and an estimated 512 bytes per entry. The cache evicts the least recently used glyphs first and skips oversized entries. Even with a zero limit, each line reads each distinct glyph only once.
+- Lines keep sharing their outlines after eviction, so total memory use can exceed the cache limit. Treat the shared arrays as read-only.
+- The cache retries failed outline reads. Missing metrics still cause layout to fail even if the outline is cached.
+- The cache itself keeps no font references. A `CachedGlyph` holds its instance and cache, so keep just the outline or metrics for longer use. Call `outlines.removeIf(key -> key == face.key())` to drop one face or `outlines.clear()` to drop all entries.
+- Use one cache per thread or synchronize all access, including the entire layout and calls to `glyph()` and `metrics()`.
+
 ### Caching rendered glyphs
 
 By default, every draw rasterizes every glyph again. Pass a `GlyphCache<T>` to do this only once for each different mask. `T` is whatever you keep for a glyph, such as the mask itself or a region of a texture.
@@ -1054,7 +1084,7 @@ Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1
 
 For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. Fonts with version 2 of `avar` are only available at their default settings.
 
-There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are only shared within a line and read again for the next one, even if a [cache](#caching-rendered-glyphs) has the masks, and the length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Without an [`OutlineCache`](#caching-outlines-and-metrics), outlines are only shared within a line and read again for the next one, even if a [`GlyphCache`](#caching-rendered-glyphs) has the masks. The length of the text is not limited.
 
 ## Glyph viewer
 
@@ -1144,7 +1174,7 @@ The controls also work when only horizontal metrics or positions vary. If a font
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
-- The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. Closing a font drops its masks with the next render. The limits on size and work count every glyph, whether its mask is cached or not, so they do not depend on what you looked at before.
+- The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. An [`OutlineCache`](#caching-outlines-and-metrics) of up to 16 MiB keeps outlines and metrics in the same way, also for other sizes. Color layers are still read for every render. Closing a font drops its masks and outlines with the next render. The limits on size and work count every glyph, whether it is cached or not, so they do not depend on what you looked at before.
 
 #### Kerning pairs
 

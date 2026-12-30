@@ -65,7 +65,7 @@ final class FontInstance {
 
     /**
      * Returns the outline of a glyph in font units. It is of the same kind as that of {@link FontFace#outline}, and is
-     * created on every request.
+     * created on every request. An {@link OutlineCache} avoids this for glyphs that are needed again.
      *
      * <p>The coordinates are relative to the origin of the glyph. If variations of a TrueType glyph move this origin,
      * the outline is already corrected, see {@link GvarMetrics}.
@@ -88,6 +88,17 @@ final class FontInstance {
         }
         return charStrings.isPresent()
                 ? CffGlyphOutline.read(charStrings.get(), glyphId, face.unitsPerEm()) : face.outline(glyphId);
+    }
+
+    /**
+     * Returns an outline that was read by another instance of the same face at an equal position, as if it came from
+     * this one. {@link #metrics(FaceOutline)} then finds the metrics that are already known instead of deriving them
+     * again. The points are the same, and are not copied. Only {@link OutlineCache} needs this, whose keys make sure
+     * that both instances are equivalent.
+     */
+    FaceOutline adopt(FaceOutline outline) {
+        return trueType.isPresent() && outline instanceof GlyphOutline glyph
+                ? glyph.withInstance(trueType.get()) : outline;
     }
 
     /** Returns the same layers as {@link FontFace#colorGlyph(int)} with their outlines in this instance. */

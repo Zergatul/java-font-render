@@ -11,4 +11,7 @@ sealed interface FaceOutline extends Outline permits GlyphOutline, CffGlyphOutli
      * component of a TrueType glyph provides the metrics.
      */
     int metricsGlyphId();
+
+    /** Returns the size of all arrays with points and contours in bytes, which is what makes an outline large. */
+    long arrayBytes();
 }

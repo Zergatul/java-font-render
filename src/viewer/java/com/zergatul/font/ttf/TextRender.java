@@ -52,11 +52,11 @@ record TextRender(
     /** Limits the memory for explanations. Real fonts have one or two lookups per pair, but there can be thousands. */
     static final int MAX_KERNING_STEPS = 1 << 16;
 
-    /** Lays out and draws a line without keeping any masks. */
+    /** Lays out and draws a line without keeping anything for the next one. */
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings)
             throws FontFormatException {
-        return create(primary, fallback, text, settings, new CoverageMaskCache(0));
+        return create(primary, fallback, text, settings, new CoverageMaskCache(0), new OutlineCache(0));
     }
 
     /**
@@ -66,15 +66,17 @@ record TextRender(
      * @param primary  main font of the line
      * @param fallback font for characters and variation sequences that the primary one does not have. Both have their
      *                 own values for their axes.
-     * @param cache    has masks from earlier renders. The limits count all glyphs, whether their masks are there or
+     * @param masks    has masks from earlier renders. The limits count all glyphs, whether their masks are there or
      *                 not, so that a line does not depend on what was shown before.
+     * @param outlines has outlines and metrics from earlier renders, to which the same applies. Color layers do not use
+     *                 it.
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph or a color layer that is
      *                                  needed is malformed
      */
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
-            GlyphCache<CoverageMask> cache) throws FontFormatException {
+            GlyphCache<CoverageMask> masks, OutlineCache outlines) throws FontFormatException {
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
@@ -84,7 +86,7 @@ record TextRender(
                 .with(settings.fallbackStrategy());
         List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, settings.substitutions(),
                 TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
-        LayoutGlyphs glyphs = checkOutlines(instance.face(), runs);
+        LayoutGlyphs glyphs = checkOutlines(instance.face(), runs, outlines);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
                 new ScaledFont(instance, settings.pixelsPerEm()), runs, glyphs, settings.kerning(),
@@ -140,9 +142,9 @@ record TextRender(
             try {
                 if (hasColors) {
                     image = Optional.of(draw(
-                            line, ink.get(), rasterizer, settings.coloring().colors(instance.face()), cache));
+                            line, ink.get(), rasterizer, settings.coloring().colors(instance.face()), masks));
                 } else {
-                    placed = draw(line, ink.get(), rasterizer, cache);
+                    placed = draw(line, ink.get(), rasterizer, masks);
                 }
             } catch (IllegalArgumentException e) {
                 problem = Optional.of(e.getMessage() + ".");
@@ -165,14 +167,15 @@ record TextRender(
     }
 
     /**
-     * Reads every different glyph once before the layout, to explain which character uses a malformed one and to stop
-     * early if there are too many points. Only the glyphs after substitutions count, which can be more or less complex
-     * than those of the characters.
+     * Requests every different glyph once before the layout, to explain which character uses a malformed one and to
+     * stop early if there are too many points. Only the glyphs after substitutions count, which can be more or less
+     * complex than those of the characters.
      *
      * @return all glyphs of the line, so that the layout does not have to read them again
      */
-    private static LayoutGlyphs checkOutlines(FontFace primary, List<ResolvedRun> runs) throws FontFormatException {
-        LayoutGlyphs glyphs = new LayoutGlyphs();
+    private static LayoutGlyphs checkOutlines(FontFace primary, List<ResolvedRun> runs, OutlineCache outlines)
+            throws FontFormatException {
+        LayoutGlyphs glyphs = new LayoutGlyphs(outlines);
         long points = 0;
         for (ResolvedRun run : runs) {
             for (SubstitutedGlyph glyph : run.glyphs()) {

@@ -41,6 +41,7 @@ class RenderCacheTest {
     }
 
     private final CountingCache cache = new CountingCache();
+    private final OutlineCache outlines = new OutlineCache(RenderCache.MAX_OUTLINE_BYTES);
 
     private static ViewerFont font() throws FontFormatException {
         TestFont font = new TestFont().map('p', 'p', PLAIN, 's', 's', SPACE).colors(
@@ -80,7 +81,7 @@ class RenderCacheTest {
 
     private void assertUnaffected(ViewerFont font, String text, RenderSettings settings) throws FontFormatException {
         TextRender expected = font.renderText(text, settings);
-        TextRender actual = TextRender.create(FontDesign.ofDefault(font), Optional.empty(), text, settings, cache);
+        TextRender actual = TextRender.create(FontDesign.ofDefault(font), Optional.empty(), text, settings, cache, outlines);
         assertEquals(expected.ink(), actual.ink());
         assertEquals(expected.problem(), actual.problem());
         assertMask(expected.placed(), actual.placed());
@@ -90,7 +91,7 @@ class RenderCacheTest {
     private void assertUnaffected(ViewerFont font, int glyphId, RenderSettings settings) throws FontFormatException {
         GlyphSelection selection = font.selectGlyph(glyphId);
         GlyphRender expected = font.render(selection, settings);
-        GlyphRender actual = font.render(selection, List.of(), settings, cache);
+        GlyphRender actual = font.render(selection, List.of(), settings, cache, outlines);
         assertEquals(expected.problem(), actual.problem());
         assertMask(expected.placed(), actual.placed());
         assertImage(expected.image(), actual.image());
@@ -114,14 +115,14 @@ class RenderCacheTest {
     @Test
     void glyphsAndLinesShareTheirMasks() throws FontFormatException {
         ViewerFont font = font();
-        TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ppp", COLOR, cache);
+        TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ppp", COLOR, cache, outlines);
         assertEquals(1, cache.misses); // Whole advances keep the fraction.
-        font.render(font.selectCodePoint('p'), List.of(), COLOR, cache);
-        font.render(font.selectCodePoint('p'), List.of(), MONOCHROME, cache);
+        font.render(font.selectCodePoint('p'), List.of(), COLOR, cache, outlines);
+        font.render(font.selectCodePoint('p'), List.of(), MONOCHROME, cache, outlines);
         assertEquals(1, cache.misses);
-        font.render(font.selectCodePoint('s'), List.of(), COLOR, cache); // One layer is the same square.
+        font.render(font.selectCodePoint('s'), List.of(), COLOR, cache, outlines); // One layer is the same square.
         assertEquals(2, cache.misses);
-        font.render(font.selectCodePoint('p'), List.of(), settings(11, 4, 0, COLOR.coloring()), cache);
+        font.render(font.selectCodePoint('p'), List.of(), settings(11, 4, 0, COLOR.coloring()), cache, outlines);
         assertEquals(3, cache.misses);
     }
 
@@ -134,15 +135,22 @@ class RenderCacheTest {
         bold.set(0, 900.0);
         for (int pass = 0; pass < 2; pass++) {
             for (List<Double> values : List.of(regular, bold)) {
-                assertMask(font.render(glyph, values, MONOCHROME).placed(),
-                        font.render(glyph, values, MONOCHROME, cache).placed());
+                GlyphRender expected = font.render(glyph, values, MONOCHROME);
+                GlyphRender actual = font.render(glyph, values, MONOCHROME, cache, outlines);
+                assertMask(expected.placed(), actual.placed());
+                assertEquals(expected.bounds(), actual.bounds());
+                assertEquals(expected.glyph().metrics(), actual.glyph().metrics());
                 TextRender line = TextRender.create(
-                        new FontDesign(font, values), Optional.empty(), "a", MONOCHROME, cache);
+                        new FontDesign(font, values), Optional.empty(), "a", MONOCHROME, cache, outlines);
                 assertMask(TextRender.create(new FontDesign(font, values), Optional.empty(), "a", MONOCHROME).placed(),
                         line.placed());
+                // Every render has a new instance, which still knows the metrics of the shared outline.
+                TextLine.LineGlyph shared = line.glyphs().getFirst().glyph();
+                assertEquals(expected.glyph().metrics(), shared.font().instance().metrics(shared.outline()));
             }
         }
         assertEquals(2, cache.misses);
+        assertEquals(2, outlines.size());
     }
 
     /** The limits do not depend on what was rendered before. */
@@ -152,9 +160,9 @@ class RenderCacheTest {
         RenderSettings large = settings(400, 16, 0, MONOCHROME.coloring());
         for (int pass = 0; pass < 2; pass++) {
             assertEquals(Optional.empty(), TextRender.create(
-                    FontDesign.ofDefault(font), Optional.empty(), "p", large, cache).problem());
+                    FontDesign.ofDefault(font), Optional.empty(), "p", large, cache, outlines).problem());
             TextRender rejected = TextRender.create(
-                    FontDesign.ofDefault(font), Optional.empty(), "p".repeat(60), large, cache);
+                    FontDesign.ofDefault(font), Optional.empty(), "p".repeat(60), large, cache, outlines);
             assertTrue(rejected.problem().isPresent());
             assertTrue(rejected.placed().mask().isEmpty());
         }
@@ -168,19 +176,22 @@ class RenderCacheTest {
         ViewerFont second = font();
         ViewerFont third = font();
         Set<FontFace.Key> both = Set.of(first.face().key(), second.face().key());
-        CoverageMaskCache masks = renders.forFonts(both);
-        first.render(first.selectGlyph(PLAIN), List.of(), COLOR, masks);
-        second.render(second.selectGlyph(PLAIN), List.of(), COLOR, masks);
-        assertEquals(2, masks.size());
+        assertSame(renders, renders.forFonts(both));
+        CoverageMaskCache masks = renders.masks();
+        OutlineCache glyphs = renders.outlines();
+        first.render(first.selectGlyph(PLAIN), List.of(), COLOR, masks, glyphs);
+        second.render(second.selectGlyph(PLAIN), List.of(), COLOR, masks, glyphs);
+        assertEquals(List.of(2, 2), List.of(masks.size(), glyphs.size()));
         // Another size does not displace anything, and neither does the same set of fonts.
-        first.render(first.selectGlyph(PLAIN), List.of(), settings(20, 4, 0, COLOR.coloring()), renders.forFonts(
-                Set.of(second.face().key(), first.face().key())));
-        assertEquals(3, masks.size());
-        assertSame(masks, renders.forFonts(Set.of(second.face().key(), third.face().key())));
-        assertEquals(1, masks.size());
+        renders.forFonts(Set.of(second.face().key(), first.face().key()));
+        first.render(first.selectGlyph(PLAIN), List.of(), settings(20, 4, 0, COLOR.coloring()), masks, glyphs);
+        assertEquals(List.of(3, 2), List.of(masks.size(), glyphs.size()));
+        renders.forFonts(Set.of(second.face().key(), third.face().key()));
+        assertEquals(List.of(1, 1), List.of(masks.size(), glyphs.size()));
         renders.forFonts(Set.of());
-        assertEquals(0, masks.size());
+        assertEquals(List.of(0, 0), List.of(masks.size(), glyphs.size()));
         assertEquals(0, masks.bytes());
+        assertEquals(0, glyphs.bytes());
     }
 
     /** As in the window, where the fonts can change while a render waits. Only the worker touches the cache. */
@@ -194,8 +205,11 @@ class RenderCacheTest {
         for (ViewerFont font : fonts) {
             Set<FontFace.Key> open = Set.of(font.face().key());
             tasks.submit(() -> {
-                TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ps", COLOR, renders.forFonts(open));
-                return renders.forFonts(open).size();
+                RenderCache cache = renders.forFonts(open);
+                TextRender.create(FontDesign.ofDefault(font), Optional.empty(), "ps", COLOR, cache.masks(),
+                        cache.outlines());
+                assertEquals(2, cache.outlines().size());
+                return cache.masks().size();
             }, sizes::add, e -> fail(e));
             assertEquals(sizes.size(), fonts.indexOf(font)); // nothing before the worker runs
             worker.remove().run();

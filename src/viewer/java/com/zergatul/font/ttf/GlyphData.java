@@ -54,17 +54,21 @@ record GlyphData(
         }
     }
 
-    /** Reads a glyph of an instance whose outlines come from the font. */
-    static GlyphData read(FontInstance instance, int glyphId) throws FontFormatException {
-        FaceOutline outline = instance.outline(glyphId);
+    /**
+     * Reads a glyph of an instance whose outlines come from the font.
+     *
+     * @param outlines has outlines and metrics from earlier renders
+     */
+    static GlyphData read(FontInstance instance, int glyphId, OutlineCache outlines) throws FontFormatException {
+        OutlineCache.CachedGlyph cached = outlines.glyph(instance, glyphId);
         return switch (instance.face().outlineFormat()) {
-            case TRUETYPE -> readTrueType(instance, glyphId, outline);
-            case CFF -> create(instance, glyphId, "CFF (cubic)", outline, Optional.empty());
-            case CFF2 -> create(instance, glyphId, "CFF2 (cubic)", outline, Optional.empty());
+            case TRUETYPE -> readTrueType(instance, glyphId, cached);
+            case CFF -> create(instance, glyphId, "CFF (cubic)", cached, Optional.empty());
+            case CFF2 -> create(instance, glyphId, "CFF2 (cubic)", cached, Optional.empty());
         };
     }
 
-    private static GlyphData readTrueType(FontInstance instance, int glyphId, FaceOutline outline)
+    private static GlyphData readTrueType(FontInstance instance, int glyphId, OutlineCache.CachedGlyph cached)
             throws FontFormatException {
         Glyph glyph = instance.face().glyph(glyphId);
         String kind = switch (glyph) {
@@ -78,14 +82,15 @@ record GlyphData(
             case CompositeGlyph composite -> Optional.of(composite.bounds());
         };
         boolean usesDefaultOutline = instance.coordinates().isDefault() || !instance.face().hasVaryingOutlines();
-        return create(instance, glyphId, kind, outline, usesDefaultOutline ? declaredBounds : Optional.empty());
+        return create(instance, glyphId, kind, cached, usesDefaultOutline ? declaredBounds : Optional.empty());
     }
 
     private static GlyphData create(
-            FontInstance instance, int glyphId, String kind, FaceOutline outline,
+            FontInstance instance, int glyphId, String kind, OutlineCache.CachedGlyph cached,
             Optional<GlyphBounds> declaredBounds) {
+        FaceOutline outline = cached.outline();
         return new GlyphData(Optional.of(instance), glyphId, kind, outline, outline.bounds(), declaredBounds,
-                instance.metrics(outline), GlyphPoints.of(outline), ImpliedPoints.of(outline));
+                cached.metrics(), GlyphPoints.of(outline), ImpliedPoints.of(outline));
     }
 
     /** Names the advance width, which can belong to the default instance although the outline does not. */

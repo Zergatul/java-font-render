@@ -24,7 +24,7 @@ final class FontFace {
 
     enum OutlineFormat { TRUETYPE, CFF, CFF2 }
 
-    /** Stands for one face in a {@link GlyphKey} without keeping the font in memory. Only the same object is equal. */
+    /** Stands for one face in a cache without keeping the font in memory. Only the same object is equal. */
     static final class Key {
         private Key() {}
     }
@@ -229,8 +229,9 @@ final class FontFace {
     }
 
     /**
-     * Returns the object that stands for this face in the keys of a {@link GlyphCache}. It is always the same one, also
-     * for all instances. A face {@linkplain #withOutlines with other outlines} has its own.
+     * Returns the object that stands for this face in the keys of a {@link GlyphCache} and an {@link OutlineCache}. It
+     * is always the same one, also for all instances. A face {@linkplain #withOutlines with other outlines} has its
+     * own.
      */
     Key key() {
         return key;

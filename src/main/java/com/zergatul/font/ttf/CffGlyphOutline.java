@@ -68,6 +68,11 @@ final class CffGlyphOutline implements FaceOutline {
         return charString.pointCount();
     }
 
+    @Override
+    public long arrayBytes() {
+        return charString.arrayBytes();
+    }
+
     /** Passes the same calls to the sink as {@link CharStringOutline#traceTo(CubicPathSink)}, but in font units. */
     void traceTo(CubicPathSink sink) {
         charString.traceTo(new CubicPathSink() {

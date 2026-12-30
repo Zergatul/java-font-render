@@ -438,7 +438,7 @@ class GvarFaceTest {
     }
 
     /** @param malformed glyph whose variations are cut off, or -1 */
-    private static byte[] gvar(int malformed) {
+    static byte[] gvar(int malformed) {
         byte[][] glyphs = new byte[GLYPHS.length][0];
         for (int glyphId : GLYPHS) {
             if (glyphId == malformed) {
@@ -451,7 +451,7 @@ class GvarFaceTest {
         return GvarBuilder.table(1, true, new double[0][], glyphs);
     }
 
-    private static Map<String, byte[]> tables() {
+    static Map<String, byte[]> tables() {
         Data[] glyphs = {
                 new Data(), box(10, 110, 200), new Data(),
                 bounded(60, composite().int16(XY).int16(1).int8(50, 0)),

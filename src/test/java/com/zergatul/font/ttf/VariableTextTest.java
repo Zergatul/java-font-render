@@ -406,7 +406,7 @@ class VariableTextTest {
     }
 
     /** @param letters characters for the glyphs from 1 on. All fonts have the marks. */
-    private static Map<String, byte[]> tables(String letters) {
+    static Map<String, byte[]> tables(String letters) {
         double[][] regions = { { 0, 1, 1 } };
         String mark = "0 0 rmoveto 20 hlineto 20 vlineto -20 hlineto";
         String wide = "0 0 rmoveto 300 hlineto 200 vlineto -300 hlineto";

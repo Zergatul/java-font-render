@@ -37,6 +37,11 @@ final class CharStringOutline implements Outline {
         return coordinates.length / 2;
     }
 
+    /** Returns the size of the commands and coordinates in bytes. */
+    long arrayBytes() {
+        return commands.length + (long) Double.BYTES * coordinates.length;
+    }
+
     /**
      * Returns the advance width that the charstring specifies, or the default one of its font dictionary. OpenType
      * takes the advance width from {@code hmtx} instead. Charstrings of {@code CFF2} have no width, so it is NaN.

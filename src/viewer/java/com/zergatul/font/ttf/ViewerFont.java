@@ -88,12 +88,12 @@ final class ViewerFont {
 
     /** Reads a glyph of the default instance. */
     GlyphData glyph(int glyphId) throws FontFormatException {
-        return GlyphData.read(axes.instance(axes.defaults()), glyphId);
+        return GlyphData.read(axes.instance(axes.defaults()), glyphId, new OutlineCache(0));
     }
 
     /** Draws a glyph of the default instance without regard to any variation selector. */
     GlyphRender render(int glyphId, RenderSettings settings) throws FontFormatException {
-        return render(glyphId, false, axes.defaults(), settings, new CoverageMaskCache(0));
+        return render(glyphId, false, axes.defaults(), settings, new CoverageMaskCache(0), new OutlineCache(0));
     }
 
     /** Draws the selected glyph of the default instance. */
@@ -101,33 +101,34 @@ final class ViewerFont {
         return render(selection, axes.defaults(), settings);
     }
 
-    /** Draws the selected glyph without keeping its mask. */
+    /** Draws the selected glyph without keeping anything. */
     GlyphRender render(GlyphSelection selection, List<Double> axisValues, RenderSettings settings)
             throws FontFormatException {
-        return render(selection, axisValues, settings, new CoverageMaskCache(0));
+        return render(selection, axisValues, settings, new CoverageMaskCache(0), new OutlineCache(0));
     }
 
     /**
      * Draws the selected glyph. It has no color layers if the selection requests text presentation.
      *
      * @param axisValues value for each of the {@link #axes}, in their order
-     * @param cache      has masks from earlier renders
+     * @param masks      has masks from earlier renders
+     * @param outlines   has outlines and metrics from earlier renders. Color layers do not use it.
      */
     GlyphRender render(
-            GlyphSelection selection, List<Double> axisValues, RenderSettings settings, GlyphCache<CoverageMask> cache)
-            throws FontFormatException {
-        return render(selection.glyphId(), selection.isText(), axisValues, settings, cache);
+            GlyphSelection selection, List<Double> axisValues, RenderSettings settings,
+            GlyphCache<CoverageMask> masks, OutlineCache outlines) throws FontFormatException {
+        return render(selection.glyphId(), selection.isText(), axisValues, settings, masks, outlines);
     }
 
     private GlyphRender render(int glyphId, boolean isText, List<Double> axisValues, RenderSettings settings,
-            GlyphCache<CoverageMask> cache) throws FontFormatException {
+            GlyphCache<CoverageMask> masks, OutlineCache outlines) throws FontFormatException {
         FontInstance instance = axes.instance(axisValues);
         ScaledFont font = new ScaledFont(instance, settings.pixelsPerEm());
-        GlyphData glyph = GlyphData.read(instance, glyphId);
+        GlyphData glyph = GlyphData.read(instance, glyphId, outlines);
         ColorGlyph color = isText
                 ? instance.textGlyph(glyphId, glyph.outline()) : instance.colorGlyph(glyphId, glyph.outline());
         try {
-            return GlyphRender.createAtScale(glyph, color, font.scale(), settings, cache);
+            return GlyphRender.createAtScale(glyph, color, font.scale(), settings, masks);
         } catch (FontFormatException e) { // The outline itself has already been read.
             throw new FontFormatException("its color layers cannot be drawn: " + e.getMessage()
                     + ". Choose Monochrome to show the glyph without them");

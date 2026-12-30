@@ -241,10 +241,22 @@ final class TextLine {
     }
 
     /**
+     * Lays out a text like {@link #layOut(ScaledFont, String, Kerning, Substitutions, MarkPositioning)}, but only reads
+     * glyphs that are not in the cache. For fallback fonts and other options, see {@link #layOut(ScaledFont,
+     * FontFallback, String, Kerning, Substitutions, MarkPositioning, String, String, Consumer, OutlineCache)}.
+     */
+    static TextLine layOut(
+            ScaledFont font, String text, Kerning kerning, Substitutions substitutions, MarkPositioning marks,
+            OutlineCache cache) throws FontFormatException {
+        return layOut(font, FontFallback.NONE, text, kerning, substitutions, marks,
+                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {}, cache);
+    }
+
+    /**
      * Lays out a text and reads the outlines of its glyphs. The text can be empty.
      *
      * <p>Every different glyph of a font that remains after substitutions is read once, no matter how often it occurs.
-     * The line keeps these outlines, but the next layout reads them again.
+     * The line keeps these outlines, but the next layout reads them again unless an {@link OutlineCache} has them.
      *
      * <p>Line breaks and other control characters, including tabs, are not accepted. Split or expand them first.
      * Characters missing from the font and unpaired surrogates are shown as glyph 0 (.notdef). Variation selectors
@@ -371,6 +383,33 @@ final class TextLine {
             ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
+        return layOut(font, fallback, text, kerning, substitutions, marks, script, language, trace,
+                new LayoutGlyphs());
+    }
+
+    /**
+     * Lays out a text like {@link #layOut(ScaledFont, FontFallback, String, Kerning, Substitutions, MarkPositioning,
+     * String, String, Consumer)}, but takes the outlines and unadjusted advance widths from a cache. The result is the
+     * same, and so are all exceptions. Glyphs that are not in the cache are read and added, also if the layout fails
+     * later because of another one.
+     *
+     * <p>Fonts, glyphs, kerning and positions are determined again for every line. Even if the cache cannot keep
+     * anything, a line reads every different glyph only once.
+     *
+     * @param cache belongs to the caller. The line does not refer to it, and keeps its outlines after they are evicted.
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
+            MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace, OutlineCache cache)
+            throws FontFormatException {
+        return layOut(font, fallback, text, kerning, substitutions, marks, script, language, trace,
+                new LayoutGlyphs(cache));
+    }
+
+    private static TextLine layOut(
+            ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions,
+            MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace, LayoutGlyphs glyphs)
+            throws FontFormatException {
         Objects.requireNonNull(kerning, "kerning");
         Objects.requireNonNull(substitutions, "substitutions");
         Objects.requireNonNull(marks, "marks");
@@ -379,7 +418,7 @@ final class TextLine {
         LayoutTable.parseTag(language);
         List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(
                 font.instance(), fallback, text, substitutions, script, language);
-        return layOutResolved(font, resolvedRuns, kerning, substitutions, marks, script, language, trace);
+        return layOutResolved(font, resolvedRuns, glyphs, kerning, substitutions, marks, script, language, trace);
     }
 
     /**

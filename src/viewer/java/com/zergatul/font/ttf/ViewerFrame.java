@@ -700,7 +700,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         Set<FontFace.Key> openFonts = openFonts();
         submitRender(
                 () -> glyphFont == font && this.selection == selection,
-                () -> font.render(selection, axisValues, glyphSettings, renderCache.forFonts(openFonts)),
+                () -> {
+                    RenderCache cache = renderCache.forFonts(openFonts);
+                    return font.render(selection, axisValues, glyphSettings, cache.masks(), cache.outlines());
+                },
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
@@ -715,11 +718,15 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         Set<FontFace.Key> openFonts = openFonts();
         submitRender(
                 () -> this.font == font && this.fallback == fallback,
-                () -> TextRender.create(design, fallbackDesign, text, settings, renderCache.forFonts(openFonts)),
+                () -> {
+                    RenderCache cache = renderCache.forFonts(openFonts);
+                    return TextRender.create(
+                            design, fallbackDesign, text, settings, cache.masks(), cache.outlines());
+                },
                 this::showText, this::showTextError);
     }
 
-    /** Returns the fonts whose masks can still be useful. The single glyph can be from an earlier fallback. */
+    /** Returns the fonts whose masks and outlines can still be useful. The single glyph can be from an earlier fallback. */
     private Set<FontFace.Key> openFonts() {
         return Stream.of(font, fallback, glyphFont).filter(Objects::nonNull).map(open -> open.face().key())
                 .collect(Collectors.toUnmodifiableSet());

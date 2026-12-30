@@ -76,6 +76,17 @@ final class GlyphOutline implements FaceOutline {
         return instanceKey == instance.key() ? Optional.of(metricDeltas) : Optional.empty();
     }
 
+    /**
+     * Returns the same outline as if the given instance had read it, so that {@link #metricDeltas} recognizes it. Both
+     * share their arrays, and this one still belongs to its own instance.
+     *
+     * @param instance has to be for the same font and position as the one that this outline comes from
+     */
+    GlyphOutline withInstance(GvarMetrics instance) {
+        return instanceKey == null || instanceKey == instance.key() ? this : new GlyphOutline(
+                contourEnds, onCurve, xs, ys, overlap, metricsGlyphId, componentCount, instance.key(), metricDeltas);
+    }
+
     @Override
     public int contourCount() {
         return contourEnds.length;
@@ -120,6 +131,12 @@ final class GlyphOutline implements FaceOutline {
     @Override
     public int metricsGlyphId() {
         return metricsGlyphId;
+    }
+
+    @Override
+    public long arrayBytes() {
+        return (long) Integer.BYTES * contourEnds.length + onCurve.length
+                + (long) Double.BYTES * xs.length + (long) Double.BYTES * ys.length;
     }
 
     /** Returns the number of components that were combined at all levels, including those without any points. */
