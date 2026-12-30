@@ -21,8 +21,14 @@ final class F26Dot6 {
         return (int) ((long) a * ONE / b);
     }
 
-    /** Returns {@code a * b / c}, rounded once to the nearest number, where a tie goes away from zero. */
+    /**
+     * Returns {@code a * b / c}, rounded once to the nearest number, where a tie goes away from zero. As in FreeType,
+     * dividing by 0 gives the greatest number, with the sign of the product.
+     */
     static int multiplyDivide(int a, int b, int c) {
+        if (c == 0) {
+            return (a ^ b) < 0 ? -Integer.MAX_VALUE : Integer.MAX_VALUE;
+        }
         long divisor = Math.abs((long) c);
         long quotient = (Math.abs((long) a * b) + divisor / 2) / divisor;
         return (int) ((a ^ b ^ c) < 0 ? -quotient : quotient);

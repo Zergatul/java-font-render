@@ -463,7 +463,7 @@ class HintInterpreterTest {
     @Test
     void definitionsDoNotReplaceInstructions() throws FontFormatException {
         assertArrayEquals(new int[] { 3 }, runBoth("PUSHB 96 IDEF PUSHB 99 ENDF", "PUSHB 1 2 ADD").stack());
-        assertFails("byte 0 (ISECT): the instruction is not supported", "PUSHB 15 IDEF ENDF", "ISECT");
+        assertFails("byte 0 (DEBUG): the instruction is not supported", "PUSHB 79 IDEF ENDF", "DEBUG");
         // This one belongs to interpreters for variable fonts. Fonts have to define it for all others.
         assertArrayEquals(new int[] { 0, 0 },
                 runBoth("PUSHB 145 IDEF PUSHB 0 0 ENDF", "GETVARIATION").stack());
@@ -526,16 +526,15 @@ class HintInterpreterTest {
     // Unsupported and incomplete instructions
 
     @Test
-    void doesNotSupportSomeInstructionsForPoints() throws FontFormatException {
-        List<String> unsupported =
-                List.of("ISECT", "ALIGNPTS", "FLIPPT", "FLIPRGON", "FLIPRGOFF", "DEBUG", "GETVARIATION");
+    void supportsAllOtherInstructions() {
+        List<String> unsupported = List.of("DEBUG", "GETVARIATION");
         for (int opcode = 0; opcode < InstructionReader.OPCODE_COUNT; opcode++) {
             String name = InstructionReader.mnemonic(opcode);
             HintProgram program = new HintProgram(0, new byte[] { (byte) opcode });
             String expected = "glyph program, byte 0 (" + name + "): ";
             if (!InstructionReader.isDefined(opcode)) {
                 expected += "the opcode is not defined";
-            } else if (unsupported.contains(name.replaceAll("\\[.*", ""))) {
+            } else if (unsupported.contains(name)) {
                 expected += "the instruction is not supported";
             } else {
                 expected = ""; // Most of the others need operands.

@@ -3,8 +3,8 @@ package com.zergatul.font.ttf;
 import java.util.Arrays;
 
 /**
- * Executes TrueType instructions for calculations, control flow, functions, the graphics state and most of those that
- * measure and move points. Rendering does not use it yet.
+ * Executes TrueType instructions for calculations, control flow, functions, the graphics state, and measuring and
+ * moving points. Rendering does not use it yet.
  *
  * <p>It behaves like version 35 of the interpreter in FreeType for monochrome glyphs ({@code FT_LOAD_TARGET_MONO}) with
  * square pixels, no transformation and the default instance of a variable font. This matters in the following cases:
@@ -21,9 +21,7 @@ import java.util.Arrays;
  * <li>{@code SANGW} and {@code AA} only remove their operand, because they are obsolete.
  * </ul>
  *
- * <p>The remaining instructions for points and {@code DEBUG} are not supported: {@code ISECT}, {@code ALIGNPTS},
- * {@code FLIPPT}, {@code FLIPRGON} and {@code FLIPRGOFF}. They are an error when they are executed, but not if they are
- * skipped.
+ * <p>As in FreeType, executing {@code DEBUG} is an error. Skipping it is allowed.
  *
  * <p>Too few operands and out-of-range indices are errors. Branches are checked as they are traversed, without a
  * separate validation pass over unreachable code.
@@ -37,7 +35,8 @@ final class HintInterpreter {
      * Maximum amount of work for a program. Every instruction counts, whether it is executed or skipped as a part of a
      * condition or definition, including those of functions each time they are called. So do the pushed values, the
      * elements that {@code MINDEX} moves, the points of instructions that use {@code SLOOP}, and all points of the
-     * contours or zones that {@code IUP}, {@code SHC} and {@code SHZ} go through. This limits loops of any kind.
+     * contours, zones or ranges that {@code IUP}, {@code SHC}, {@code SHZ}, {@code FLIPRGON} and {@code FLIPRGOFF} go
+     * through. This limits loops of any kind.
      */
     static final int MAX_STEPS = 1 << 22;
 
@@ -62,6 +61,7 @@ final class HintInterpreter {
     private static final int GPV = 0x0C;
     private static final int GFV = 0x0D;
     private static final int SFVTPV = 0x0E;
+    private static final int ISECT = 0x0F;
     private static final int SRP0 = 0x10;
     private static final int SRP1 = 0x11;
     private static final int SRP2 = 0x12;
@@ -85,6 +85,7 @@ final class HintInterpreter {
     private static final int DEPTH = 0x24;
     private static final int CINDEX = 0x25;
     private static final int MINDEX = 0x26;
+    private static final int ALIGNPTS = 0x27;
     private static final int UTP = 0x29;
     private static final int LOOPCALL = 0x2A;
     private static final int CALL = 0x2B;
@@ -153,6 +154,9 @@ final class HintInterpreter {
     private static final int RDTG = 0x7D;
     private static final int SANGW = 0x7E;
     private static final int AA = 0x7F;
+    private static final int FLIPPT = 0x80;
+    private static final int FLIPRGON = 0x81;
+    private static final int FLIPRGOFF = 0x82;
     private static final int SCANCTRL = 0x85;
     private static final int SDPVTL = 0x86;
     private static final int GETINFO = 0x88;
@@ -171,6 +175,9 @@ final class HintInterpreter {
     private static final int ROUNDS = 0x04; // For MIRP, this also enables the cut-in.
     private static final int KEEPS_MINIMUM_DISTANCE = 0x08;
     private static final int SETS_REFERENCE = 0x10;
+
+    /** ISECT treats angles with an absolute cotangent of 19 or more as nearly parallel (within about 3 degrees). */
+    private static final int MAX_COTANGENT = 19;
 
     enum Kind {
         FPGM("fpgm"), PREP("prep"), GLYPH("glyph program");
@@ -434,9 +441,14 @@ final class HintInterpreter {
             case DELTAP2 -> adjustPoints(16);
             case DELTAP3 -> adjustPoints(32);
             case ALIGNRP -> alignPoints();
+            case ALIGNPTS -> alignPair();
+            case ISECT -> movePointToIntersection();
             case IP -> interpolatePoints();
             case IUP, IUP + 1 -> interpolateUntouchedPoints(code.opcode() == IUP + 1);
             case UTP -> untouch();
+            case FLIPPT -> flipPoints();
+            case FLIPRGON -> setOnCurve(true);
+            case FLIPRGOFF -> setOnCurve(false);
 
             case MPPEM, MPS -> {
                 checkSize();
@@ -1094,6 +1106,58 @@ final class HintInterpreter {
         }
     }
 
+    /** Moves each point by half the projected distance towards the other, along the freedom vector. */
+    private void alignPair() throws FontFormatException {
+        int second = popPoint();
+        int first = popPoint();
+        HintZone firstZone = checkMovablePoint(graphics.zp1, first);
+        HintZone secondZone = checkMovablePoint(graphics.zp0, second); // the same copy if both are temporary points
+        int distance = measure(secondZone, second, firstZone, first) / 2; // An odd distance leaves a gap of 1/64.
+        move(firstZone, first, distance);
+        move(secondZone, second, -distance);
+    }
+
+    /**
+     * Moves a point to the intersection of two lines, wherever the projection and freedom vectors point, and touches it
+     * in both directions. If the lines are almost parallel, it moves to the middle of their four points instead.
+     */
+    private void movePointToIntersection() throws FontFormatException {
+        int endB = popPoint();
+        int startB = popPoint();
+        int endA = popPoint();
+        int startA = popPoint();
+        int point = popPoint();
+        HintZone zone = checkMovablePoint(graphics.zp2, point); // first, because this can replace the twilight zone
+        checkPoint(graphics.zp1, startA);
+        HintZone zoneA = checkPoint(graphics.zp1, endA);
+        checkPoint(graphics.zp0, startB);
+        HintZone zoneB = checkPoint(graphics.zp0, endB);
+        int startX = zoneA.currentX[startA];
+        int startY = zoneA.currentY[startA];
+        int ax = zoneA.currentX[endA] - startX;
+        int ay = zoneA.currentY[endA] - startY;
+        int bx = zoneB.currentX[endB] - zoneB.currentX[startB];
+        int by = zoneB.currentY[endB] - zoneB.currentY[startB];
+        // Round each product separately. For very short lines, both products can vanish.
+        int determinant = cross(ax, ay, bx, by);
+        int dot = F26Dot6.multiply(ax, bx) + F26Dot6.multiply(ay, by);
+        // Math.abs(Integer.MIN_VALUE) stays negative, so overflow in dot can admit a zero determinant.
+        if (MAX_COTANGENT * Math.abs(determinant) > Math.abs(dot)) {
+            int position = cross(zoneB.currentX[startB] - startX, zoneB.currentY[startB] - startY, bx, by);
+            zone.currentX[point] = startX + F26Dot6.multiplyDivide(position, ax, determinant);
+            zone.currentY[point] = startY + F26Dot6.multiplyDivide(position, ay, determinant);
+        } else {
+            zone.currentX[point] = (startX + zoneA.currentX[endA] + zoneB.currentX[startB] + zoneB.currentX[endB]) / 4;
+            zone.currentY[point] = (startY + zoneA.currentY[endA] + zoneB.currentY[startB] + zoneB.currentY[endB]) / 4;
+        }
+        zone.touched[point] |= HintZone.TOUCHED_X | HintZone.TOUCHED_Y;
+    }
+
+    /** Returns the cross product of (bx, by) and (ax, ay) in this order as a 26.6 number. */
+    private static int cross(int ax, int ay, int bx, int by) {
+        return F26Dot6.multiply(ax, -by) + F26Dot6.multiply(ay, bx);
+    }
+
     /** Moves points so that they are between the other two reference points like in their original positions. */
     private void interpolatePoints() throws FontFormatException {
         int loop = takeLoop();
@@ -1130,6 +1194,27 @@ final class HintInterpreter {
         int point = popPoint();
         HintZone zone = checkMovablePoint(graphics.zp0, point);
         zone.touched[point] &= (byte) ~freedomFlags();
+    }
+
+    /** Turns points on the curve into control points and vice versa. This is always for the glyph, like {@code IUP}. */
+    private void flipPoints() throws FontFormatException {
+        for (int i = takeLoop(); i > 0; i--) {
+            int point = popPoint();
+            checkPoint(1, point);
+            points.onCurve[point] = !points.onCurve[point];
+        }
+    }
+
+    /** Applies to all points of the glyph from the first to the last one. In the wrong order, there are none. */
+    private void setOnCurve(boolean isOnCurve) throws FontFormatException {
+        int last = popPoint();
+        int first = popPoint();
+        checkPoint(1, last);
+        checkPoint(1, first);
+        if (first <= last) {
+            use(last - first + 1);
+            Arrays.fill(points.onCurve, first, last + 1, isOnCurve);
+        }
     }
 
     /** Returns the directions of the freedom vector alone, even if distances cannot move points along it. */

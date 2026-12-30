@@ -66,7 +66,23 @@ final class HintFontBuilder {
      * @param coordinates x and y of each point in turn, in font units
      */
     HintFontBuilder polygons(int[] contourEnds, int[] coordinates, int... instructions) {
+        boolean[] onCurve = new boolean[coordinates.length / 2];
+        Arrays.fill(onCurve, true);
+        return contours(contourEnds, onCurve, coordinates, instructions);
+    }
+
+    /**
+     * Adds a glyph with any number of contours, which can have curves.
+     *
+     * @param contourEnds number of the last point of each contour
+     * @param onCurve     false for the control points
+     * @param coordinates x and y of each point in turn, in font units
+     */
+    HintFontBuilder contours(int[] contourEnds, boolean[] onCurve, int[] coordinates, int... instructions) {
         int count = coordinates.length / 2;
+        if (coordinates.length % 2 != 0 || onCurve.length != count) {
+            throw new IllegalArgumentException("Each point needs two coordinates and one on-curve flag");
+        }
         int[] x = new int[count];
         int[] y = new int[count];
         for (int i = 0; i < count; i++) {
@@ -80,7 +96,7 @@ final class HintFontBuilder {
         put(glyph, instructions.length);
         glyph.put(bytes(instructions));
         for (int i = 0; i < count; i++) {
-            glyph.put((byte) 1); // on the curve
+            glyph.put((byte) (onCurve[i] ? 1 : 0));
         }
         for (int[] axis : new int[][] { x, y }) {
             for (int i = 0; i < count; i++) {

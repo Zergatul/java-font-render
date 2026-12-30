@@ -24,8 +24,9 @@ final class FreeTypePoints implements AutoCloseable {
      *
      * @param coordinates x and y of each point in turn as 26.6 numbers, relative to the first phantom point
      * @param touched     flags of {@link HintZone}
+     * @param onCurve     false for control points
      */
-    record Outline(int[] coordinates, byte[] touched) {}
+    record Outline(int[] coordinates, byte[] touched, boolean[] onCurve) {}
 
     private final long library;
     private final ByteBuffer file;
@@ -67,14 +68,16 @@ final class FreeTypePoints implements AutoCloseable {
         int count = Short.toUnsignedInt(outline.n_points());
         int[] coordinates = new int[2 * count];
         byte[] touched = new byte[count];
+        boolean[] onCurve = new boolean[count];
         FT_Vector.Buffer points = outline.points();
         ByteBuffer tags = outline.tags();
         for (int i = 0; i < count; i++) {
             coordinates[2 * i] = (int) points.get(i).x();
             coordinates[2 * i + 1] = (int) points.get(i).y();
             touched[i] = (byte) (tags.get(i) >> 3 & 3); // FT_CURVE_TAG_TOUCH_X and FT_CURVE_TAG_TOUCH_Y
+            onCurve[i] = (tags.get(i) & FT_CURVE_TAG_ON) != 0;
         }
-        return new Outline(coordinates, touched);
+        return new Outline(coordinates, touched, onCurve);
     }
 
     @Override

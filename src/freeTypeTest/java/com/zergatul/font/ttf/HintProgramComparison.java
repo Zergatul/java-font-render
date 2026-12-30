@@ -9,7 +9,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Runs programs for the same outline in this library and in FreeType, and compares the coordinates and flags of all
+ * Runs programs for the same outline in this library and in FreeType, and compares the coordinates and all flags of its
  * points. FreeType only returns the outline, so more glyphs copy the phantom points and the twilight zone to it.
  */
 final class HintProgramComparison {
@@ -32,9 +32,16 @@ final class HintProgramComparison {
     private final int origin;
     private final int[] contourEnds;
     private final int[] outline;
+    private final boolean[] onCurve;
     private final int count;
     private final List<Source> sources = new ArrayList<>();
     private final int glyphsPerProgram;
+
+    /** Compares an outline without curves. */
+    HintProgramComparison(boolean isComposite, int origin, int[] contourEnds, int[] outline) {
+        this(isComposite, origin, contourEnds, outline, new boolean[outline.length / 2]);
+        Arrays.fill(onCurve, true);
+    }
 
     /**
      * @param isComposite whether the programs belong to a glyph with two components without any. The first component is
@@ -43,12 +50,14 @@ final class HintProgramComparison {
      *                    and is 1000 units high.
      * @param contourEnds last point of each contour
      * @param outline     x and y of each point in turn, in font units
+     * @param onCurve     false for the control points
      */
-    HintProgramComparison(boolean isComposite, int origin, int[] contourEnds, int[] outline) {
+    HintProgramComparison(boolean isComposite, int origin, int[] contourEnds, int[] outline, boolean[] onCurve) {
         this.isComposite = isComposite;
         this.origin = origin;
         this.contourEnds = contourEnds;
         this.outline = outline;
+        this.onCurve = onCurve;
         this.count = outline.length / 2;
         for (boolean isOriginal : new boolean[] { false, true }) {
             for (int i = 0; i < TWILIGHT_POINTS; i++) {
@@ -78,6 +87,7 @@ final class HintProgramComparison {
                     int[] coordinates = Arrays.copyOf(result.points().current(), 2 * count);
                     assertArrayEquals(glyph.get().coordinates(), relative(coordinates, result), name);
                     assertArrayEquals(glyph.get().touched(), Arrays.copyOf(result.points().touched, count), name);
+                    assertArrayEquals(glyph.get().onCurve(), Arrays.copyOf(result.points().onCurve, count), name);
                     for (int copy = 0; copy < glyphsPerProgram - 1; copy++) {
                         assertArrayEquals(freeType.load(glyphId + 1 + copy, ppem).orElseThrow().coordinates(),
                                 relative(copied(copy, result), result), name + " (" + sources(copy) + ")");
@@ -104,10 +114,10 @@ final class HintProgramComparison {
         int[] coordinates = Arrays.copyOf(outline, outline.length + phantoms.length);
         System.arraycopy(phantoms, 0, coordinates, outline.length, phantoms.length);
         if (!isComposite) {
-            return HintZone.glyph(size.scale, contourEnds, coordinates);
+            return HintZone.glyph(size.scale, contourEnds, onCurve, coordinates);
         }
         Arrays.setAll(coordinates, i -> F26Dot6.scale(coordinates[i], size.scale));
-        return HintZone.glyph(Fixed.ONE, contourEnds, coordinates);
+        return HintZone.glyph(Fixed.ONE, contourEnds, onCurve, coordinates);
     }
 
     /** Builds a font with glyphs for each program. All but the first one continue by copying other points. */
@@ -124,8 +134,9 @@ final class HintProgramComparison {
         if (isComposite) {
             int split = contourEnds[0] + 1;
             int[] otherEnds = Arrays.stream(contourEnds).skip(1).map(end -> end - split).toArray();
-            builder.polygon(Arrays.copyOf(outline, 2 * split));
-            builder.polygons(otherEnds, Arrays.copyOfRange(outline, 2 * split, outline.length));
+            builder.contours(new int[] { split - 1 }, Arrays.copyOf(onCurve, split), Arrays.copyOf(outline, 2 * split));
+            builder.contours(otherEnds, Arrays.copyOfRange(onCurve, split, count),
+                    Arrays.copyOfRange(outline, 2 * split, outline.length));
         }
         for (String program : programs) {
             for (int i = 0; i < glyphsPerProgram; i++) {
@@ -133,7 +144,7 @@ final class HintProgramComparison {
                 if (isComposite) {
                     builder.composite(0, 1, code);
                 } else {
-                    builder.polygons(contourEnds, outline, code);
+                    builder.contours(contourEnds, onCurve, outline, code);
                 }
             }
         }

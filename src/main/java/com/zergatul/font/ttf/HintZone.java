@@ -37,10 +37,17 @@ final class HintZone {
     final int[] currentY;
     final byte[] touched;
 
+    /**
+     * Whether each point is on the curve. Otherwise, it is a control point of a quadratic curve. Programs can change
+     * this for the glyph, but not read it. It means nothing for phantom points, which start with false, and for the
+     * twilight zone.
+     */
+    final boolean[] onCurve;
+
     private final int[] contourEnds; // last point of each contour, in increasing order
 
     private HintZone(int[] unscaledX, int[] unscaledY, int scale, int[] originalX, int[] originalY, int[] currentX,
-                     int[] currentY, byte[] touched, int[] contourEnds) {
+                     int[] currentY, byte[] touched, boolean[] onCurve, int[] contourEnds) {
         this.unscaledX = unscaledX;
         this.unscaledY = unscaledY;
         this.scale = scale;
@@ -49,13 +56,14 @@ final class HintZone {
         this.currentX = currentX;
         this.currentY = currentY;
         this.touched = touched;
+        this.onCurve = onCurve;
         this.contourEnds = contourEnds;
     }
 
     /** Returns a zone for temporary points, which are all at the origin. */
     static HintZone twilight(int count) {
-        return new HintZone(new int[0], new int[0], Fixed.ONE,
-                new int[count], new int[count], new int[count], new int[count], new byte[count], NO_CONTOURS);
+        return new HintZone(new int[0], new int[0], Fixed.ONE, new int[count], new int[count], new int[count],
+                new int[count], new byte[count], new boolean[count], NO_CONTOURS);
     }
 
     /**
@@ -69,12 +77,26 @@ final class HintZone {
      *
      * @param scale       26.6 units per font unit as a 16.16 fixed-point number, see {@link HintState#scale}
      * @param contourEnds number of the last point of each contour. Every contour has at least one point.
+     * @param onCurve     whether each point of the contours is on the curve, without the phantom points. For a
+     *                    composite glyph, these are the {@linkplain #onCurve results} of the components.
      * @param coordinates x and y of each point in turn, not rounded. The last {@value #PHANTOM_POINTS} are the phantom
      *                    points, which do not belong to any contour: the origin, the advance width, and their vertical
      *                    counterparts at the top and bottom.
-     * @throws IllegalArgumentException if the contours do not consist of exactly the other points, or if there are more
-     *                                  than {@value #MAX_POINTS} points including the phantom points
+     * @throws IllegalArgumentException if the contours do not consist of exactly the other points, if there is not
+     *                                  exactly one flag for each of these, or if there are more than
+     *                                  {@value #MAX_POINTS} points including the phantom points
      */
+    static HintZone glyph(int scale, int[] contourEnds, boolean[] onCurve, int... coordinates) {
+        HintZone zone = glyph(scale, contourEnds, coordinates);
+        int count = zone.outlineCount();
+        if (onCurve.length != count) {
+            throw new IllegalArgumentException("There are " + onCurve.length + " flags for " + count + " points");
+        }
+        System.arraycopy(onCurve, 0, zone.onCurve, 0, count);
+        return zone;
+    }
+
+    /** Returns the points of a glyph like the other method, but with all points of its contours on the curve. */
     static HintZone glyph(int scale, int[] contourEnds, int... coordinates) {
         HintZone zone = create(scale, contourEnds.clone(), coordinates);
         int count = zone.count() - PHANTOM_POINTS;
@@ -90,6 +112,7 @@ final class HintZone {
             throw new IllegalArgumentException("The contours have " + start + " points, but the glyph has "
                     + zone.count() + " including " + PHANTOM_POINTS + " phantom points");
         }
+        Arrays.fill(zone.onCurve, count, zone.count(), false);
         for (int i = 0; i < 2; i++) {
             zone.currentX[count + i] = roundPhantom(zone.currentX[count + i]);
             zone.currentY[count + 2 + i] = roundPhantom(zone.currentY[count + 2 + i]);
@@ -103,8 +126,8 @@ final class HintZone {
     }
 
     /**
-     * Returns points without contours that no program has moved or touched yet. They are also their own unscaled
-     * positions. Use {@link #glyph} for a glyph of a font.
+     * Returns points without contours that no program has moved or touched yet. All are on the curve, and they are also
+     * their own unscaled positions. Use {@link #glyph} for a glyph of a font.
      *
      * @param coordinates x and y of each point in turn, as 26.6 numbers
      */
@@ -113,8 +136,8 @@ final class HintZone {
     }
 
     /**
-     * Returns points without contours in font units after scaling them, which no program has moved or touched yet. Use
-     * {@link #glyph} for a glyph of a font.
+     * Returns points without contours in font units after scaling them, which no program has moved or touched yet. All
+     * are on the curve. Use {@link #glyph} for a glyph of a font.
      *
      * @param scale       26.6 units per font unit as a 16.16 fixed-point number, see {@link HintState#scale}
      * @param coordinates x and y of each point in turn
@@ -141,7 +164,9 @@ final class HintZone {
             x[i] = F26Dot6.scale(unscaledX[i], scale);
             y[i] = F26Dot6.scale(unscaledY[i], scale);
         }
-        return new HintZone(unscaledX, unscaledY, scale, x, y, x.clone(), y.clone(), new byte[count],
+        boolean[] onCurve = new boolean[count];
+        Arrays.fill(onCurve, true);
+        return new HintZone(unscaledX, unscaledY, scale, x, y, x.clone(), y.clone(), new byte[count], onCurve,
                 contourEnds);
     }
 
@@ -177,7 +202,7 @@ final class HintZone {
     HintZone copy(int count) {
         return new HintZone(unscaledX, unscaledY, scale, Arrays.copyOf(originalX, count),
                 Arrays.copyOf(originalY, count), Arrays.copyOf(currentX, count), Arrays.copyOf(currentY, count),
-                Arrays.copyOf(touched, count), contourEnds);
+                Arrays.copyOf(touched, count), Arrays.copyOf(onCurve, count), contourEnds);
     }
 
     /** Makes the current position of a point also its original one. */
