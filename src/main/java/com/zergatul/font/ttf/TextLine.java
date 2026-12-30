@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -157,6 +158,35 @@ final class TextLine {
         /** Returns the distance from the start of the run to the origin that the outline is relative to. */
         long originX() {
             return x + xPlacement;
+        }
+
+        /**
+         * Returns the ideal horizontal position of the glyph origin on the canvas in pixels, before positioning.
+         *
+         * @param lineX start of the line on the canvas
+         */
+        double canvasX(double lineX) {
+            return lineX + (run.x() + font().scale() * originX());
+        }
+
+        /** Returns the ideal vertical position of the glyph origin on the canvas in pixels, before positioning. */
+        double canvasY(double baselineY) {
+            return baselineY - font().scale() * yPlacement; // The y-axis of the font points up.
+        }
+
+        /**
+         * Takes the mask of the glyph in one color from a cache.
+         *
+         * @param position resolved origin on the canvas
+         * @return null if there is nothing to draw
+         * @throws IllegalArgumentException if the rasterizer rejects a glyph that is not in the cache
+         */
+        <T> CachedMask<T> cachedMask(GlyphPosition position, Rasterizer rasterizer, GlyphCache<T> cache) {
+            double scale = font().scale();
+            T entry = cache.getOrCreate(
+                    GlyphKey.of(font().instance(), glyphId, scale, position, rasterizer),
+                    () -> rasterizer.rasterize(outline, scale, position.fractionX(), position.fractionY()));
+            return entry == null ? null : new CachedMask<>(position.x(), position.baselineY(), entry);
         }
 
         /**
@@ -691,5 +721,61 @@ final class TextLine {
      */
     PlacedTextLine place(double x, double baselineY, GlyphPositioning positioning) {
         return PlacedTextLine.create(this, x, baselineY, positioning);
+    }
+
+    /**
+     * Draws the line in one color with masks from a cache, without placing it first. The masks, their places and their
+     * order are the same as for {@link #place} followed by {@link PlacedTextLine#draw(Rasterizer, GlyphCache,
+     * BiConsumer)}. Use this for a line that moves with every draw, and {@link #place} to measure it on the canvas, to
+     * draw it several times at the same place, or if the target needs the positions of the glyphs.
+     *
+     * <p>Every glyph is positioned, taken from the cache and passed to the target before the next one. If any of these
+     * steps fails, the exception is passed on, and the target has already received the glyphs before it. This includes
+     * a glyph that is out of range, which {@link #place} finds before anything is drawn. Only the start of the line is
+     * checked in advance, also if the line is empty.
+     *
+     * @param x           horizontal position of the start of the line in pixels, not necessarily whole
+     * @param baselineY   vertical position of the baseline in pixels, pointing down and not necessarily whole
+     * @param positioning called once for each glyph in the order of the text, including those that draw nothing
+     * @param rasterizer  only renders masks that the cache does not have
+     * @param target      receives each glyph together with its entry and the place where it belongs
+     * @throws IllegalArgumentException if the start of the line or a glyph origin is more than
+     *                                  {@link Rasterizer#MAX_DISTANCE} away from 0 on either axis, or if the rasterizer
+     *                                  rejects a glyph
+     */
+    <T> void draw(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer, GlyphCache<T> cache,
+            BiConsumer<LineGlyph, CachedMask<T>> target) {
+        GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        for (LineGlyph glyph : glyphs) {
+            GlyphPosition position = positioning.resolve(glyph.canvasX(x), glyph.canvasY(baselineY));
+            CachedMask<T> mask = glyph.cachedMask(position, rasterizer, cache);
+            if (mask != null) {
+                target.accept(glyph, mask);
+            }
+        }
+    }
+
+    /**
+     * Draws the line in color with masks from a cache, without placing it first. The layers, their places, colors and
+     * order are the same as for {@link #place} followed by {@link PlacedTextLine#draw(Rasterizer, GlyphColors,
+     * GlyphCache, BiConsumer)}, which also describes when layers are read.
+     *
+     * <p>Glyphs are positioned and drawn one at a time as in {@link #draw(double, double, GlyphPositioning, Rasterizer,
+     * GlyphCache, BiConsumer)}, so the target can have received some of them, and also some layers of the last one, if
+     * this fails.
+     *
+     * @param target receives each layer together with its glyph, its place and its color
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if the start of the line or a glyph origin is out of range, if the rasterizer
+     *                                  rejects a layer, or if a selected palette does not exist
+     */
+    <T> void draw(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer, GlyphColors colors,
+            GlyphCache<T> cache, BiConsumer<LineGlyph, CachedLayer<T>> target) throws FontFormatException {
+        GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        for (LineGlyph glyph : glyphs) {
+            GlyphPosition position = positioning.resolve(glyph.canvasX(x), glyph.canvasY(baselineY));
+            colorGlyph(glyph).draw(rasterizer, glyph.font().scale(), position, colors, cache,
+                    layer -> target.accept(glyph, layer));
+        }
     }
 }

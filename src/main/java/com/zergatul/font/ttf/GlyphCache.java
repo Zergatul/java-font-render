@@ -5,8 +5,9 @@ import java.util.function.Supplier;
 /**
  * Keeps rendered glyphs between draws in any form that the caller needs, such as the masks themselves or regions of a
  * texture. The library calculates the keys and asks for one glyph or color layer after another, see
- * {@link PlacedTextLine#draw(Rasterizer, GlyphCache, java.util.function.BiConsumer)}. {@link CoverageMaskCache} is an
- * implementation in memory.
+ * {@link PlacedTextLine#draw(Rasterizer, GlyphCache, java.util.function.BiConsumer)} and, for moving text, {@link
+ * TextLine#draw(double, double, GlyphPositioning, Rasterizer, GlyphCache, java.util.function.BiConsumer)}. {@link
+ * CoverageMaskCache} is an implementation in memory.
  *
  * <p>Everything else is up to the caller: when entries are created and evicted, how much space they take, which
  * resources they own, and which threads can use them. The library neither keeps the cache nor its entries after a draw

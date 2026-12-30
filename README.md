@@ -1000,7 +1000,7 @@ plans.removeIf(key -> key == font.face().key()); // when you close the font
 
 The caches for lookups, [outlines](#caching-outlines-and-metrics) and [masks](#caching-rendered-glyphs) are independent, and you can use any combination of them.
 
-For labels that change frequently, keep the same font instance, settings and caches between layouts. In a local JDK 25 benchmark, cycling from `HP 0/20` through `HP 20/20` in Bahnschrift at 32 ppem allocated about 3 KiB per layout with warm lookups and outlines. This includes the returned `TextLine` and excludes placement and drawing. If only the position changes, reuse the line and call `place` again.
+For labels that change frequently, keep the same font instance, settings and caches between layouts. In a local JDK 25 benchmark, cycling from `HP 0/20` through `HP 20/20` in Bahnschrift at 32 ppem allocated about 3 KiB per layout with warm lookups and outlines. This includes the returned `TextLine` and excludes placement and drawing. If only the position changes, reuse the line and [draw it directly](#moving-text).
 
 ### Caching rendered glyphs
 
@@ -1018,6 +1018,8 @@ The library calculates the key and asks for one glyph or color layer after anoth
 | --- | --- |
 | `placed.draw(rasterizer, cache, target)` | `PlacedGlyph` and `CachedMask<T>`, for text in one color |
 | `placed.draw(rasterizer, colors, cache, target)` | `PlacedGlyph` and `CachedLayer<T>`, for text with color layers |
+| `line.draw(x, baselineY, positioning, rasterizer, cache, target)` | `LineGlyph` and `CachedMask<T>`, for [moving text](#moving-text) in one color |
+| `line.draw(x, baselineY, positioning, rasterizer, colors, cache, target)` | `LineGlyph` and `CachedLayer<T>`, for [moving text](#moving-text) with color layers |
 | `colorGlyph.draw(rasterizer, scale, position, colors, cache, target)` | `CachedLayer<T>`, for a single glyph |
 
 Store the original mask's `left()` and `top()` offsets in the entry. At draw time, add them to the `x()` and `y()` of `CachedMask`. Both offsets are whole pixels. The fractional position is already part of the mask, so do not add it again.
@@ -1082,6 +1084,37 @@ void drawRegion(CachedMask<Region> cached, int color) {
 ```
 
 Draw the regions with one texel per pixel and without scaling. For a size that follows the zoom of the screen, lay out the text at the final size in pixels instead. Limit the number of different masks with `SubpixelPositioning`, for example `new SubpixelPositioning(4, 1)`. With `GlyphPositioning.UNRESTRICTED`, nearly every glyph has a fraction of its own, so there are few hits. The same applies to sizes and axis values that change continuously.
+
+#### Moving text
+
+For a title that moves with a character in a game, keep the `TextLine` and draw it at the new coordinates each frame. Lay it out again when the text, font, size or layout settings change. Direct drawing skips the intermediate `PlacedTextLine` and its list of positioned glyphs.
+
+```java
+SubpixelPositioning positioning = new SubpixelPositioning(4, 1);
+TextLine title = TextLine.layOut(font, "Skeleton");
+
+// In every frame
+double x = screenX - title.advanceWidth() / 2;
+title.draw(x, screenY, positioning, rasterizer, atlas, (glyph, cached) -> drawRegion(cached, 0xFFFFFFFF));
+
+// Alternatively, use the font's color layers
+title.draw(x, screenY, positioning, rasterizer, colors, atlas,
+        (glyph, layer) -> drawRegion(layer.mask(), layer.color()));
+```
+
+With a `CoverageMaskCache` and a `ColorImage`, add each mask's offsets to its cached origin to find the top left pixel.
+
+```java
+title.draw(x, screenY, positioning, rasterizer, colors, cache, (glyph, layer) -> {
+    CachedMask<CoverageMask> cached = layer.mask();
+    CoverageMask mask = cached.entry();
+    image.draw(new PlacedMask(cached.x() + mask.left(), cached.y() + mask.top(), mask), layer.color());
+});
+```
+
+- Call `place` instead if you need `logicalBounds()`, `inkBounds()` or the position of each glyph, for example for a background, or if you draw the line several times at the same place. Drawing without a cache also needs it.
+- Each glyph is positioned, taken from the cache and passed on before the next one. If one of them is out of range or cannot be rendered, the ones before it have already been drawn. `place` checks all positions before you draw anything. Both check the start of the line first, even if there are no glyphs.
+- Direct drawing can still create a few small objects for each glyph, such as its position and key.
 
 #### Keys
 

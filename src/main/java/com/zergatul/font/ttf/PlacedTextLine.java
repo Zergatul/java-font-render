@@ -61,8 +61,8 @@ final class PlacedTextLine {
         for (LineGlyph glyph : line.glyphs()) {
             double scale = glyph.font().scale();
             double runX = glyph.run().x();
-            double originX = x + (runX + scale * glyph.originX());
-            double originY = baselineY - scale * glyph.yPlacement(); // The y-axis of the font points up.
+            double originX = glyph.canvasX(x);
+            double originY = glyph.canvasY(baselineY);
             glyphs.add(new PlacedGlyph(
                     glyph, x + (runX + scale * glyph.x()), baselineY,
                     scale * glyph.advanceWidth(), scale * glyph.kerning(),
@@ -177,14 +177,9 @@ final class PlacedTextLine {
      */
     <T> void draw(Rasterizer rasterizer, GlyphCache<T> cache, BiConsumer<PlacedGlyph, CachedMask<T>> target) {
         for (PlacedGlyph placed : glyphs) {
-            LineGlyph glyph = placed.glyph();
-            GlyphPosition position = placed.position();
-            double scale = glyph.font().scale();
-            T entry = cache.getOrCreate(
-                    GlyphKey.of(glyph.font().instance(), glyph.glyphId(), scale, position, rasterizer),
-                    () -> rasterizer.rasterize(glyph.outline(), scale, position.fractionX(), position.fractionY()));
-            if (entry != null) {
-                target.accept(placed, new CachedMask<>(position.x(), position.baselineY(), entry));
+            CachedMask<T> mask = placed.glyph().cachedMask(placed.position(), rasterizer, cache);
+            if (mask != null) {
+                target.accept(placed, mask);
             }
         }
     }
