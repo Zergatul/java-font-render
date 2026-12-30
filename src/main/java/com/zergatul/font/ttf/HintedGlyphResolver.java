@@ -27,6 +27,7 @@ final class HintedGlyphResolver {
 
     private final HintedFace face;
     private final boolean runsPrograms;
+    private final DropOutControl preparedDropOut; // for every glyph unless its program changes it
     private HintState state; // after the latest program
     private int steps; // of all programs so far, see HintInterpreter.MAX_STEPS
 
@@ -35,6 +36,7 @@ final class HintedGlyphResolver {
     private int componentCount;
 
     private int[] contourEnds = new int[0];
+    private DropOutControl[] dropOutControls = new DropOutControl[0]; // of each contour
     private int contourCount;
     private boolean[] onCurve = new boolean[0];
     private int[] xs = new int[0];
@@ -44,6 +46,7 @@ final class HintedGlyphResolver {
     private HintedGlyphResolver(HintedFace face, HintState state) {
         this.face = face;
         this.runsPrograms = !state.skipsGlyphs();
+        this.preparedDropOut = DropOutControl.of(state.graphics.forGlyph());
         this.state = state;
     }
 
@@ -64,7 +67,8 @@ final class HintedGlyphResolver {
         int[] movedXs = new int[pointCount];
         Arrays.setAll(movedXs, i -> xs[i] - origin);
         return new HintedGlyph(Arrays.copyOf(contourEnds, contourCount), Arrays.copyOf(onCurve, pointCount), movedXs,
-                Arrays.copyOf(ys, pointCount), F26Dot6.round(phantoms[2] - origin));
+                Arrays.copyOf(ys, pointCount), F26Dot6.round(phantoms[2] - origin),
+                Arrays.copyOf(dropOutControls, contourCount));
     }
 
     /** Appends the outline of a glyph and returns x and y of each of its phantom points in turn. */
@@ -92,6 +96,7 @@ final class HintedGlyphResolver {
         int newContourCount = contourCount + glyph.contourCount();
         if (newContourCount > contourEnds.length) {
             contourEnds = Arrays.copyOf(contourEnds, Math.max(newContourCount, contourEnds.length * 2));
+            dropOutControls = Arrays.copyOf(dropOutControls, contourEnds.length);
         }
 
         int[] ends = new int[glyph.contourCount()];
@@ -111,14 +116,16 @@ final class HintedGlyphResolver {
         HintZone points = HintZone.glyph(state.scale, ends, flags, coordinates);
 
         int firstPoint = pointCount;
+        int firstContour = contourCount;
         pointCount = newPointCount;
         contourCount = newContourCount;
+        Arrays.fill(dropOutControls, firstContour, contourCount, preparedDropOut);
         if (!runsPrograms) {
             return store(firstPoint, points, points.originalX, points.originalY);
         }
         HintProgram program = face.program(glyphId);
         if (program.bytes().length > 0) {
-            points = run(glyphId, program, points);
+            points = run(glyphId, program, points, firstContour);
         }
         return store(firstPoint, points, points.currentX, points.currentY);
     }
@@ -162,7 +169,7 @@ final class HintedGlyphResolver {
         if (program.bytes().length == 0) {
             return phantoms;
         }
-        HintZone points = run(glyphId, program, zone(firstPoint, firstContour, phantoms));
+        HintZone points = run(glyphId, program, zone(firstPoint, firstContour, phantoms), firstContour);
         return store(firstPoint, points, points.currentX, points.currentY);
     }
 
@@ -228,13 +235,21 @@ final class HintedGlyphResolver {
         return HintZone.glyph(Fixed.ONE, ends, Arrays.copyOfRange(onCurve, firstPoint, pointCount), coordinates);
     }
 
-    /** Runs a program with everything that the preceding ones have left behind for it. */
-    private HintZone run(int glyphId, HintProgram program, HintZone points) throws FontFormatException {
+    /**
+     * A composite that explicitly sets the scan mode overrides its components, even when the value matches prep.
+     * Otherwise each component keeps its own setting.
+     */
+    private HintZone run(int glyphId, HintProgram program, HintZone points, int firstContour)
+            throws FontFormatException {
         HintInterpreter.Result result;
         try {
             result = HintInterpreter.runGlyph(program, state, points, steps);
         } catch (FontFormatException e) {
             throw error(glyphId, e.getMessage());
+        }
+        HintGraphics graphics = result.state().graphics;
+        if (graphics.scanModeSet) {
+            Arrays.fill(dropOutControls, firstContour, contourCount, DropOutControl.of(graphics));
         }
         if (componentCount > 0) {
             // Charge for skipped bytecode and copied arrays even on the last program of the composite.

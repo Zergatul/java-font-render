@@ -13,14 +13,17 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Reads the instructions of a glyph and renders it with and without them, for the hinting window.
  *
  * <p>Both images of this library come from {@link ReferenceSupersamplingRasterizer} with the same samples, so they only
  * differ in their outline: the one of the font, and the one after {@link HintedFace} has executed the instructions. On
- * request, {@link MonochromeRasterizer} draws the hinted one instead. The other two images are from a
- * {@link HintedRasterizer} if there is one. A failure of one image does not affect the others.
+ * request, {@link MonochromeRasterizer} draws the hinted one instead, with or without the drop-out control of the font.
+ * The other two images are from a {@link HintedRasterizer} if there is one. A failure of one image does not affect the
+ * others.
  *
  * <p>An instance keeps what it has prepared for the last font, size and glyph. Changing the sample count redraws
  * only the sampled images. Changing the interpreter redraws only FreeType's images. It must not be used by several threads
@@ -30,15 +33,28 @@ final class HintInspector {
 
     static final String UNAVAILABLE = "Not available. Start the viewer with -PfreeType to see it.";
 
+    /** How to draw the hinted image of this library. The unhinted one always uses samples. */
+    enum Pixels {
+
+        SAMPLES,
+        /** One bit per pixel without drop-out control. */
+        MONOCHROME,
+        /** One bit per pixel with the settings of the font. */
+        MONOCHROME_WITH_DROP_OUT_CONTROL;
+
+        private boolean isMonochrome() {
+            return this != SAMPLES;
+        }
+    }
+
     /**
      * What to inspect.
      *
      * @param samplesPerAxis     only for this library
-     * @param monochrome         whether to draw the hinted image of this library with one bit per pixel instead of
-     *                           samples. The unhinted one always uses samples.
+     * @param hintedPixels       only for the hinted image of this library
      * @param interpreterVersion only for the other renderer. This library always uses version 35.
      */
-    record Subject(ViewerFont font, int glyphId, int pixelsPerEm, int samplesPerAxis, boolean monochrome,
+    record Subject(ViewerFont font, int glyphId, int pixelsPerEm, int samplesPerAxis, Pixels hintedPixels,
                    int interpreterVersion) {
 
         boolean isSameGlyph(Subject other) {
@@ -53,7 +69,7 @@ final class HintInspector {
 
     private record ScaledGlyph(Size size, int glyphId) {}
 
-    private record JavaGlyph(ScaledGlyph glyph, int samplesPerAxis, boolean monochrome) {}
+    private record JavaGlyph(ScaledGlyph glyph, int samplesPerAxis, Pixels pixels) {}
 
     private record NativeGlyph(ScaledGlyph glyph, int interpreterVersion) {}
 
@@ -128,9 +144,10 @@ final class HintInspector {
         Attempt<Original> original = originals.get(key, HintInspector::read);
         Attempt<Hinted> hinted = hintedGlyphs.get(key, this::hint);
         List<Image> images = new ArrayList<>(ComparisonView.IMAGE_COUNT);
-        images.add(unhintedImages.get(new JavaGlyph(key, subject.samplesPerAxis, false),
+        images.add(unhintedImages.get(new JavaGlyph(key, subject.samplesPerAxis, Pixels.SAMPLES),
                 _ -> drawUnhinted(original, subject)));
-        images.add(hintedImages.get(new JavaGlyph(key, subject.monochrome ? 1 : subject.samplesPerAxis, subject.monochrome),
+        images.add(hintedImages.get(new JavaGlyph(key,
+                subject.hintedPixels.isMonochrome() ? 1 : subject.samplesPerAxis, subject.hintedPixels),
                 _ -> drawHinted(hinted, subject)));
         images.addAll(nativeImages.get(new NativeGlyph(key, subject.interpreterVersion), this::drawNative));
         return HintComparison.of(images, original.value.flatMap(Original::contours),
@@ -185,14 +202,15 @@ final class HintInspector {
     }
 
     private static Image drawHinted(Attempt<Hinted> attempt, Subject subject) {
-        String title = subject.monochrome ? "Java hinted, monochrome" : "Java hinted";
+        boolean isMonochrome = subject.hintedPixels.isMonochrome();
+        String title = isMonochrome ? "Java hinted, monochrome" : "Java hinted";
         if (attempt.value.isEmpty()) {
             return Image.failed(title, Optional.empty(), attempt.problem);
         }
         HintedGlyph glyph = attempt.value.get().glyph;
         Optional<Double> advance = Optional.of(glyph.advanceWidth() / (double) F26Dot6.ONE);
         // Its coordinates are already pixels. Instructions can move points anywhere, so the limits are necessary.
-        int samplesPerAxis = subject.monochrome ? 1 : subject.samplesPerAxis;
+        int samplesPerAxis = isMonochrome ? 1 : subject.samplesPerAxis;
         Optional<String> problem = glyph.bounds().filter(OutlineBounds::hasArea).flatMap(
                 bounds -> GlyphRender.checkWorkload(bounds, 1,
                         GlyphRender.workload(glyph, bounds, 1, samplesPerAxis)));
@@ -200,15 +218,34 @@ final class HintInspector {
             return Image.failed(title, advance, problem.get());
         }
         try {
-            CoverageMask mask = subject.monochrome ? MonochromeRasterizer.rasterize(glyph)
-                    : new ReferenceSupersamplingRasterizer(samplesPerAxis).rasterize(glyph, 1, 0, 0);
-            String pixels = subject.monochrome ? "One bit per pixel, no drop-out control" : describeSamples(subject);
+            CoverageMask mask;
+            String pixels;
+            if (subject.hintedPixels == Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL) {
+                MonochromeRasterizer.Result result = MonochromeRasterizer.renderWithStatistics(glyph);
+                mask = result.mask();
+                pixels = describeDropOutControl(glyph, result.addedPixels()) + "\nOne bit per pixel";
+            } else if (isMonochrome) {
+                mask = MonochromeRasterizer.rasterize(glyph);
+                pixels = "One bit per pixel, no drop-out control";
+            } else {
+                mask = new ReferenceSupersamplingRasterizer(samplesPerAxis).rasterize(glyph, 1, 0, 0);
+                pixels = describeSamples(subject);
+            }
             return Image.drawn(title, mask, advance, pixels + ", interpreter 35, strict"
                     + (attempt.value.get().skipsPrograms
                     ? "\nprep disables the instructions of glyphs at this size." : ""));
         } catch (IllegalArgumentException e) {
             return Image.failed(title, advance, e.getMessage() + ".");
         }
+    }
+
+    /** @param added number of pixels that it has filled */
+    private static String describeDropOutControl(HintedGlyph glyph, int added) {
+        String modes = IntStream.range(0, glyph.contourCount()).mapToObj(glyph::dropOutControl).distinct()
+                .map(control -> control.description).collect(Collectors.joining(" / ")); // Components can differ.
+        return modes.isEmpty() ? "Drop-out control: no contours"
+                : modes.equals(DropOutControl.DISABLED.description) ? "Drop-out control: off in the font"
+                : String.format(Locale.US, "Drop-out control: %s, %+,d px", modes, added);
     }
 
     private static String describeSamples(Subject subject) {

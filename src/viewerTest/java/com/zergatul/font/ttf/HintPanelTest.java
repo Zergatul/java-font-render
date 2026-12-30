@@ -86,7 +86,10 @@ class HintPanelTest {
     void monochromeKeepsTheSamples() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             JCheckBox monochrome = checkBox("Java monochrome");
+            JCheckBox dropOutControl = checkBox("Drop-out control");
             assertFalse(monochrome.isSelected());
+            assertTrue(dropOutControl.isSelected());
+            assertFalse(dropOutControl.isEnabled()); // It has no effect on samples.
             panel.show(font(), 1, SETTINGS, true);
             runTasks();
             assertEquals(2, countLines("4 × 4 samples"));
@@ -95,6 +98,10 @@ class HintPanelTest {
             monochrome.doClick(0);
             runTasks();
             assertTrue(text().contains("Java hinted, monochrome"), text());
+            assertEquals(1, countLines("Drop-out control: off in the font"));
+            assertTrue(dropOutControl.isEnabled());
+            dropOutControl.doClick(0);
+            runTasks();
             assertEquals(1, countLines("One bit per pixel, no drop-out control, interpreter 35"));
             assertEquals(1, countLines("4 × 4 samples"));
             panel.show(font(), 0, SETTINGS, true); // It stays selected for other glyphs.
@@ -103,6 +110,7 @@ class HintPanelTest {
 
             monochrome.doClick(0);
             runTasks();
+            assertFalse(dropOutControl.isEnabled());
             assertEquals(2, countLines("4 × 4 samples"));
             assertEquals(4, requests.size()); // Only another glyph matters for the other renderer.
         });

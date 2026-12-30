@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>There are two possible reasons for different pixels, which are counted separately:
  *
  * <ul>
- * <li>Drop-out control, which only FreeType has. The comparison turns it off, and then determines what it adds from
- *     another image with the settings of the font.
+ * <li>Drop-out control. The comparison turns it off, and then determines what it adds in FreeType from another image
+ *     with the settings of the font. {@link DropOutComparisonTest} compares it with that of this library.
  * <li>Rounding. FreeType rounds intersections to 1/64 of a pixel, or to 1/4096 for sizes below 24 pixels per em, and
  *     replaces curves by lines. So it can only have other pixels if their centers are close to the outline. Every
  *     single one is checked. Larger glyphs are also rendered with the high precision, which shows how many differences

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MonochromeRasterizerTest {
 
     /** Filled pixel, given by its lower left corner relative to the origin with y pointing up. */
-    private record Pixel(int x, int y) {}
+    record Pixel(int x, int y) {}
 
     // Edges through centers
 
@@ -283,7 +283,7 @@ class MonochromeRasterizerTest {
         assertTrue(differences > (grid == 32 ? 1000 : grid), "differences: " + differences);
     }
 
-    private static HintedGlyph randomGlyph(Random random, int grid) {
+    static HintedGlyph randomGlyph(Random random, int grid) {
         int[] ends = new int[random.nextInt(1, 4)];
         int count = 0;
         for (int i = 0; i < ends.length; i++) {
@@ -308,7 +308,7 @@ class MonochromeRasterizerTest {
         assertEquals(expected, actual, () -> describe(glyph));
     }
 
-    private static HintedGlyph map(HintedGlyph glyph, UnaryOperator<int[]> points) {
+    static HintedGlyph map(HintedGlyph glyph, UnaryOperator<int[]> points) {
         int count = glyph.pointCount();
         boolean[] onCurve = new boolean[count];
         int[] xs = new int[count];
@@ -323,7 +323,7 @@ class MonochromeRasterizerTest {
     }
 
     /** Returns the same contours in the opposite direction, which also start at other points. */
-    private static HintedGlyph reversed(HintedGlyph glyph) {
+    static HintedGlyph reversed(HintedGlyph glyph) {
         int count = glyph.pointCount();
         boolean[] onCurve = new boolean[count];
         int[] xs = new int[count];
@@ -347,7 +347,7 @@ class MonochromeRasterizerTest {
         return ends;
     }
 
-    private static String describe(HintedGlyph glyph) {
+    static String describe(HintedGlyph glyph) {
         StringBuilder text = new StringBuilder();
         int contour = 0;
         for (int i = 0; i < glyph.pointCount(); i++) {
@@ -364,7 +364,7 @@ class MonochromeRasterizerTest {
         return MonochromeRasterizer.rasterize(glyph(contours));
     }
 
-    private static HintedGlyph glyph(String contours) {
+    static HintedGlyph glyph(String contours) {
         List<Integer> ends = new ArrayList<>();
         List<Boolean> onCurve = new ArrayList<>();
         List<Integer> coordinates = new ArrayList<>();
@@ -388,7 +388,7 @@ class MonochromeRasterizerTest {
         return new HintedGlyph(ends.stream().mapToInt(Integer::intValue).toArray(), flags, xs, ys, 0);
     }
 
-    private static Set<Pixel> pixels(CoverageMask mask) {
+    static Set<Pixel> pixels(CoverageMask mask) {
         Set<Pixel> pixels = new HashSet<>();
         for (int i = 0; i < mask.coverage().length; i++) {
             int coverage = Byte.toUnsignedInt(mask.coverage()[i]);
@@ -403,15 +403,20 @@ class MonochromeRasterizerTest {
     /** Checks all pixels from top to bottom, where the mask ends at the bottom of the lowest point. */
     private static void assertRows(String contours, int left, String... rows) {
         CoverageMask mask = rasterize(contours);
-        List<String> actual = new ArrayList<>();
+        assertEquals(String.join("\n", rows), rows(mask), contours);
+        assertEquals(left, mask.left(), contours);
+    }
+
+    /** Shows all pixels of a mask, from top to bottom. */
+    static String rows(CoverageMask mask) {
+        List<String> rows = new ArrayList<>();
         for (int y = 0; y < mask.height(); y++) {
             StringBuilder row = new StringBuilder();
             for (int x = 0; x < mask.width(); x++) {
                 row.append(mask.coverage()[y * mask.width() + x] == 0 ? '.' : '#');
             }
-            actual.add(row.toString());
+            rows.add(row.toString());
         }
-        assertEquals(String.join("\n", rows), String.join("\n", actual), contours);
-        assertEquals(left, mask.left(), contours);
+        return String.join("\n", rows);
     }
 }

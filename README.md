@@ -200,7 +200,7 @@ Cubic curves are divided where they turn back vertically, so every part crosses 
 - If the crossing is at a simple fraction such as the midpoint, the solver prefers that fraction when it evaluates to the sample row. At an exact horizontal inflection on the row, the rasterizer can calculate the crossing directly from the control points. Rounding can still affect the result, especially where a curve is almost horizontal.
 - Two different curves with the same shape, such as a curve and its two halves, can have slightly different crossings. They only cancel out up to rounding.
 
-Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. For hinted glyphs with one bit per pixel, there is a separate [monochrome rasterizer](#monochrome-rasterizer). Large masks with many samples are slow, and total work is not limited.
+Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can disappear or break apart. The separate [monochrome rasterizer](#monochrome-rasterizer) supports drop-out control for hinted glyphs. Large masks with many samples are slow, and total work is not limited.
 
 ## Faces and sizes
 
@@ -1271,7 +1271,7 @@ In Single glyph mode, click `Hinting…` to inspect the font's TrueType instruct
 | Image | Outline | Pixels |
 | --- | --- | --- |
 | Java unhinted | Original font outline | `ReferenceSupersamplingRasterizer` |
-| Java hinted | [`HintedFace`](#hinting-glyphs) with interpreter 35 | `ReferenceSupersamplingRasterizer` with the same samples, or [`MonochromeRasterizer`](#monochrome-rasterizer) with `Java monochrome` |
+| Java hinted | [`HintedFace`](#hinting-glyphs) with interpreter 35 | `ReferenceSupersamplingRasterizer` with the same samples, or [`MonochromeRasterizer`](#monochrome-rasterizer) with `Java monochrome`, with or without [drop-out control](#drop-out-control) |
 | FreeType monochrome | hinted by [FreeType](https://freetype.org) | one bit per pixel |
 | FreeType grayscale | hinted by FreeType | 256 levels, from the covered area instead of samples |
 
@@ -1280,7 +1280,8 @@ Only the Hinting window uses the Java hinting engine. The main window and the li
 Try Verdana's `M` at 13 pixels per em. Set `Java samples` to 1 and hide both outlines to compare the stems. Then show the outlines to see which edges moved.
 
 - Compare the **two Java images** to isolate hinting. Both use the same sampling grid unless `Java monochrome` is selected.
-- Compare **Java hinted and FreeType monochrome** with interpreter 35 and `Java monochrome` to investigate rasterization. Most of the remaining differences come from drop-out control, with which FreeType preserves thin strokes. From 24 pixels per em, there are also [rounding differences](#monochrome-rasterizer) next to the outline.
+- Compare **Java hinted and FreeType monochrome** with interpreter 35 and `Java monochrome` to investigate rasterization. With `Drop-out control`, both should be the same for almost all glyphs below 24 pixels per em. For larger sizes, there are [rounding differences](#monochrome-rasterizer) next to the outline.
+- Switch `Drop-out control` off and on to see **which pixels it adds**. Try Verdana's `M` at 6 pixels per em, whose sides and middle have gaps without it.
 - Set `Java samples` to 1 and switch `Java monochrome` on and off to compare the **two rasterizers**. They differ where the center of a pixel is exactly on the outline.
 - Compare **Java hinted and FreeType grayscale** with more samples to see how supersampling approximates area coverage. Curves and overlapping contours can still differ. Some fonts, including Segoe UI, also run different instructions for grayscale. Java always reports a monochrome target.
 
@@ -1295,6 +1296,7 @@ The instructions and both Java images work without native dependencies. Add `-Pf
 - All images have the same face, glyph ID, size, scale and position, and the origin of each one is at the corner between four pixels. They always show the default instance of a variable font, without the selected offset and without color layers. The window says when this differs from the main one.
 - `Java samples` sets the rows and columns of samples per pixel for both Java images. It starts with the number in the main window, and neither affects the other afterwards.
 - `Java monochrome` draws the hinted image with one bit per pixel and adds `monochrome` to its title. It is off at first. The number of samples is kept, and still applies to the unhinted image.
+- `Drop-out control` starts checked and only affects `Java monochrome`. Below the image you can see the rule and the number of added pixels, such as `Drop-out control: smart, excluding stubs, +6 px`. The viewer also reports when the font disables it or when components use different rules. FreeType uses its own settings regardless of this checkbox.
 - Dashed lines belong to the unhinted glyph and solid ones to the hinted glyph. `Unhinted outline` (blue) and `Hinted outline` (orange) can be shown over all images independently. The hinted one always comes from this library, also over the images of FreeType. The red lines are the origin and baseline.
 - The dashed green line marks the unhinted advance. Each hinted image also has a solid green line for its own advance. The number in parentheses gives the change in pixels. FreeType can take advance widths from `hdmx`, which the Java hinting [does not use](#hinting-glyphs).
 - The images are in one row, or in two if that makes them larger. Drag the divider to change the space for the instructions.
@@ -1432,6 +1434,7 @@ glyph.traceTo(sink);                                                  // in pixe
 ```
 
 - Keep the face and the size to hint more glyphs. Neither changes, so the order of sizes and glyphs does not matter, and several threads can use both. Nothing is cached.
+- `dropOutControl(contour)` is what the font has selected with `SCANCTRL` and `SCANTYPE`, see [Drop-out control](#drop-out-control).
 - `x(point)`, `y(point)` and `advanceWidth()` are 26.6 numbers of pixels as integers. `traceTo` and `bounds()` use pixels as `double`. Both are relative to the hinted origin, with y pointing up.
 - `onCurve(point)` and the paths use the flags after the program. Points implied between two control points are only added to the paths, without rounding them to 1/64 of a pixel.
 - The outline is moved horizontally so that the first phantom point is the origin. The advance width is the distance to the second one, rounded to whole pixels as in FreeType, and can be negative.
@@ -1476,19 +1479,21 @@ This samples up to 300 glyphs per face at six sizes from 9 to 50 pixels per em. 
 
 ### Monochrome rasterizer
 
-`MonochromeRasterizer` renders a [hinted glyph](#hinting-glyphs) with one bit per pixel, by the same rule as FreeType without drop-out control. It is internal and only used by the [hinting window](#hinting-in-the-viewer).
+`MonochromeRasterizer` renders a [hinted glyph](#hinting-glyphs) with one bit per pixel. It is internal and currently used only by the [hinting window](#hinting-in-the-viewer).
 
 ```java
-CoverageMask mask = MonochromeRasterizer.rasterize(glyph); // only 0 and 255
+CoverageMask plain = MonochromeRasterizer.rasterize(glyph); // only 0 and 255
+CoverageMask mask = MonochromeRasterizer.rasterizeWithDropOutControl(glyph); // also keeps thin strokes
 ```
+
+The following applies to both. The [next section](#drop-out-control) describes what the second one adds.
 
 - A pixel is filled if its center is inside the shape or exactly on the outline. The non-zero winding rule applies to all contours together, whatever their direction.
 - The outline counts everywhere: on all sides of a shape, at the borders of holes, between overlapping contours, and for contours without area. Contours of a single point draw nothing. In contrast, one sample per pixel of the [reference rasterizer](#reference-rasterizer) leaves out centers on the right and bottom.
 - Lines use integer arithmetic. For quadratic curves, a floating-point estimate locates the crossing. If it falls within a millionth of a pixel of a center, an exact integer comparison decides which side the center is on. Reversing a contour or changing its first point leaves the pixels unchanged.
-- The origin is always at the corner between four pixels. The mask has the same size and offsets as that of the reference rasterizer.
-- There is no drop-out control yet, so thin strokes can have gaps or vanish. The settings from `SCANCTRL` and `SCANTYPE` are not used.
+- The origin is always at the corner between four pixels. Without drop-out control, the mask has the same size and offsets as that of the reference rasterizer.
 - Cubic curves are not supported, because TrueType instructions only exist for quadratic ones.
-- Masks larger than 8192 pixels on either side are rejected before allocation. While tracing the outline, the rasterizer also limits non-horizontal edges to 2<sup>24</sup> row crossings in total.
+- Masks larger than 8192 pixels on either side are rejected before allocation. While tracing the outline, the rasterizer also limits non-horizontal edges to 2<sup>24</sup> row crossings in total. With drop-out control, the same limit applies to crossings of columns.
 
 To see the difference in the hinting window, try Verdana’s `M` at 13 pixels per em with one sample per pixel and FreeType interpreter 35. Turn on **Java monochrome**. The flat tip in the middle of the letter now covers the pixel centered at (5.5, 1.5) relative to the baseline origin.
 
@@ -1503,13 +1508,65 @@ The rule was derived from `ftraster.c` of FreeType 2.14.3, but the implementatio
 .\gradlew.bat freeTypeTest --tests "*MonochromeComparison*" "-PcomparisonFonts=C:/Windows/Fonts"
 ```
 
-This samples up to 300 glyphs per face at 9, 12, 13, 16, 27 and 50 pixels per em. The output in the test report has separate numbers for both precisions, one sample per pixel, and the pixels that drop-out control adds with the settings of the font. For sizes from 24 pixels per em, it repeats the comparison with FreeType set to the high precision. On one Windows 11 installation with 169 faces, the results without drop-out control were:
+This samples up to 300 glyphs per face at 9, 12, 13, 16, 27 and 50 pixels per em. The output in the test report has separate numbers for both precisions, one sample per pixel, and the pixels that drop-out control of FreeType adds with the settings of the font. For sizes from 24 pixels per em, it repeats the comparison with FreeType set to the high precision. On one Windows 11 installation with 169 faces, the results without drop-out control were:
 
 | FreeType | Glyphs | Different glyphs | Different pixels | Greatest distance | Different with one sample per pixel |
 | --- | --- | --- | --- | --- | --- |
 | Below 24 pixels per em | 184,640 | 1,112 | 1,125 of 5.5 million | 0.013 pixels | 34,000 pixels |
 | From 24 pixels per em | 92,320 | 56,829 | 144,469 of 26.0 million | 0.133 pixels | 188,790 pixels |
 | The same with high precision | 92,320 | 2,053 | 2,119 of 25.9 million | 0.004 pixels | 46,436 pixels |
+
+### Drop-out control
+
+A thin stroke can pass between adjacent pixel centers and leave gaps in the bitmap. `rasterizeWithDropOutControl` checks every row and column for these gaps. When both pixels are empty, the font's `SCANTYPE` rule determines whether to fill one and which one to choose. This step never removes a pixel.
+
+| `SCANTYPE` | Pixel | Stubs |
+| --- | --- | --- |
+| 0 | Simple (on the left or below) | included |
+| 1 | Simple | excluded |
+| 4 | Smart (closer to the middle of the stroke) | included |
+| 5 | Smart | excluded |
+| any other | none, drop-out control is off | |
+
+- If the pixel next to the chosen one is already filled, nothing is added. All rows come before the columns, so a pixel for a row can also be enough for a column.
+- With smart rules, the midpoint of the stroke must be at least 1/128 of a pixel past the boundary for the right or upper pixel to win.
+- No pixel is added outside of the outermost points, including control points. The other one of the two is used instead. A glyph that is so thin that there is no center between these points gets the pixels at its middle, even if it is only a line. So the mask can extend by one pixel on each side compared to the one without drop-out control.
+- A stub is the last row or column at the end of a stroke, where both of its sides meet. If stubs are excluded, it is still filled if the stroke extends half a pixel beyond the centers and is at least half a pixel wide there.
+- Whether a stroke misses all centers is decided without rounding, as described above. Only the choice between the two pixels and the width of a stub use floating-point numbers.
+
+The settings come from the programs of the font, for each size and glyph.
+
+- `SCANCTRL` turns drop-out control on or off, often only up to a certain size. `SCANTYPE` alone does not turn it on, and it is off unless the font asks for it.
+- Each glyph starts with the settings of `prep`, and its program can change them. If `prep` reverts to the default settings with `INSTCTRL`, drop-out control is off for glyphs that do not turn it on. If it disables the programs of glyphs, which many fonts do at small sizes, its settings still apply.
+- Components keep their own settings unless the composite program explicitly sets a scan mode. That mode applies to all components, even if it matches `prep`. A conditional `SCANCTRL` whose condition is false leaves the components alone.
+
+The [OpenType scan conversion rules](https://learn.microsoft.com/en-us/typography/opentype/spec/tt_instructions#scantype) describe the four modes. This implementation follows FreeType 2.14.3 for details such as the width test for stubs. There are some deliberate differences.
+
+- FreeType can apply `SCANTYPE` to glyphs with instructions even when `SCANCTRL` turns drop-out control off. This library honors the disable instruction. In the sample below, the two renderers chose different modes for fewer than 300 of 46,160 glyphs at each size up to 16 pixels per em, and for 3,319 at 50. Many of those glyphs produced identical bitmaps.
+- FreeType has not drawn horizontal edges through the centers of a row yet when it looks for drop-outs in this row. It can then add a pixel next to a stroke that already covers the place. This library does not.
+- FreeType can classify a stroke end differently if the contour starts there. This implementation joins both parts of a stroke across the starting point. Ambiguous intersections can still affect how edges pair up, and reversing the contour can change which edge determines the length of a stub.
+- The first component of a composite glyph gets a combination of its own type and that of the composite glyph in FreeType, while contours without a program can inherit the settings of others.
+
+The optional `freeTypeTest` suite compares generated outlines and installed fonts with FreeType's monochrome renderer using interpreter 35. It renders each installed glyph in Java three times, first without drop-out control, then with the font's settings, and finally with the settings FreeType actually used. The last comparison isolates rasterization differences from differences in mode selection.
+
+```powershell
+.\gradlew.bat freeTypeTest --tests "*DropOutComparison*" "-PcomparisonFonts=C:/Windows/Fonts"
+```
+
+This samples the same glyphs as above, also at 6 and 8 pixels per em. The first three columns after the size count pixels that differ from FreeType across 46,160 glyphs from 169 faces at each size. The last two compare only the pixels added by drop-out control when both renderers use FreeType's settings. A difference can be an extra pixel in either image.
+
+| Pixels per em | Drop-out off | Font settings | FreeType settings | Added by FreeType | Differences in added pixels |
+| --- | --- | --- | --- | --- | --- |
+| 6 | 132,616 | 843 | 840 | 132,464 | 852 |
+| 8 | 157,310 | 794 | 779 | 157,131 | 754 |
+| 9 | 122,215 | 696 | 686 | 122,052 | 633 |
+| 12 | 125,031 | 594 | 579 | 124,808 | 492 |
+| 13 | 124,474 | 612 | 584 | 124,239 | 507 |
+| 16 | 121,835 | 805 | 780 | 121,411 | 498 |
+| 27 | 91,519 | 45,934 | 45,897 | 45,846 | 5,302 |
+| 50 | 109,220 | 97,413 | 97,350 | 12,002 | 1,782 |
+
+From 24 pixels per em, most differences come from the coarse rounding of FreeType, which also decides whether a stroke meets a center. If FreeType is set to its high precision, only 155 of 48,247 added pixels are different at 27 pixels per em, and 35 of 12,753 at 50. The test requires at most 1% with high precision and below 24 pixels per em, and 20% with the low one.
 
 ### Counting instructions
 
@@ -1721,7 +1778,7 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D, though never to read fonts, and the instruction census |
 | `src/freeType/java` | Optional FreeType renderer of the viewer, only compiled with `-PfreeType` or for its tests |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
-| `src/freeTypeTest/java` | Tests of the FreeType renderer and comparisons of hinted points and monochrome images with its native library, not a part of `build` |
+| `src/freeTypeTest/java` | Tests of the FreeType renderer and comparisons of hinted points, monochrome images and drop-out control with its native library, not a part of `build` |
 | `src/comparisonTest/java` | Reference renderer, font and shaper adapters, and differential tests |
 
 Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`, except for the optional FreeType renderer, which has its own source set. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.

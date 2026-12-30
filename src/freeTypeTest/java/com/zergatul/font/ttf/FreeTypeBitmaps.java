@@ -24,13 +24,16 @@ final class FreeTypeBitmaps {
      * @param precise like the plain one, but with the high precision that FreeType only uses for small sizes
      * @param dropOut with the settings of the font, or empty if FreeType refuses to render the glyph because it is much
      *                larger than its size
+     * @param dropOutControls what FreeType has used for each contour of this image
      */
-    record Images(CoverageMask plain, CoverageMask precise, Optional<CoverageMask> dropOut) {}
+    record Images(CoverageMask plain, CoverageMask precise, Optional<CoverageMask> dropOut,
+                  DropOutControl[] dropOutControls) {}
 
     private FreeTypeBitmaps() {}
 
     /** Renders a glyph of a font. The outline of the slot must not be used afterward. */
     static Images render(long library, FT_GlyphSlot slot) throws IOException {
+        DropOutControl[] dropOutControls = dropOutControls(slot.outline());
         Optional<CoverageMask> dropOut = Optional.empty();
         if (FT_Render_Glyph(slot, FT_RENDER_MODE_MONO) == 0) {
             FT_Bitmap bitmap = slot.bitmap();
@@ -45,17 +48,54 @@ final class FreeTypeBitmaps {
         }
         boolean isPrecise = (outline.flags() & FT_OUTLINE_HIGH_PRECISION) != 0;
         CoverageMask precise = renderPlain(library, outline, true);
-        return new Images(isPrecise ? precise : renderPlain(library, outline, false), precise, dropOut);
+        return new Images(isPrecise ? precise : renderPlain(library, outline, false), precise, dropOut,
+                dropOutControls);
     }
 
     /**
-     * Renders an outline that does not come from a font.
+     * Returns the settings that FreeType derives from the programs. They can differ from {@link HintedGlyph}, because
+     * contours use the type from SCANTYPE even if SCANCTRL is off, as long as their glyph has a program.
+     */
+    private static DropOutControl[] dropOutControls(FT_Outline outline) {
+        int flags = outline.flags();
+        DropOutControl control = (flags & FT_OUTLINE_IGNORE_DROPOUTS) != 0 ? DropOutControl.DISABLED
+                : dropOutControl((flags & FT_OUTLINE_SMART_DROPOUTS) != 0, (flags & FT_OUTLINE_INCLUDE_STUBS) == 0);
+        DropOutControl[] controls = new DropOutControl[Short.toUnsignedInt(outline.n_contours())];
+        int first = 0;
+        for (int i = 0; i < controls.length; i++) {
+            int tag = outline.tags().get(first);
+            if ((tag & FT_CURVE_TAG_HAS_SCANMODE) != 0) { // This also applies to the next contours without a mode.
+                control = (tag & 0x40) != 0 ? DropOutControl.DISABLED
+                        : dropOutControl((tag & 0x80) != 0, (tag & 0x20) != 0);
+            }
+            controls[i] = control;
+            first = Short.toUnsignedInt(outline.contours().get(i)) + 1;
+        }
+        return controls;
+    }
+
+    private static DropOutControl dropOutControl(boolean smart, boolean excludesStubs) {
+        return smart ? excludesStubs ? DropOutControl.SMART : DropOutControl.SMART_WITH_STUBS
+                : excludesStubs ? DropOutControl.SIMPLE : DropOutControl.SIMPLE_WITH_STUBS;
+    }
+
+    /**
+     * Renders an outline that does not come from a font, without drop-out control.
      *
      * @param highPrecision whether FreeType may use 1/4096 instead of 1/64 of a pixel for intersections, which it does
      *                      for sizes below 24 pixels per em. It never does if the width and height add up to 258
      *                      pixels or more.
      */
     static CoverageMask render(long library, HintedGlyph glyph, boolean highPrecision) throws IOException {
+        return render(library, glyph, highPrecision, false);
+    }
+
+    /** Renders an outline that does not come from a font, with or without its settings for drop-out control. */
+    static CoverageMask render(long library, HintedGlyph glyph, boolean highPrecision, boolean dropOutControl)
+            throws IOException {
+        if (glyph.contourCount() == 0) {
+            return CoverageMask.EMPTY; // FreeType would not allocate any arrays.
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             FT_Outline outline = FT_Outline.calloc(stack);
             FreeTypePoints.check(FT_Outline_New(library, glyph.pointCount(), glyph.contourCount(), outline));
@@ -68,15 +108,30 @@ final class FreeTypeBitmaps {
                 for (int i = 0; i < glyph.contourCount(); i++) {
                     contours.put(i, (short) glyph.contourEnd(i));
                 }
-                return renderPlain(library, outline, highPrecision);
+                if (dropOutControl) {
+                    for (int i = 0; i < glyph.contourCount(); i++) {
+                        int first = i == 0 ? 0 : glyph.contourEnd(i - 1) + 1;
+                        outline.tags().put(first, (byte) (outline.tags().get(first) | tag(glyph.dropOutControl(i))));
+                    }
+                }
+                return render(library, outline, highPrecision, dropOutControl);
             } finally {
                 FT_Outline_Done(library, outline);
             }
         }
     }
 
-    /** The outline has the same coordinates afterward. */
     private static CoverageMask renderPlain(long library, FT_Outline outline, boolean highPrecision)
+            throws IOException {
+        return render(library, outline, highPrecision, false);
+    }
+
+    /**
+     * The outline has the same coordinates afterward.
+     *
+     * @param dropOutControl whether the contours have settings for it
+     */
+    private static CoverageMask render(long library, FT_Outline outline, boolean highPrecision, boolean dropOutControl)
             throws IOException {
         if (outline.n_points() == 0) {
             return CoverageMask.EMPTY;
@@ -89,6 +144,16 @@ final class FreeTypeBitmaps {
             int right = (int) (box.xMax() + 32 >> 6);
             int bottom = (int) (box.yMin() + 31 >> 6);
             int top = (int) (box.yMax() + 32 >> 6);
+            if (dropOutControl) { // Like FT_Render_Glyph, if there is no center at all
+                if (left == right) {
+                    left = (int) (box.xMin() + box.xMax() >> 7);
+                    right = left + 1;
+                }
+                if (bottom == top) {
+                    bottom = (int) (box.yMin() + box.yMax() >> 7);
+                    top = bottom + 1;
+                }
+            }
             int width = right - left;
             int height = top - bottom;
             if (width <= 0 || height <= 0) {
@@ -120,6 +185,12 @@ final class FreeTypeBitmaps {
                 MemoryUtil.memFree(pixels);
             }
         }
+    }
+
+    /** Returns the bits for the first point of a contour, with the type from SCANTYPE in the highest ones. */
+    private static int tag(DropOutControl control) {
+        int type = control == DropOutControl.DISABLED ? 2 : (control.smart ? 4 : 0) | (control.excludesStubs ? 1 : 0);
+        return type << 5 | FT_CURVE_TAG_HAS_SCANMODE;
     }
 
     private static void checkSize(int width, int height) throws IOException {

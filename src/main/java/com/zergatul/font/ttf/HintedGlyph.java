@@ -16,14 +16,32 @@ final class HintedGlyph implements Outline {
     private final int[] xs;
     private final int[] ys;
     private final int advanceWidth;
+    private final DropOutControl[] dropOutControls;
 
-    /** Wraps the arrays without copying them. */
+    /** Wraps the arrays without copying them. There is no drop-out control. */
     HintedGlyph(int[] contourEnds, boolean[] onCurve, int[] xs, int[] ys, int advanceWidth) {
+        this(contourEnds, onCurve, xs, ys, advanceWidth, disabled(contourEnds.length));
+    }
+
+    /**
+     * Wraps the arrays without copying them.
+     *
+     * @param dropOutControls for each contour
+     */
+    HintedGlyph(int[] contourEnds, boolean[] onCurve, int[] xs, int[] ys, int advanceWidth,
+                DropOutControl[] dropOutControls) {
         this.contourEnds = contourEnds;
         this.onCurve = onCurve;
         this.xs = xs;
         this.ys = ys;
         this.advanceWidth = advanceWidth;
+        this.dropOutControls = dropOutControls;
+    }
+
+    private static DropOutControl[] disabled(int contourCount) {
+        DropOutControl[] controls = new DropOutControl[contourCount];
+        Arrays.fill(controls, DropOutControl.DISABLED);
+        return controls;
     }
 
     /**
@@ -42,6 +60,14 @@ final class HintedGlyph implements Outline {
     /** Returns the number of the last point of a contour. The next contour starts at the following point. */
     int contourEnd(int contour) {
         return contourEnds[contour];
+    }
+
+    /**
+     * Returns the drop-out control that the font has selected for a contour, which only matters with one bit per pixel.
+     * It can only differ between the components of a composite glyph.
+     */
+    DropOutControl dropOutControl(int contour) {
+        return dropOutControls[contour];
     }
 
     @Override

@@ -89,6 +89,11 @@ final class FreeTypePoints implements AutoCloseable {
         return FreeTypeBitmaps.render(library, glyph, highPrecision);
     }
 
+    /** Renders any outline with the drop-out control of its contours. The font is not used. */
+    CoverageMask renderWithDropOutControl(HintedGlyph glyph, boolean highPrecision) throws IOException {
+        return FreeTypeBitmaps.render(library, glyph, highPrecision, true);
+    }
+
     private static Outline copy(FT_GlyphSlot slot) {
         FT_Outline outline = slot.outline();
         int advance = (int) slot.advance().x();

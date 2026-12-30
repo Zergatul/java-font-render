@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.HintComparison.Image;
 import com.zergatul.font.ttf.HintComparison.Status;
+import com.zergatul.font.ttf.HintInspector.Pixels;
 import com.zergatul.font.ttf.HintInspector.Subject;
 import com.zergatul.font.ttf.HintedRasterizer.Mode;
 import com.zergatul.font.ttf.HintedRasterizer.Request;
@@ -122,10 +123,10 @@ class HintInspectionTest {
         ViewerFont font = open(new HintFontBuilder().box(100, 300, 560).box(100, 300, 560, ROUND_HEIGHT));
         HintInspector inspector = new HintInspector(Optional::empty);
         for (int samples : new int[] { 1, 4, 5, 64 }) {
-            HintComparison plain = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, samples, false, 40));
+            HintComparison plain = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, samples, Pixels.SAMPLES, 40));
             assertArrayEquals(plain.images().get(0).mask().coverage(), plain.images().get(1).mask().coverage());
 
-            HintComparison rounded = inspector.compare(new Subject(font, 1, PIXELS_PER_EM, samples, false, 40));
+            HintComparison rounded = inspector.compare(new Subject(font, 1, PIXELS_PER_EM, samples, Pixels.SAMPLES, 40));
             CoverageMask unhinted = rounded.images().get(0).mask();
             CoverageMask hinted = rounded.images().get(1).mask();
             // 5.6 pixels high in the font, and 6 after hinting. So only the coverage of the top row depends on samples.
@@ -146,8 +147,8 @@ class HintInspectionTest {
         // Both sides are at the center of a pixel.
         ViewerFont font = open(new HintFontBuilder().box(150, 300, 560, ROUND_HEIGHT));
         HintInspector inspector = new HintInspector(Optional::empty);
-        List<Image> samples = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 1, false, 35)).images();
-        List<Image> monochrome = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 1, true, 35)).images();
+        List<Image> samples = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 1, Pixels.SAMPLES, 35)).images();
+        List<Image> monochrome = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 1, Pixels.MONOCHROME, 35)).images();
         assertEquals("Java hinted", samples.get(1).title());
         assertEquals("Java hinted, monochrome", monochrome.get(1).title());
         assertEquals(3 * 6, filledPixels(samples.get(1)));
@@ -157,16 +158,48 @@ class HintInspectionTest {
         assertFalse(monochrome.get(1).detail().contains("samples"), monochrome.get(1).detail());
         // The unhinted image always uses samples.
         assertSame(samples.get(0), monochrome.get(0));
-        List<Image> moreSamples = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 8, true, 35)).images();
+        List<Image> moreSamples = inspector.compare(new Subject(font, 0, PIXELS_PER_EM, 8, Pixels.MONOCHROME, 35)).images();
         assertNotSame(monochrome.get(0), moreSamples.get(0));
         assertSame(monochrome.get(1), moreSamples.get(1));
 
         // The number of samples does not limit the size.
-        List<Image> large = inspector.compare(new Subject(font, 0, 2048, 64, true, 35)).images();
+        List<Image> large = inspector.compare(new Subject(font, 0, 2048, 64, Pixels.MONOCHROME, 35)).images();
         assertEquals(List.of(Status.FAILED, Status.DRAWN), large.subList(0, 2).stream().map(Image::status).toList());
         HintComparison tooLarge = inspector.compare(new Subject(
-                open(new HintFontBuilder().box(0, 9000, 9000)), 0, 1024, 1, true, 35));
+                open(new HintFontBuilder().box(0, 9000, 9000)), 0, 1024, 1, Pixels.MONOCHROME, 35));
         assertFailed(tooLarge.images().get(1), "The glyph covers too many pixels.");
+    }
+
+    @Test
+    void showsDropOutControlOfTheFont() throws FontFormatException {
+        // The box goes from 3.3 to 3.45 pixels, between two centers, and is 6 pixels high.
+        int[] box = { 0, 0, 0, 100, 1000, 100, 1000, 0, 330, 100, 330, 600, 345, 600, 345, 100 };
+        int[] ends = { 3, 7 };
+        int[] smart = { 0xB8, 1, 0xFF, 0x85, 0xB0, 4, 0x8D }; // PUSHW[0] 511, SCANCTRL, PUSHB[0] 4, SCANTYPE
+        ViewerFont font = open(new HintFontBuilder().table("prep", smart)
+                .polygons(ends, box).polygons(ends, box, 0xB0, 0, 0x85) // PUSHB[0] 0, SCANCTRL
+                .composite(0, 1, null).glyph(new byte[0]));
+        HintInspector inspector = new HintInspector(Optional::empty);
+        Image plain = draw(inspector, font, 0, Pixels.MONOCHROME);
+        Image complete = draw(inspector, font, 0, Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL);
+        assertEquals(10, filledPixels(plain));
+        assertEquals(15, filledPixels(complete));
+        assertEquals(plain.title(), complete.title());
+        assertTrue(plain.detail().contains("\nOne bit per pixel, no drop-out control, "), plain.detail());
+        assertTrue(complete.detail().contains("\nDrop-out control: smart, including stubs, +5 px\nOne bit per pixel, "),
+                complete.detail());
+
+        Image disabled = draw(inspector, font, 1, Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL);
+        assertEquals(10, filledPixels(disabled));
+        assertTrue(disabled.detail().contains("\nDrop-out control: off in the font\n"), disabled.detail());
+        Image composite = draw(inspector, font, 2, Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL);
+        assertTrue(composite.detail().contains("smart, including stubs / off, +5 px"), composite.detail());
+        Image empty = draw(inspector, font, 3, Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL);
+        assertTrue(empty.detail().contains("Drop-out control: no contours"), empty.detail());
+    }
+
+    private static Image draw(HintInspector inspector, ViewerFont font, int glyphId, Pixels pixels) {
+        return inspector.compare(new Subject(font, glyphId, PIXELS_PER_EM, 1, pixels, 35)).images().get(1);
     }
 
     private static int filledPixels(Image image) {
@@ -221,13 +254,13 @@ class HintInspectionTest {
     void expensiveImagesAreNotRendered() throws FontFormatException {
         ViewerFont font = open(new HintFontBuilder().box(0, 1000, 1000, ROUND_HEIGHT));
         HintInspector inspector = new HintInspector(Optional::empty);
-        HintComparison comparison = inspector.compare(new Subject(font, 0, 1024, 64, false, 40));
+        HintComparison comparison = inspector.compare(new Subject(font, 0, 1024, 64, Pixels.SAMPLES, 40));
         for (Image image : comparison.images().subList(0, 2)) {
             assertFailed(image, "Rendering would take too long.");
             assertTrue(image.advance().isPresent());
         }
         assertTrue(comparison.area().yMin() <= -1024); // the outlines are still known
-        comparison = inspector.compare(new Subject(font, 0, 1024, 8, false, 40));
+        comparison = inspector.compare(new Subject(font, 0, 1024, 8, Pixels.SAMPLES, 40));
         assertEquals(Status.DRAWN, comparison.images().get(1).status());
     }
 
@@ -244,8 +277,8 @@ class HintInspectionTest {
             });
         });
         assertEquals(0, searches[0]);
-        HintComparison first = inspector.compare(new Subject(font, 1, 10, 4, false, 40));
-        HintComparison other = inspector.compare(new Subject(font, 1, 10, 8, false, 40)); // only other samples
+        HintComparison first = inspector.compare(new Subject(font, 1, 10, 4, Pixels.SAMPLES, 40));
+        HintComparison other = inspector.compare(new Subject(font, 1, 10, 8, Pixels.SAMPLES, 40)); // only other samples
         assertEquals(2, requests.size());
         assertSame(first.hinted().orElseThrow(), other.hinted().orElseThrow());
         assertSame(first.unhinted().orElseThrow(), other.unhinted().orElseThrow());
@@ -254,7 +287,7 @@ class HintInspectionTest {
             assertSame(first.images().get(i + 2), other.images().get(i + 2));
         }
         HintComparison previous = other;
-        other = inspector.compare(new Subject(font, 1, 10, 8, false, 35)); // only another interpreter
+        other = inspector.compare(new Subject(font, 1, 10, 8, Pixels.SAMPLES, 35)); // only another interpreter
         assertEquals(4, requests.size());
         assertSame(first.hinted().orElseThrow(), other.hinted().orElseThrow());
         for (int i = 0; i < 2; i++) {
@@ -262,14 +295,14 @@ class HintInspectionTest {
             assertNotSame(previous.images().get(i + 2), other.images().get(i + 2));
         }
 
-        inspector.compare(new Subject(font, 0, 10, 8, false, 35));
-        inspector.compare(new Subject(font, 1, 20, 8, false, 35));
+        inspector.compare(new Subject(font, 0, 10, 8, Pixels.SAMPLES, 35));
+        inspector.compare(new Subject(font, 1, 20, 8, Pixels.SAMPLES, 35));
         assertEquals(8, requests.size());
         assertEquals(20, requests.getLast().pixelsPerEm());
         assertEquals(1, searches[0]);
         // Going back gives the same result as at first.
         assertArrayEquals(first.images().get(1).mask().coverage(),
-                inspector.compare(new Subject(font, 1, 10, 4, false, 40)).images().get(1).mask().coverage());
+                inspector.compare(new Subject(font, 1, 10, 4, Pixels.SAMPLES, 40)).images().get(1).mask().coverage());
     }
 
     @Test
@@ -278,7 +311,7 @@ class HintInspectionTest {
         HintInspector inspector = new HintInspector(() -> {
             throw new NoClassDefFoundError("missing binding");
         });
-        HintComparison result = inspector.compare(new Subject(font, 0, 10, 4, false, 35));
+        HintComparison result = inspector.compare(new Subject(font, 0, 10, 4, Pixels.SAMPLES, 35));
         assertEquals(List.of(Status.DRAWN, Status.DRAWN, Status.FAILED, Status.FAILED), statuses(result));
         assertTrue(result.images().get(2).detail().contains("missing binding"));
     }
@@ -317,7 +350,7 @@ class HintInspectionTest {
     private static HintComparison compare(
             ViewerFont font, int glyphId, int interpreter, Optional<HintedRasterizer> rasterizer) {
         return new HintInspector(() -> rasterizer).compare(
-                new Subject(font, glyphId, PIXELS_PER_EM, SAMPLES, false, interpreter));
+                new Subject(font, glyphId, PIXELS_PER_EM, SAMPLES, Pixels.SAMPLES, interpreter));
     }
 
     private static List<Status> statuses(HintComparison comparison) {

@@ -38,6 +38,8 @@ final class HintGraphics {
     boolean autoFlip = true;
     boolean scanControl;
     int scanType;
+    // Local to this program. A composite can override its components with the same mode as prep.
+    boolean scanModeSet;
 
     int instructControl; // flags from INSTCTRL
 

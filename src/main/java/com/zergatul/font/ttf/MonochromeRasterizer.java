@@ -1,6 +1,5 @@
 package com.zergatul.font.ttf;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -8,7 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Renders hinted glyphs with one bit per pixel, without drop-out control.
+ * Renders hinted glyphs with one bit per pixel, with or without {@linkplain DropOutControl drop-out control}.
  *
  * <p>A pixel is filled if its center is inside the shape or exactly on the outline. A center is inside if the winding
  * number of all contours together is not zero. The outline includes both sides of a stem, the borders of holes, edges
@@ -18,7 +17,7 @@ import java.util.Optional;
  *
  * <p>The points of a hinted glyph are fixed-point numbers, so the position of a pixel center relative to a line or
  * curve is always decided without rounding. Only positions that are clearly between two centers are calculated with
- * floating-point numbers. The result therefore does not depend on the direction or the first point of a contour, and
+ * floating-point numbers. Without drop-out control the result is independent of contour direction and starting point, and
  * mirroring a glyph mirrors its pixels. FreeType rounds intersections instead, so it can fill other pixels if their
  * centers are close to the outline.
  */
@@ -33,13 +32,10 @@ final class MonochromeRasterizer {
      */
     static final int MAX_CROSSINGS = 1 << 24;
 
-    /** Units per pixel. Points need 64, and those implied halfway between two control points need 128. */
-    private static final int PIXEL = 2 * F26Dot6.ONE;
-
     private MonochromeRasterizer() {}
 
     /**
-     * Renders a glyph whose origin is at the corner between four pixels.
+     * Renders a glyph whose origin is at the corner between four pixels, without drop-out control.
      *
      * <p>The mask only contains 0 and 255. Its size and offsets follow the same rules as those of
      * {@link ReferenceSupersamplingRasterizer}, so both cover the same pixels of a glyph.
@@ -47,16 +43,45 @@ final class MonochromeRasterizer {
      * @throws IllegalArgumentException if the mask or the number of crossings would be too large
      */
     static CoverageMask rasterize(HintedGlyph glyph) {
+        return glyph.bounds().map(bounds -> rasterize(glyph, PixelBox.covering(bounds))).orElse(CoverageMask.EMPTY);
+    }
+
+    /**
+     * Renders a glyph like {@link #rasterize}, and then adds the pixels that its font requests with
+     * {@link HintedGlyph#dropOutControl} for parts that would disappear. It never removes any.
+     *
+     * <p>The mask covers the same pixels, or one more on some sides. This happens for lines between two rows or columns
+     * of pixels, and for curves whose control points are further away.
+     *
+     * @throws IllegalArgumentException if the mask or the number of crossings would be too large
+     */
+    static CoverageMask rasterizeWithDropOutControl(HintedGlyph glyph) {
+        return renderWithStatistics(glyph).mask();
+    }
+
+    record Result(CoverageMask mask, int addedPixels) {}
+
+    /** Counts the pixels added by drop-out control during rendering, so the viewer needs only one mask. */
+    static Result renderWithStatistics(HintedGlyph glyph) {
         Optional<OutlineBounds> bounds = glyph.bounds();
         if (bounds.isEmpty()) {
-            return CoverageMask.EMPTY;
+            return new Result(CoverageMask.EMPTY, 0);
         }
-        // The coordinates have 32 bits, so these fit as well. An error in the last digits of a calculated extremum does
-        // not matter, since the centers of pixels are not close to their sides.
-        int left = (int) Math.floor(bounds.get().xMin());
-        int top = (int) Math.floor(-bounds.get().yMax());
-        int width = (int) Math.ceil(bounds.get().xMax()) - left;
-        int height = (int) Math.ceil(-bounds.get().yMin()) - top;
+        PixelBox plain = PixelBox.covering(bounds.get());
+        if (!DropOutFiller.isNeeded(glyph)) {
+            return new Result(rasterize(glyph, plain), 0);
+        }
+        // An added pixel is at most one away from the outline.
+        PixelBox allowed = PixelBox.ofCenters(glyph).intersection(plain.extended());
+        PixelBox box = plain.union(allowed);
+        CoverageMask mask = rasterize(glyph, box);
+        int added = DropOutFiller.fill(glyph, mask, allowed);
+        return new Result(mask, added);
+    }
+
+    private static CoverageMask rasterize(HintedGlyph glyph, PixelBox box) {
+        int width = box.right - box.left;
+        int height = box.bottom - box.top;
         if (width == 0 || height == 0) {
             return CoverageMask.EMPTY; // The outline is a line between two rows or columns of pixels, or a point.
         }
@@ -65,10 +90,84 @@ final class MonochromeRasterizer {
         }
 
         byte[] coverage = new byte[width * height];
-        CrossingSink sink = new CrossingSink(left, top, width, coverage);
+        CrossingSink sink = new CrossingSink(box.left, box.top, width, coverage);
         glyph.traceTo(sink);
         fill(sink.edges, width, height, coverage);
-        return new CoverageMask(left, top, width, height, coverage);
+        return new CoverageMask(box.left, box.top, width, height, coverage);
+    }
+
+    /** Checks the number of times that the outline meets the center of a row or column so far. */
+    static long checkCrossings(long crossings) {
+        if (crossings > MAX_CROSSINGS) {
+            throw new IllegalArgumentException("Outline crosses too many rows of pixels");
+        }
+        return crossings;
+    }
+
+    /** Pixels relative to the origin with y pointing down, where the right and bottom ones are not included. */
+    record PixelBox(int left, int top, int right, int bottom) {
+
+        /** Returns all pixels that a shape touches. */
+        private static PixelBox covering(OutlineBounds bounds) {
+            // The coordinates have 32 bits, so these fit as well. An error in the last digits of a calculated extremum
+            // does not matter, since the centers of pixels are not close to their sides.
+            return new PixelBox((int) Math.floor(bounds.xMin()), (int) Math.floor(-bounds.yMax()),
+                    (int) Math.ceil(bounds.xMax()), (int) Math.ceil(-bounds.yMin()));
+        }
+
+        /**
+         * Returns the pixels whose centers are between the outermost points, including control points. In a direction
+         * without any center, this is the pixel at the middle, or the right or upper one if the middle is between two.
+         */
+        private static PixelBox ofCenters(HintedGlyph glyph) {
+            int minX = Integer.MAX_VALUE;
+            int minY = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE;
+            int maxY = Integer.MIN_VALUE;
+            for (int i = 0; i < glyph.pointCount(); i++) {
+                minX = Math.min(minX, glyph.x(i));
+                minY = Math.min(minY, glyph.y(i));
+                maxX = Math.max(maxX, glyph.x(i));
+                maxY = Math.max(maxY, glyph.y(i));
+            }
+            return new PixelBox(first(minX, maxX), -end(minY, maxY), end(minX, maxX), -first(minY, maxY));
+        }
+
+        private static int first(int min, int max) {
+            int first = firstCenter(min);
+            return first < endOfCenters(max) ? first : middle(min, max);
+        }
+
+        private static int end(int min, int max) {
+            int end = endOfCenters(max);
+            return firstCenter(min) < end ? end : middle(min, max) + 1;
+        }
+
+        private static int firstCenter(int min) {
+            return (int) Math.ceilDiv((long) min - F26Dot6.ONE / 2, F26Dot6.ONE);
+        }
+
+        private static int endOfCenters(int max) {
+            return (int) Math.floorDiv((long) max + F26Dot6.ONE / 2, F26Dot6.ONE);
+        }
+
+        private static int middle(int min, int max) {
+            return (int) Math.floorDiv((long) min + max, 2 * F26Dot6.ONE);
+        }
+
+        private PixelBox extended() {
+            return new PixelBox(left - 1, top - 1, right + 1, bottom + 1);
+        }
+
+        private PixelBox intersection(PixelBox other) {
+            return new PixelBox(Math.max(left, other.left), Math.max(top, other.top),
+                    Math.min(right, other.right), Math.min(bottom, other.bottom));
+        }
+
+        private PixelBox union(PixelBox other) {
+            return new PixelBox(Math.min(left, other.left), Math.min(top, other.top),
+                    Math.max(right, other.right), Math.max(bottom, other.bottom));
+        }
     }
 
     private static void fill(List<Edge> edges, int width, int height, byte[] coverage) {
@@ -117,106 +216,10 @@ final class MonochromeRasterizer {
      *                 ends exactly there, because the edge below continues from this point if there is one.
      * @param winding  change of the winding number from left to right, either 1 or -1
      */
-    private record Edge(int firstRow, int lastRow, int endRow, int winding, Path path) {}
+    private record Edge(int firstRow, int lastRow, int endRow, int winding, GridPath path) {}
 
-    /** Line or curve on a grid whose origin is the center of the first pixel, with y pointing down. */
-    private sealed interface Path {
-
-        /**
-         * Returns where the path crosses the centers of a row that it reaches, in halves of a column. So the number is
-         * even only if the crossing is exactly at the center of a pixel. All positions between two centers are the
-         * same odd number.
-         */
-        int position(int row);
-    }
-
-    private static int exactly(long column) {
-        return (int) (2 * column);
-    }
-
-    private static int before(long column) {
-        return (int) (2 * column - 1);
-    }
-
-    /** Line through a point with a direction whose y is positive. */
-    private record Line(long x, long y, long directionX, long directionY) implements Path {
-
-        @Override
-        public int position(int row) {
-            long numerator = x * directionY + ((long) row * PIXEL - y) * directionX;
-            long denominator = PIXEL * directionY;
-            long column = Math.ceilDiv(numerator, denominator);
-            return numerator == column * denominator ? exactly(column) : before(column);
-        }
-    }
-
-    /**
-     * Part of a quadratic curve, whose points are {@code a t² + 2 b t + start} for t from 0 to 1.
-     *
-     * @param slope 1 for the part where y increases with t, or -1 where it decreases
-     */
-    private record Curve(long startX, long startY, long ax, long ay, long bx, long by, int slope) implements Path {
-
-        /**
-         * Part of a pixel that is much more than the rounding errors of an estimated position. These are below 1e-8,
-         * since the size of the mask limits all coordinates.
-         */
-        private static final double TOLERANCE = 1e-6;
-
-        @Override
-        public int position(int row) {
-            double estimate = estimate(row) / PIXEL;
-            long nearest = Math.round(estimate);
-            if (Math.abs(estimate - nearest) > TOLERANCE) {
-                return before((long) Math.ceil(estimate));
-            }
-            int side = side(row, nearest);
-            return side == 0 ? exactly(nearest) : before(side < 0 ? nearest : nearest + 1);
-        }
-
-        private double estimate(int row) {
-            long c = startY - (long) row * PIXEL;
-            // Half of the vertical slope at the crossing. Neither formula subtracts similar numbers.
-            double root = slope * Math.sqrt(discriminant(c));
-            double t = Long.signum(by) == slope ? -c / (by + root) : (root - by) / ay;
-            return startX + t * (2 * bx + t * ax);
-        }
-
-        private long discriminant(long c) {
-            return by * by - ay * c;
-        }
-
-        /** Returns the sign of the distance from the center of a column to the crossing, without rounding. */
-        private int side(int row, long column) {
-            long cx = startX - column * PIXEL;
-            long cy = startY - (long) row * PIXEL;
-            if (ay == 0) {
-                // t is -cy / 2by. The distance is multiplied by 4by².
-                return product(ax, cy, cy).subtract(product(4 * bx, by, cy)).add(product(4 * by, by, cx)).signum();
-            }
-            // Replacing t² with the equation for y and then t with (root - by) / ay, the distance is u + v * |root|,
-            // multiplied by ay².
-            long cross = bx * ay - by * ax;
-            BigInteger u = product(cx * ay - cy * ax, ay).subtract(product(2 * by, cross));
-            BigInteger v = product(2 * slope, cross);
-            int sign = u.signum();
-            if (sign * v.signum() >= 0) {
-                return sign != 0 ? sign : discriminant(cy) == 0 ? 0 : v.signum();
-            }
-            return sign * u.multiply(u).compareTo(v.multiply(v).multiply(BigInteger.valueOf(discriminant(cy))));
-        }
-
-        private static BigInteger product(long... factors) {
-            BigInteger product = BigInteger.ONE;
-            for (long factor : factors) {
-                product = product.multiply(BigInteger.valueOf(factor));
-            }
-            return product;
-        }
-    }
-
-    /** Splits contours into edges, and draws horizontal lines through the centers of a row directly. */
-    private static final class CrossingSink implements PathSink {
+    /** Collects the edges of all contours, and draws horizontal lines through the centers of a row directly. */
+    private static final class CrossingSink extends GridPathSink {
 
         private final long originX;
         private final long originY;
@@ -224,10 +227,6 @@ final class MonochromeRasterizer {
         private final byte[] coverage;
         private final List<Edge> edges = new ArrayList<>();
         private long crossings;
-        private long startX;
-        private long startY;
-        private long currentX;
-        private long currentY;
 
         private CrossingSink(int left, int top, int width, byte[] coverage) {
             originX = (long) left * PIXEL + PIXEL / 2;
@@ -236,120 +235,42 @@ final class MonochromeRasterizer {
             this.coverage = coverage;
         }
 
-        // All coordinates of the paths are exact, and so is multiplying them by a power of two.
-
-        private long gridX(double x) {
+        @Override
+        long gridX(double x, double y) {
             return (long) (x * PIXEL) - originX;
         }
 
-        private long gridY(double y) {
+        @Override
+        long gridY(double x, double y) {
             return (long) (-y * PIXEL) - originY;
         }
 
-        @Override
-        public void moveTo(double x, double y) {
-            startX = currentX = gridX(x);
-            startY = currentY = gridY(y);
-        }
-
-        @Override
-        public void lineTo(double x, double y) {
-            addLine(gridX(x), gridY(y));
-        }
-
-        @Override
-        public void closePath() {
-            addLine(startX, startY);
-        }
-
-        private void addLine(long x, long y) {
-            long fromX = currentX;
-            long fromY = currentY;
-            currentX = x;
-            currentY = y;
-            if (y > fromY) {
-                addEdge(new Line(fromX, fromY, x - fromX, y - fromY), fromY, y, false, 1);
-            } else if (y < fromY) {
-                addEdge(new Line(x, y, fromX - x, fromY - y), y, fromY, false, -1);
-            } else {
-                drawHorizontal(y, Math.min(fromX, x), Math.max(fromX, x));
-            }
-        }
-
-        @Override
-        public void quadTo(double controlX, double controlY, double x, double y) {
-            long fromX = currentX;
-            long fromY = currentY;
-            currentX = gridX(x);
-            currentY = gridY(y);
-            long bx = gridX(controlX) - fromX;
-            long by = gridY(controlY) - fromY;
-            long ax = currentX - fromX - 2 * bx;
-            long ay = currentY - fromY - 2 * by;
-            if (ay == 0 && by == 0) {
-                long turnX = turns(ax, bx) ? turn(fromX, ax, bx) : fromX;
-                drawHorizontal(fromY, Math.min(Math.min(fromX, currentX), turnX),
-                        Math.max(Math.max(fromX, currentX), turnX));
-                return;
-            }
-            int slope = Long.signum(by != 0 ? by : ay);
-            Curve start = new Curve(fromX, fromY, ax, ay, bx, by, slope);
-            if (!turns(ay, by)) {
-                addEdge(start, Math.min(fromY, currentY), Math.max(fromY, currentY), false, slope);
-                return;
-            }
-            long turnY = turn(fromY, ay, by);
-            boolean turnsAtBottom = slope > 0;
-            addEdge(start, Math.min(fromY, turnY), Math.max(fromY, turnY), turnsAtBottom, slope);
-            addEdge(new Curve(fromX, fromY, ax, ay, bx, by, -slope),
-                    Math.min(turnY, currentY), Math.max(turnY, currentY), turnsAtBottom, -slope);
-        }
-
-        @Override
-        public void cubicTo(double control1X, double control1Y, double control2X, double control2Y, double x,
-                            double y) {
-            throw new UnsupportedOperationException("Hinted glyphs have no cubic curves");
-        }
-
-        /** Tells whether a coordinate of a curve turns back between its ends. See {@link Curve} for the parameters. */
-        private static boolean turns(long a, long b) {
-            return Long.signum(b) * Long.signum(a + b) < 0;
-        }
-
-        /** Returns the coordinate where a curve turns back, rounded to a whole unit towards its start. */
-        private static long turn(long start, long a, long b) {
-            return start + Long.signum(b) * (b * b / Math.abs(a));
-        }
-
         /**
-         * Adds a part of the outline between two heights.
-         *
-         * <p>Where two parts continue in the same direction, only the lower one changes the winding number at their
-         * common point. A curve that turns back is divided at a height that is not always a whole unit. Both of its
-         * parts include this point, and cancel out there.
+         * Where two parts continue in the same direction, only the lower one changes the winding number at their common
+         * point. Both parts of a curve that turns back include this point, and cancel out there.
          */
-        private void addEdge(Path path, long topY, long bottomY, boolean turnsAtBottom, int winding) {
-            int firstRow = (int) Math.ceilDiv(topY, PIXEL);
+        @Override
+        void addPath(GridPath path, int direction, long fromY, long toY, boolean turnsAtMax) {
+            long bottomY = Math.max(fromY, toY);
+            int firstRow = (int) Math.ceilDiv(Math.min(fromY, toY), PIXEL);
             int lastRow = (int) Math.floorDiv(bottomY, PIXEL);
             if (firstRow > lastRow) {
                 return;
             }
-            crossings += lastRow - firstRow + 1;
-            if (crossings > MAX_CROSSINGS) {
-                throw new IllegalArgumentException("Outline crosses too many rows of pixels");
-            }
-            int endRow = turnsAtBottom ? lastRow + 1 : (int) Math.ceilDiv(bottomY, PIXEL);
-            edges.add(new Edge(firstRow, lastRow, endRow, winding, path));
+            crossings = checkCrossings(crossings + lastRow - firstRow + 1);
+            int endRow = turnsAtMax ? lastRow + 1 : (int) Math.ceilDiv(bottomY, PIXEL);
+            edges.add(new Edge(firstRow, lastRow, endRow, direction, path));
         }
 
-        /** Fills the pixels whose centers are on a horizontal line, including its ends. */
-        private void drawHorizontal(long y, long fromX, long toX) {
-            if (fromX == toX || Math.floorMod(y, PIXEL) != 0) {
+        /** Fills the pixels whose centers are on the line, including its ends. */
+        @Override
+        void addHorizontal(long y, long minX, long maxX) {
+            if (minX == maxX || Math.floorMod(y, PIXEL) != 0) {
                 return; // Points only matter as ends of other lines.
             }
             int rowStart = (int) (y / PIXEL) * width;
-            int first = (int) Math.ceilDiv(fromX, PIXEL);
-            int last = (int) Math.floorDiv(toX, PIXEL);
+            int first = (int) Math.ceilDiv(minX, PIXEL);
+            int last = (int) Math.floorDiv(maxX, PIXEL);
             if (first <= last) {
                 Arrays.fill(coverage, rowStart + first, rowStart + last + 1, (byte) 255);
             }

@@ -2,6 +2,7 @@ package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.HintComparison.Image;
 import com.zergatul.font.ttf.HintComparison.Status;
+import com.zergatul.font.ttf.HintInspector.Pixels;
 import com.zergatul.font.ttf.HintInspector.Subject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,11 +29,11 @@ class HintInspectorComparisonTest {
 
         // One sample at the center of each pixel is the rule for monochrome, apart from drop-out control. If an edge is
         // exactly at the center, FreeType fills the pixel on both sides of a shape. No edge is at any of these sizes.
-        HintComparison single = inspector.compare(new Subject(font, 0, pixelsPerEm, 1, false, 35));
+        HintComparison single = inspector.compare(new Subject(font, 0, pixelsPerEm, 1, Pixels.SAMPLES, 35));
         for (Image image : single.images()) {
             assertEquals(Status.DRAWN, image.status(), image.detail());
         }
-        HintComparison exact = inspector.compare(new Subject(font, 0, pixelsPerEm, 64, false, 35));
+        HintComparison exact = inspector.compare(new Subject(font, 0, pixelsPerEm, 64, Pixels.SAMPLES, 35));
         assertEquals(single.images().get(1).advance(), single.images().get(2).advance());
         assertEquals(single.images().get(1).advance(), single.images().get(3).advance());
         OutlineBounds area = exact.area();
@@ -51,11 +52,29 @@ class HintInspectorComparisonTest {
         ViewerFont font = new ViewerFile(Path.of("test.ttf"), new HintFontBuilder().box(150, 300, 550).build())
                 .openFace(0);
         HintInspector inspector = new HintInspector(HintedRasterizer::find);
-        List<Image> images = inspector.compare(new Subject(font, 0, 10, 1, true, 35)).images();
+        List<Image> images = inspector.compare(new Subject(font, 0, 10, 1, Pixels.MONOCHROME, 35)).images();
         assertEquals(Status.DRAWN, images.get(2).status(), images.get(2).detail());
         assertEquals(0, CoverageDiff.compare(images.get(2).mask(), images.get(1).mask()).differingPixels());
-        Image samples = inspector.compare(new Subject(font, 0, 10, 1, false, 35)).images().get(1);
+        Image samples = inspector.compare(new Subject(font, 0, 10, 1, Pixels.SAMPLES, 35)).images().get(1);
         assertEquals(6, CoverageDiff.compare(images.get(2).mask(), samples.mask()).differingPixels());
+    }
+
+    /** The strokes of a frame are between two centers, so nothing is left of them without drop-out control. */
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 1, 4, 5 })
+    void dropOutControlMatchesFreeType(int scanType) throws FontFormatException {
+        ViewerFont font = new ViewerFile(Path.of("test.ttf"), new HintFontBuilder()
+                // PUSHW[0] 511, SCANCTRL, PUSHB[0] type, SCANTYPE
+                .table("prep", 0xB8, 1, 0xFF, 0x85, 0xB0, scanType, 0x8D)
+                .polygons(new int[] { 3, 7 }, new int[] { 160, 160, 160, 540, 540, 540, 540, 160,
+                        230, 200, 460, 200, 460, 460, 230, 460 }).build()).openFace(0);
+        HintInspector inspector = new HintInspector(HintedRasterizer::find);
+        List<Image> images = inspector.compare(
+                new Subject(font, 0, 10, 1, Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL, 35)).images();
+        assertTrue(images.get(1).detail().contains(", +8 px"), images.get(1).detail());
+        assertEquals(0, CoverageDiff.compare(images.get(2).mask(), images.get(1).mask()).differingPixels());
+        Image plain = inspector.compare(new Subject(font, 0, 10, 1, Pixels.MONOCHROME, 35)).images().get(1);
+        assertEquals(8, CoverageDiff.compare(images.get(2).mask(), plain.mask()).differingPixels());
     }
 
     private static int coverage(Image image, int x, int y) {

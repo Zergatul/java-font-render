@@ -1,6 +1,7 @@
 package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.HintInspector.Inspection;
+import com.zergatul.font.ttf.HintInspector.Pixels;
 import com.zergatul.font.ttf.HintInspector.Subject;
 
 import javax.swing.BorderFactory;
@@ -53,8 +54,12 @@ final class HintPanel extends JPanel {
             1, ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS,
             ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS, this::optionsChanged);
     private final JCheckBox monochrome = Theme.describe(new JCheckBox("Java monochrome"), "Java monochrome",
-            "Draw the hinted Java image with one bit per pixel by the rule of FreeType, but without drop-out control. "
+            "Draw the hinted Java image with one bit per pixel by the rule of FreeType. "
                     + "The number of samples is kept and still applies to the unhinted image.");
+    private final JCheckBox dropOutControl = Theme.describe(new JCheckBox("Drop-out control", true),
+            "Drop-out control", "Preserve thin strokes in the monochrome Java image as the font requests with SCANCTRL "
+                    + "and SCANTYPE. The text below the image tells which rule applies and how many pixels it adds. "
+                    + "This option does not change the FreeType images.");
     private final JComboBox<Integer> interpreter = new JComboBox<>(INTERPRETER_VERSIONS);
     private final ComparisonView comparison = new ComparisonView();
     private final JTabbedPane tabs = new JTabbedPane();
@@ -85,10 +90,16 @@ final class HintPanel extends JPanel {
         Theme.describe(interpreter, "FreeType interpreter", "Version 40 ignores most horizontal hints in grayscale. "
                 + "Version 35 uses traditional grid fitting, as this library always does.");
         interpreter.addActionListener(_ -> optionsChanged());
-        monochrome.addActionListener(_ -> optionsChanged());
+        monochrome.addActionListener(_ -> {
+            dropOutControl.setEnabled(monochrome.isSelected());
+            optionsChanged();
+        });
+        dropOutControl.setEnabled(false);
+        dropOutControl.addActionListener(_ -> optionsChanged());
         JPanel options = new JPanel(new WrapLayout(22, 6));
         options.add(row(new JLabel("Java samples"), samples));
         options.add(monochrome);
+        options.add(dropOutControl);
         options.add(outlineOption("Unhinted outline", "Draw the outline of the font over every image",
                 ComparisonView.UNHINTED, true, comparison::setUnhintedVisible));
         options.add(outlineOption("Hinted outline",
@@ -156,7 +167,7 @@ final class HintPanel extends JPanel {
             samples.setValue(settings.samplesPerAxis());
         }
         inspect(new Subject(font, glyphId, settings.pixelsPerEm(), samples.intValue(),
-                monochrome.isSelected(), interpreterVersion()));
+                hintedPixels(), interpreterVersion()));
     }
 
     /** Ignores the result of the current task and does not start another one. */
@@ -168,7 +179,7 @@ final class HintPanel extends JPanel {
     private void optionsChanged() {
         if (subject != null) {
             inspect(new Subject(subject.font(), subject.glyphId(), subject.pixelsPerEm(),
-                    samples.intValue(), monochrome.isSelected(), interpreterVersion()));
+                    samples.intValue(), hintedPixels(), interpreterVersion()));
         }
     }
 
@@ -195,6 +206,11 @@ final class HintPanel extends JPanel {
                     showText(_ -> "Cannot inspect the glyph: "
                             + (e instanceof OutOfMemoryError ? "there is not enough memory" : e));
                 });
+    }
+
+    private Pixels hintedPixels() {
+        return !monochrome.isSelected() ? Pixels.SAMPLES
+                : dropOutControl.isSelected() ? Pixels.MONOCHROME_WITH_DROP_OUT_CONTROL : Pixels.MONOCHROME;
     }
 
     private int interpreterVersion() {

@@ -5,7 +5,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.zergatul.font.ttf.CompositeGlyphTest.*;
 import static com.zergatul.font.ttf.HintFontBuilder.os2;
@@ -149,6 +153,72 @@ class HintedFaceTest {
             assertEquals(6 * 64, size.glyph(1).advanceWidth());
             assertEquals(2 * 64, size.glyph(2).advanceWidth());
         }
+    }
+
+    /** The last glyph has no program. */
+    @Test
+    void programsSelectDropOutControl() throws FontFormatException {
+        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE, HintAssembler.bytes("PUSHB 1 POP"))
+                .polygon(SQUARE, HintAssembler.bytes("PUSHB 4 SCANTYPE"))
+                .polygon(SQUARE, HintAssembler.bytes("PUSHB 0 SCANCTRL"))
+                .polygon(SQUARE, HintAssembler.bytes("PUSHW 511 SCANCTRL"))
+                .polygon(SQUARE);
+        // Without instructions, it is off. SCANTYPE alone does not turn it on.
+        assertDropOutControls("DISABLED DISABLED DISABLED SIMPLE_WITH_STUBS DISABLED", builder, "", 10);
+        assertDropOutControls("DISABLED DISABLED DISABLED SMART DISABLED", builder, "PUSHB 5 SCANTYPE", 10);
+        String prep = "PUSHW 268 SCANCTRL PUSHB 5 SCANTYPE"; // up to 12 pixels per em
+        assertDropOutControls("SMART SMART_WITH_STUBS DISABLED SMART SMART", builder, prep, 12);
+        assertDropOutControls("DISABLED DISABLED DISABLED SMART DISABLED", builder, prep, 13);
+        // Types without a rule turn it off, but a glyph can still select another one.
+        assertDropOutControls("DISABLED SMART_WITH_STUBS DISABLED DISABLED DISABLED",
+                builder, "PUSHW 511 SCANCTRL PUSHB 2 SCANTYPE", 10);
+        // If the programs of glyphs are disabled, the settings of prep still apply, unless it reverts these as well.
+        assertDropOutControls("SMART SMART SMART SMART SMART", builder, prep + " PUSHB 1 1 INSTCTRL", 10);
+        assertDropOutControls("DISABLED DISABLED DISABLED SIMPLE_WITH_STUBS DISABLED",
+                builder, prep + " PUSHB 2 2 INSTCTRL", 10);
+    }
+
+    @Test
+    void componentsKeepTheirDropOutControl() throws FontFormatException {
+        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE)
+                .polygon(SQUARE, HintAssembler.bytes("PUSHB 4 SCANTYPE"))
+                .composite(1, 0, null).composite(2, 1, HintAssembler.bytes("PUSHB 1 POP"))
+                .composite(2, 1, HintAssembler.bytes("PUSHB 0 SCANTYPE")).composite(0, 4, null);
+        HintedSize size = read(builder.table("prep", HintAssembler.bytes("PUSHW 511 SCANCTRL PUSHB 5 SCANTYPE")))
+                .atSize(10);
+        assertEquals("SMART_WITH_STUBS SMART", dropOutControls(size.glyph(2)));
+        // A program that does not change the settings leaves those of the components.
+        assertEquals("SMART_WITH_STUBS SMART SMART_WITH_STUBS", dropOutControls(size.glyph(3)));
+        assertEquals("SIMPLE_WITH_STUBS SIMPLE_WITH_STUBS SIMPLE_WITH_STUBS", dropOutControls(size.glyph(4)));
+        assertEquals("SMART SIMPLE_WITH_STUBS SIMPLE_WITH_STUBS SIMPLE_WITH_STUBS", dropOutControls(size.glyph(5)));
+    }
+
+    @Test
+    void compositeCanExplicitlyRestoreThePreparedMode() throws FontFormatException {
+        HintFontBuilder builder = new HintFontBuilder().polygon(SQUARE, HintAssembler.bytes("PUSHW 511 SCANCTRL"))
+                .composite(0, 0, HintAssembler.bytes("PUSHB 0 SCANCTRL"))
+                .composite(0, 0, HintAssembler.bytes("PUSHW 2058 SCANCTRL")) // disable only above 10 ppem
+                .composite(0, 0, HintAssembler.bytes("PUSHB 5 SCANTYPE"));
+        HintedFace face = read(builder.table("prep", HintAssembler.bytes("PUSHB 5 SCANTYPE")));
+        assertEquals("DISABLED DISABLED", dropOutControls(face.atSize(10).glyph(1)));
+        assertEquals("SMART SMART", dropOutControls(face.atSize(10).glyph(2)));
+        assertEquals("DISABLED DISABLED", dropOutControls(face.atSize(11).glyph(2)));
+        assertEquals("DISABLED DISABLED", dropOutControls(face.atSize(10).glyph(3)));
+    }
+
+    private static void assertDropOutControls(String expected, HintFontBuilder builder, String prep, int pixelsPerEm)
+            throws FontFormatException {
+        HintedSize size = read(builder.table("prep", HintAssembler.bytes(prep))).atSize(pixelsPerEm);
+        List<String> actual = new ArrayList<>();
+        for (int glyphId = 0; glyphId < 5; glyphId++) {
+            actual.add(dropOutControls(size.glyph(glyphId)));
+        }
+        assertEquals(expected, String.join(" ", actual), prep);
+    }
+
+    private static String dropOutControls(HintedGlyph glyph) {
+        return IntStream.range(0, glyph.contourCount()).mapToObj(contour -> glyph.dropOutControl(contour).name())
+                .collect(Collectors.joining(" "));
     }
 
     // Composite glyphs, at 15 pixels per em if not noted otherwise. The hinted square is 128 0 512 0 512 704 128 704.

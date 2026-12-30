@@ -209,6 +209,15 @@ class HintGraphicsTest {
         assertFalse(glyph("PUSHB 5 SCANTYPE").state().graphics.scanControl); // It does not turn it on.
     }
 
+    @ParameterizedTest
+    @CsvSource({ "0, SIMPLE_WITH_STUBS", "1, SIMPLE", "2, DISABLED", "3, DISABLED", "4, SMART_WITH_STUBS", "5, SMART",
+            "6, DISABLED", "7, DISABLED", "8, DISABLED", "261, DISABLED" })
+    void selectsDropOutControl(int type, DropOutControl expected) throws FontFormatException {
+        String program = "PUSHW " + type + " SCANTYPE PUSHW ";
+        assertEquals(expected, DropOutControl.of(glyph(program + "511 SCANCTRL").state().graphics));
+        assertEquals(DropOutControl.DISABLED, DropOutControl.of(glyph(program + "0 SCANCTRL").state().graphics));
+    }
+
     @Test
     void obsoleteInstructionsOnlyPop() throws FontFormatException {
         assertStack("1", "PUSHB 1 2 3 SANGW AA");

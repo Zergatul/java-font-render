@@ -478,6 +478,7 @@ final class HintInterpreter {
                 int type = pop();
                 if (type >= 0) { // FreeType ignores others too.
                     graphics.scanType = type & 0xFFFF;
+                    graphics.scanModeSet = true;
                 }
             }
             case INSTCTRL -> {
@@ -747,14 +748,14 @@ final class HintInterpreter {
         int threshold = value & 0xFF;
         if (threshold == 0 || threshold == 0xFF) {
             graphics.scanControl = threshold != 0;
+            graphics.scanModeSet = true;
             return;
         }
         checkSize();
-        if ((value & 0x100) != 0 && state.pixelsPerEm <= threshold) {
-            graphics.scanControl = true;
-        }
-        if ((value & 0x800) != 0 && state.pixelsPerEm > threshold) {
-            graphics.scanControl = false;
+        boolean withinThreshold = state.pixelsPerEm <= threshold;
+        if ((value & (withinThreshold ? 0x100 : 0x800)) != 0) {
+            graphics.scanControl = withinThreshold;
+            graphics.scanModeSet = true;
         }
     }
 
