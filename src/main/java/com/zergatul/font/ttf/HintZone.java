@@ -14,6 +14,11 @@ final class HintZone {
     /** Point numbers have 16 bits. */
     static final int MAX_POINTS = 0xFFFF;
 
+    /** Number of points after those of the outline that stand for the metrics of a glyph. */
+    static final int PHANTOM_POINTS = 4;
+
+    private static final int[] NO_CONTOURS = {};
+
     /** Flags of {@link #touched}. A program that moves a point along an axis touches it there, even by 0. */
     static final int TOUCHED_X = 1;
     static final int TOUCHED_Y = 2;
@@ -32,8 +37,10 @@ final class HintZone {
     final int[] currentY;
     final byte[] touched;
 
+    private final int[] contourEnds; // last point of each contour, in increasing order
+
     private HintZone(int[] unscaledX, int[] unscaledY, int scale, int[] originalX, int[] originalY, int[] currentX,
-                     int[] currentY, byte[] touched) {
+                     int[] currentY, byte[] touched, int[] contourEnds) {
         this.unscaledX = unscaledX;
         this.unscaledY = unscaledY;
         this.scale = scale;
@@ -42,17 +49,62 @@ final class HintZone {
         this.currentX = currentX;
         this.currentY = currentY;
         this.touched = touched;
+        this.contourEnds = contourEnds;
     }
 
     /** Returns a zone for temporary points, which are all at the origin. */
     static HintZone twilight(int count) {
         return new HintZone(new int[0], new int[0], Fixed.ONE,
-                new int[count], new int[count], new int[count], new int[count], new byte[count]);
+                new int[count], new int[count], new int[count], new int[count], new byte[count], NO_CONTOURS);
     }
 
     /**
-     * Returns points that no program has moved or touched yet. They are also their own unscaled positions, as for the
-     * instructions of a composite glyph, which refer to components that are already hinted.
+     * Returns the points of a glyph for its program. As in FreeType, the current positions of the phantom points are
+     * already rounded to whole pixels, horizontally for the first two and vertically for the others. Their original
+     * positions are not, and none of the points is touched.
+     *
+     * <p>The instructions of a composite glyph refer to components that are already scaled and hinted. For them, the
+     * scale is {@link Fixed#ONE}, and all coordinates are 26.6 numbers of pixels. The contours are those of all
+     * components, whose points are numbered consecutively.
+     *
+     * @param scale       26.6 units per font unit as a 16.16 fixed-point number, see {@link HintState#scale}
+     * @param contourEnds number of the last point of each contour. Every contour has at least one point.
+     * @param coordinates x and y of each point in turn, not rounded. The last {@value #PHANTOM_POINTS} are the phantom
+     *                    points, which do not belong to any contour: the origin, the advance width, and their vertical
+     *                    counterparts at the top and bottom.
+     * @throws IllegalArgumentException if the contours do not consist of exactly the other points, or if there are more
+     *                                  than {@value #MAX_POINTS} points including the phantom points
+     */
+    static HintZone glyph(int scale, int[] contourEnds, int... coordinates) {
+        HintZone zone = create(scale, contourEnds.clone(), coordinates);
+        int count = zone.count() - PHANTOM_POINTS;
+        int start = 0;
+        for (int end : zone.contourEnds) {
+            if (end < start || end >= count) {
+                throw new IllegalArgumentException("A contour that starts at point " + start + " cannot end at point "
+                        + end + ", the outline has " + Math.max(count, 0) + " points");
+            }
+            start = end + 1;
+        }
+        if (start != count) {
+            throw new IllegalArgumentException("The contours have " + start + " points, but the glyph has "
+                    + zone.count() + " including " + PHANTOM_POINTS + " phantom points");
+        }
+        for (int i = 0; i < 2; i++) {
+            zone.currentX[count + i] = roundPhantom(zone.currentX[count + i]);
+            zone.currentY[count + 2 + i] = roundPhantom(zone.currentY[count + 2 + i]);
+        }
+        return zone;
+    }
+
+    /** Unlike the rounding of programs, ties always go up. */
+    private static int roundPhantom(int coordinate) {
+        return F26Dot6.floor(coordinate + F26Dot6.ONE / 2);
+    }
+
+    /**
+     * Returns points without contours that no program has moved or touched yet. They are also their own unscaled
+     * positions. Use {@link #glyph} for a glyph of a font.
      *
      * @param coordinates x and y of each point in turn, as 26.6 numbers
      */
@@ -61,12 +113,17 @@ final class HintZone {
     }
 
     /**
-     * Returns points in font units after scaling them, which no program has moved or touched yet.
+     * Returns points without contours in font units after scaling them, which no program has moved or touched yet. Use
+     * {@link #glyph} for a glyph of a font.
      *
      * @param scale       26.6 units per font unit as a 16.16 fixed-point number, see {@link HintState#scale}
      * @param coordinates x and y of each point in turn
      */
     static HintZone scaled(int scale, int... coordinates) {
+        return create(scale, NO_CONTOURS, coordinates);
+    }
+
+    private static HintZone create(int scale, int[] contourEnds, int[] coordinates) {
         int count = coordinates.length / 2;
         if (coordinates.length % 2 != 0) {
             throw new IllegalArgumentException("The last point has no y coordinate");
@@ -84,14 +141,34 @@ final class HintZone {
             x[i] = F26Dot6.scale(unscaledX[i], scale);
             y[i] = F26Dot6.scale(unscaledY[i], scale);
         }
-        return new HintZone(unscaledX, unscaledY, scale, x, y, x.clone(), y.clone(), new byte[count]);
+        return new HintZone(unscaledX, unscaledY, scale, x, y, x.clone(), y.clone(), new byte[count],
+                contourEnds);
     }
 
     int count() {
         return currentX.length;
     }
 
-    /** Returns a copy that a program can modify. It shares the unscaled positions, which never change. */
+    int contourCount() {
+        return contourEnds.length;
+    }
+
+    /** Returns the first point of a contour. If this is the number of contours, it is the first phantom point. */
+    int contourStart(int contour) {
+        return contour == 0 ? 0 : contourEnds[contour - 1] + 1;
+    }
+
+    /** Returns the last point of a contour. */
+    int contourEnd(int contour) {
+        return contourEnds[contour];
+    }
+
+    /** Returns the number of points that belong to contours. They precede all others, such as phantom points. */
+    int outlineCount() {
+        return contourStart(contourCount());
+    }
+
+    /** Returns a copy that a program can modify. It shares the unscaled positions and contours, which never change. */
     HintZone copy() {
         return copy(count());
     }
@@ -100,7 +177,7 @@ final class HintZone {
     HintZone copy(int count) {
         return new HintZone(unscaledX, unscaledY, scale, Arrays.copyOf(originalX, count),
                 Arrays.copyOf(originalY, count), Arrays.copyOf(currentX, count), Arrays.copyOf(currentY, count),
-                Arrays.copyOf(touched, count));
+                Arrays.copyOf(touched, count), contourEnds);
     }
 
     /** Makes the current position of a point also its original one. */

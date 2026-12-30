@@ -3,7 +3,7 @@ package com.zergatul.font.ttf;
 import java.util.Arrays;
 
 /**
- * Executes TrueType instructions for calculations, control flow, functions, the graphics state and some of those that
+ * Executes TrueType instructions for calculations, control flow, functions, the graphics state and most of those that
  * measure and move points. Rendering does not use it yet.
  *
  * <p>It behaves like version 35 of the interpreter in FreeType for monochrome glyphs ({@code FT_LOAD_TARGET_MONO}) with
@@ -22,8 +22,8 @@ import java.util.Arrays;
  * </ul>
  *
  * <p>The remaining instructions for points and {@code DEBUG} are not supported: {@code ISECT}, {@code ALIGNPTS},
- * {@code SHP}, {@code SHC}, {@code SHZ}, {@code IUP}, {@code FLIPPT}, {@code FLIPRGON} and {@code FLIPRGOFF}. They are
- * an error when they are executed, but not if they are skipped.
+ * {@code FLIPPT}, {@code FLIPRGON} and {@code FLIPRGOFF}. They are an error when they are executed, but not if they are
+ * skipped.
  *
  * <p>Too few operands and out-of-range indices are errors. Branches are checked as they are traversed, without a
  * separate validation pass over unreachable code.
@@ -36,8 +36,8 @@ final class HintInterpreter {
     /**
      * Maximum amount of work for a program. Every instruction counts, whether it is executed or skipped as a part of a
      * condition or definition, including those of functions each time they are called. So do the pushed values, the
-     * elements that {@code MINDEX} moves and the points of instructions that use {@code SLOOP}. This limits loops of
-     * any kind.
+     * elements that {@code MINDEX} moves, the points of instructions that use {@code SLOOP}, and all points of the
+     * contours or zones that {@code IUP}, {@code SHC} and {@code SHZ} go through. This limits loops of any kind.
      */
     static final int MAX_STEPS = 1 << 22;
 
@@ -91,6 +91,10 @@ final class HintInterpreter {
     private static final int FDEF = 0x2C;
     private static final int ENDF = 0x2D;
     private static final int MDAP = 0x2E;
+    private static final int IUP = 0x30;
+    private static final int SHP = 0x32;
+    private static final int SHC = 0x34;
+    private static final int SHZ = 0x36;
     private static final int SHPIX = 0x38;
     private static final int IP = 0x39;
     private static final int MSIRP = 0x3A;
@@ -188,6 +192,13 @@ final class HintInterpreter {
      */
     record Result(HintState state, HintZone points, int[] stack, int steps) {}
 
+    /**
+     * How far {@code SHP}, {@code SHC} and {@code SHZ} move points.
+     *
+     * @param reference number of the reference point if it is in the zone of these points, or else -1
+     */
+    private record Shift(int x, int y, int reference) {}
+
     /** A function or an instruction of the font that is being executed, or the program itself if there is no caller. */
     private static final class Frame {
 
@@ -257,8 +268,7 @@ final class HintInterpreter {
      * Runs the program of a glyph like {@link #run}, but with its points. They are copied, so the same ones can be used
      * again. The twilight zone of every glyph starts as {@code prep} has left it.
      *
-     * @param points all points that the program can refer to. For a glyph of a font, this includes its four phantom
-     *               points, which are the last ones.
+     * @param points all points that the program can refer to, see {@link HintZone#glyph} for those of a font
      */
     static Result runGlyph(HintProgram program, HintState state, HintZone points) throws FontFormatException {
         return new HintInterpreter(Kind.GLYPH, program, state, points).run();
@@ -416,12 +426,16 @@ final class HintInterpreter {
             case MDAP, MDAP + 1 -> movePoint(code.opcode() == MDAP + 1);
             case MIAP, MIAP + 1 -> movePointToControlValue(code.opcode() == MIAP + 1);
             case MSIRP, MSIRP + 1 -> movePointFromReference(code.opcode() == MSIRP + 1);
+            case SHP, SHP + 1 -> shiftPointsByReference();
+            case SHC, SHC + 1 -> shiftContour();
+            case SHZ, SHZ + 1 -> shiftZone();
             case SHPIX -> shiftPoints();
             case DELTAP1 -> adjustPoints(0);
             case DELTAP2 -> adjustPoints(16);
             case DELTAP3 -> adjustPoints(32);
             case ALIGNRP -> alignPoints();
             case IP -> interpolatePoints();
+            case IUP, IUP + 1 -> interpolateUntouchedPoints(code.opcode() == IUP + 1);
             case UTP -> untouch();
 
             case MPPEM, MPS -> {
@@ -761,12 +775,18 @@ final class HintInterpreter {
 
     /** Returns the zone for changing it. */
     private HintZone checkMovablePoint(int zoneNumber, int point) throws FontFormatException {
-        HintZone zone = checkPoint(zoneNumber, point);
-        if (zone == state.twilight) {
-            twilight = zone.copy();
-            return twilight;
+        checkPoint(zoneNumber, point);
+        return movableZone(zoneNumber);
+    }
+
+    private HintZone movableZone(int zoneNumber) {
+        if (zoneNumber != 0) {
+            return points;
         }
-        return zone;
+        if (twilight == state.twilight) {
+            twilight = twilight.copy();
+        }
+        return twilight;
     }
 
     /** Returns the current coordinate of a point along the projection vector. */
@@ -975,9 +995,76 @@ final class HintInterpreter {
         int y = graphics.freedom.multiplyY(distance);
         for (int i = takeLoop(); i > 0; i--) {
             int point = popPoint();
-            HintZone zone = checkMovablePoint(graphics.zp2, point);
-            zone.currentX[point] += x;
-            zone.currentY[point] += y;
+            shift(checkMovablePoint(graphics.zp2, point), point, x, y, true);
+        }
+    }
+
+    /** Moves points as far as a reference point has moved. Unlike for contours and zones, it can be one of them. */
+    private void shiftPointsByReference() throws FontFormatException {
+        int loop = takeLoop();
+        Shift shift = measureShift(); // also if there is nothing to move
+        for (int i = 0; i < loop; i++) {
+            int point = popPoint();
+            shift(checkMovablePoint(graphics.zp2, point), point, shift.x, shift.y, true);
+        }
+    }
+
+    /** Moves all points of a contour. As in FreeType, the whole twilight zone counts as a contour with the number 0. */
+    private void shiftContour() throws FontFormatException {
+        checkPoints();
+        int contour = pop() & 0xFFFF;
+        boolean isTwilight = graphics.zp2 == 0;
+        int contourCount = isTwilight ? 1 : points.contourCount();
+        if (contour >= contourCount) {
+            throw error("contour " + contour + " does not exist, the " + (isTwilight ? "twilight zone" : "glyph")
+                    + " has " + contourCount + (contourCount == 1 ? " contour" : " contours"));
+        }
+        if (isTwilight) {
+            shiftRange(0, twilight.count(), true);
+        } else {
+            shiftRange(points.contourStart(contour), points.contourStart(contour + 1), true);
+        }
+    }
+
+    /**
+     * Moves all points of a zone without touching them, except for phantom points. As in FreeType, this is the zone of
+     * {@code zp2} like for the other instructions, and the operand only has to be a valid zone.
+     */
+    private void shiftZone() throws FontFormatException {
+        popZone();
+        shiftRange(0, graphics.zp2 == 0 ? twilight.count() : points.outlineCount(), false);
+    }
+
+    /** Applies the reference point's displacement to [start, end), skipping the reference point itself. */
+    private void shiftRange(int start, int end, boolean touches) throws FontFormatException {
+        Shift shift = measureShift();
+        use(end - start);
+        HintZone zone = movableZone(graphics.zp2);
+        for (int point = start; point < end; point++) {
+            if (point != shift.reference) {
+                shift(zone, point, shift.x, shift.y, touches);
+            }
+        }
+    }
+
+    /** Measures the movement of the reference point that the lowest bit of the opcode selects. */
+    private Shift measureShift() throws FontFormatException {
+        boolean isFirst = (frame.code.opcode() & 1) != 0;
+        int zoneNumber = isFirst ? graphics.zp0 : graphics.zp1;
+        int point = isFirst ? graphics.rp1 : graphics.rp2;
+        HintZone zone = checkPoint(zoneNumber, point);
+        int distance = graphics.projection.project(zone.currentX[point] - zone.originalX[point],
+                zone.currentY[point] - zone.originalY[point]);
+        HintMovement movement = movement();
+        return new Shift(F26Dot6.scale(distance, movement.shiftX()), F26Dot6.scale(distance, movement.shiftY()),
+                zoneNumber == graphics.zp2 ? point : -1);
+    }
+
+    /** Touches a point in the directions of the freedom vector alone, even if it does not move. */
+    private void shift(HintZone zone, int point, int x, int y, boolean touches) {
+        zone.currentX[point] += x;
+        zone.currentY[point] += y;
+        if (touches) {
             zone.touched[point] |= (byte) freedomFlags();
         }
     }
@@ -1031,6 +1118,12 @@ final class HintInterpreter {
             } // Otherwise, FreeType does not convert an unscaled distance, although it is used as a scaled one.
             move(zone, point, distance - measure(zone, point, baseZone, base));
         }
+    }
+
+    /** Applies to the glyph, whatever the zone pointers are. Without contours, such as in prep, nothing happens. */
+    private void interpolateUntouchedPoints(boolean isHorizontal) throws FontFormatException {
+        use(points.outlineCount());
+        HintInterpolation.run(points, isHorizontal);
     }
 
     private void untouch() throws FontFormatException {

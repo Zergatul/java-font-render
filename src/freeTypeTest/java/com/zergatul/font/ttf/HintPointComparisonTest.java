@@ -7,9 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -17,19 +15,13 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Compares the coordinates and flags of all points after a program with those in FreeType, without rendering them. */
 class HintPointComparisonTest {
 
-    /** Points in font units. Their glyphs have an advance width of 600 and are 1000 units high. */
     private static final int[] OUTLINE = { 0, 0, 331, -57, 502, 203, 409, 411, 95, 699, 33, 333 };
-    private static final int[] PHANTOM_POINTS = { 0, 0, 600, 0, 0, 800, 0, -200 };
     private static final int POINTS = OUTLINE.length / 2;
-    private static final int TWILIGHT_POINTS = 3; // that are compared
-
-    private static final int[] CONTROL_VALUES = { 203, 57, 700, -57, 5, 333, -699, 90 };
-    private static final int[] SIZES = { 11, 16, 37 };
-
-    /** Changes that remain for glyphs. The points of the twilight zone are not at round positions. */
-    private static final String PREP = """
-            PUSHB 0 SZPS PUSHB 0 2 MIAP[0] SVTCA[0] PUSHB 1 1 MIAP[1] PUSHW 300 401 SFVFS PUSHB 2 5 MIAP[1]
-            PUSHB 0 SRP0 PUSHB 2 77 MSIRP""";
+    private static final HintProgramComparison GLYPH =
+            new HintProgramComparison(false, 0, new int[] { POINTS - 1 }, OUTLINE);
+    private static final int[] CONTROL_VALUES = HintProgramComparison.CONTROL_VALUES;
+    private static final int TWILIGHT_POINTS = HintProgramComparison.TWILIGHT_POINTS;
+    private static final String PREP = HintProgramComparison.PREP;
 
     @Test
     void movesPointsToAbsolutePositions() throws IOException {
@@ -51,7 +43,7 @@ class HintPointComparisonTest {
                 }
             }
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** At one of these values, the difference is the same as the cut-in. */
@@ -61,7 +53,7 @@ class HintPointComparisonTest {
         for (int cutIn = 0; cutIn < 256; cutIn++) {
             programs.add("ROFF SVTCA[0] PUSHB " + cutIn + " SCVTCI PUSHB 1 1 MIAP[1] PUSHB 2 7 MIAP[1]");
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** The cosine of the vectors is close to 1/16 or 1, where the behavior changes. */
@@ -88,7 +80,7 @@ class HintPointComparisonTest {
             }
         }
         programs.replaceAll(program -> program.replace("PUSHB 3 SHPIX", "PUSHB 3 PUSHW 30000 SHPIX"));
-        compare("", programs);
+        GLYPH.compare("", programs);
     }
 
     @Test
@@ -113,7 +105,7 @@ class HintPointComparisonTest {
                     + " PUSHB 1 100 SHPIX PUSHB 0 1 " + line + " SFVTPV PUSHB 1 SZPS PUSHB 1 30 SCFS"
                     + " PUSHB 2 1 GC[1] SCFS");
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     @Test
@@ -128,7 +120,7 @@ class HintPointComparisonTest {
                 programs.add(start + " PUSHB 1 SRP1 PUSHB 200 SRP2 PUSHB 0 IP"); // This point does not exist.
             }
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** Every variant of both instructions, for all zones of the two points. */
@@ -150,7 +142,7 @@ class HintPointComparisonTest {
                 }
             }
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** The distance of points 1 and 2 is 260 units vertically, and 203 is one of the control values. */
@@ -167,7 +159,7 @@ class HintPointComparisonTest {
                 programs.add(program + " SSWCI PUSHW -200 SSW FLIPOFF " + use);
             }
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** Point 2 is the rightmost one, so distances from it are negative. Those from point 0 are positive. */
@@ -189,7 +181,7 @@ class HintPointComparisonTest {
                 }
             }
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
     /** Glyphs start with the limits that {@code prep} has set. */
@@ -203,10 +195,10 @@ class HintPointComparisonTest {
             }
         }
         String limits = " PUSHB 150 SMD PUSHB 40 SCVTCI PUSHW 333 SSW PUSHB 30 SSWCI FLIPOFF";
-        compare(PREP + limits, programs);
-        compare(PREP + limits + " PUSHB 2 2 INSTCTRL", programs); // defaults for glyphs
+        GLYPH.compare(PREP + limits, programs);
+        GLYPH.compare(PREP + limits + " PUSHB 2 2 INSTCTRL", programs); // defaults for glyphs
         // Relative movements of prep itself
-        compare(PREP + limits + " SVTCA[0] PUSHB 0 SRP0 PUSHB 1 3 MIRP[11101] PUSHB 2 MDRP[01110]", programs);
+        GLYPH.compare(PREP + limits + " SVTCA[0] PUSHB 0 SRP0 PUSHB 1 3 MIRP[11101] PUSHB 2 MDRP[01110]", programs);
     }
 
     /** The same programs in every run. Points have valid numbers, and there is no limit for their positions. */
@@ -222,10 +214,10 @@ class HintPointComparisonTest {
             }
             programs.add(program.toString());
         }
-        compare(PREP, programs);
+        GLYPH.compare(PREP, programs);
     }
 
-    private static String randomInstruction(Random random) {
+    static String randomInstruction(Random random) {
         int bit = random.nextInt(2);
         int point = random.nextInt(TWILIGHT_POINTS); // exists in both zones
         int other = random.nextInt(TWILIGHT_POINTS);
@@ -281,13 +273,7 @@ class HintPointComparisonTest {
             "PUSHB 1 8 MIRP", "PUSHW 1 -2 MIRP",
     })
     void rejectsTheSamePrograms(String program) throws IOException {
-        byte[] file = font("", List.of(program), HintFontBuilder.LIMITS);
-        HintState size = prepare(file).atSize(11);
-        assertThrows(FontFormatException.class,
-                () -> HintInterpreter.runGlyph(HintAssembler.program(program), size, points(size)));
-        try (FreeTypePoints freeType = new FreeTypePoints(file)) {
-            assertTrue(freeType.load(0, 11).isEmpty());
-        }
+        GLYPH.assertRejected(program);
     }
 
     /** The glyph has 10 points and there are 8 control values. */
@@ -299,8 +285,8 @@ class HintPointComparisonTest {
         int[] numbers = { prepCount - 1, prepCount, glyphCount - 1, glyphCount };
         for (int i = 0; i < numbers.length; i++) {
             String program = "PUSHB 0 SZPS PUSHB " + numbers[i] + " MDAP";
-            byte[] file = i < 2 ? font(program, List.of(""), limits) : font("", List.of(program), limits);
-            HintFont font = prepare(file);
+            byte[] file = i < 2 ? GLYPH.font(program, List.of(""), limits) : GLYPH.font("", List.of(program), limits);
+            HintFont font = HintProgramComparison.prepare(file);
             boolean works = i % 2 == 0;
             try (FreeTypePoints freeType = new FreeTypePoints(file)) {
                 assertEquals(works, freeType.load(0, 16).isPresent(), program);
@@ -309,95 +295,14 @@ class HintPointComparisonTest {
                 HintState size = font.atSize(16);
                 assertEquals(prepCount, size.twilight.count());
                 assertEquals(glyphCount, HintInterpreter.runGlyph(
-                        HintAssembler.program(i < 2 ? "" : program), size, points(size)).state().twilight.count());
+                        HintAssembler.program(i < 2 ? "" : program), size, GLYPH.points(size))
+                        .state().twilight.count());
             } else {
                 assertThrows(FontFormatException.class, () -> {
                     HintState size = font.atSize(16);
-                    HintInterpreter.runGlyph(HintAssembler.program(program), size, points(size));
+                    HintInterpreter.runGlyph(HintAssembler.program(program), size, GLYPH.points(size));
                 }, program);
             }
         }
-    }
-
-    /** Compares the points of the glyph after each program, and then those of the twilight zone. */
-    private static void compare(String prep, List<String> programs) throws IOException {
-        byte[] file = font(prep, programs, HintFontBuilder.LIMITS);
-        HintFont font = prepare(file);
-        try (FreeTypePoints freeType = new FreeTypePoints(file)) {
-            for (int ppem : SIZES) {
-                HintState size = font.atSize(ppem);
-                HintZone points = points(size);
-                for (int i = 0; i < programs.size(); i++) {
-                    String name = ppem + " ppem: " + programs.get(i);
-                    HintInterpreter.Result result =
-                            HintInterpreter.runGlyph(HintAssembler.program(programs.get(i)), size, points);
-                    int origin = result.points().currentX[POINTS];
-                    Optional<FreeTypePoints.Outline> glyph = freeType.load(2 * i, ppem);
-                    assertTrue(glyph.isPresent(), name);
-                    assertArrayEquals(glyph.get().coordinates(),
-                            expected(Arrays.copyOf(result.points().current(), 2 * POINTS), origin), name);
-                    assertArrayEquals(glyph.get().touched(), Arrays.copyOf(result.points().touched, POINTS), name);
-
-                    int[] twilight = new int[2 * POINTS];
-                    System.arraycopy(result.state().twilight.current(), 0, twilight, 0, 2 * TWILIGHT_POINTS);
-                    System.arraycopy(result.state().twilight.original(), 0, twilight, POINTS, 2 * TWILIGHT_POINTS);
-                    assertArrayEquals(freeType.load(2 * i + 1, ppem).orElseThrow().coordinates(),
-                            expected(twilight, origin), name + " (twilight zone)");
-                }
-            }
-        }
-    }
-
-    /** FreeType moves the first phantom point to the origin afterwards. */
-    private static int[] expected(int[] coordinates, int origin) {
-        for (int i = 0; i < coordinates.length; i += 2) {
-            coordinates[i] -= origin;
-        }
-        return coordinates;
-    }
-
-    /** Scales the points of the glyph. As in FreeType, the phantom points are already rounded for the program. */
-    private static HintZone points(HintState size) {
-        int[] coordinates = Arrays.copyOf(OUTLINE, OUTLINE.length + PHANTOM_POINTS.length);
-        System.arraycopy(PHANTOM_POINTS, 0, coordinates, OUTLINE.length, PHANTOM_POINTS.length);
-        HintZone points = HintZone.scaled(size.scale, coordinates);
-        for (int i = 0; i < 2; i++) {
-            points.currentX[POINTS + i] = F26Dot6.floor(points.currentX[POINTS + i] + 32);
-            points.currentY[POINTS + 2 + i] = F26Dot6.floor(points.currentY[POINTS + 2 + i] + 32);
-        }
-        return points;
-    }
-
-    /**
-     * Builds a font with two glyphs for each program. The second one continues by copying the current positions of the
-     * temporary points to its first points, and the original ones to the others.
-     */
-    private static byte[] font(String prep, List<String> programs, int[] limits) {
-        StringBuilder copy = new StringBuilder();
-        for (int axis = 0; axis < 2; axis++) {
-            copy.append(" SVTCA[").append(axis).append("]");
-            for (int point = 0; point < POINTS; point++) {
-                copy.append(" PUSHB ").append(point).append(" ").append(point % TWILIGHT_POINTS)
-                        .append(" 0 SZP2 GC[").append(point / TWILIGHT_POINTS).append("] PUSHB 1 SZP2 SCFS");
-            }
-        }
-        int[] cvt = new int[2 * CONTROL_VALUES.length];
-        for (int i = 0; i < CONTROL_VALUES.length; i++) {
-            cvt[2 * i] = CONTROL_VALUES[i] >> 8;
-            cvt[2 * i + 1] = CONTROL_VALUES[i];
-        }
-        // The first instruction makes sure that there is always a program. Without fpgm and prep, glyphs in FreeType
-        // 2.14.3 start with 0 for the cut-in and similar values instead of the defaults in the specification.
-        HintFontBuilder builder = new HintFontBuilder()
-                .table("prep", HintAssembler.bytes("SVTCA[1] " + prep)).table("cvt ", cvt);
-        for (String program : programs) {
-            builder.polygon(OUTLINE, HintAssembler.bytes("SVTCA[1] " + program));
-            builder.polygon(OUTLINE, HintAssembler.bytes("SVTCA[1] " + program + copy));
-        }
-        return builder.limits(limits).build();
-    }
-
-    private static HintFont prepare(byte[] file) throws FontFormatException {
-        return HintFont.prepare(TrueTypeHints.open(new FontFile(new FontReader(file)).directory(0)));
     }
 }

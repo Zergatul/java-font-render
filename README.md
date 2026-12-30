@@ -1293,7 +1293,7 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 
 ### Executing instructions
 
-`HintInterpreter` can run most `prep` programs and some glyph programs independently of rendering. Many glyph programs still need unsupported point instructions. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
+`HintInterpreter` can run most `prep` programs and many glyph programs independently of rendering. Some glyph programs still need unsupported point instructions. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
 
 - all pushes, and the instructions that manipulate the stack
 - comparisons, logic and signed 26.6 arithmetic
@@ -1304,8 +1304,9 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 - `MPPEM`, `MPS`, `GETINFO`, `SCANCTRL`, `SCANTYPE` and `INSTCTRL`
 - measuring points of the glyph and the twilight zone (`GC`, `MD`)
 - moving them to absolute positions (`MDAP`, `MIAP`, `SCFS`), relative to other points (`MDRP`, `MIRP`, `MSIRP`, `ALIGNRP`, `IP`) or by a distance (`SHPIX`, `DELTAP1` to `DELTAP3`), and `UTP`
+- moving points, contours or zones as far as a reference point has moved (`SHP`, `SHC`, `SHZ`), and interpolating all untouched points of the outline (`IUP`)
 
-`SHP`, `SHC`, `SHZ`, `IUP`, `ISECT`, `ALIGNPTS`, `FLIPPT`, `FLIPRGON`, `FLIPRGOFF` and `DEBUG` are not supported. Executing one of them produces an error that names it. Skipping one is allowed.
+`ISECT`, `ALIGNPTS`, `FLIPPT`, `FLIPRGON`, `FLIPRGOFF` and `DEBUG` are not supported. Executing one of them produces an error that names it. Skipping one is allowed.
 
 `HintFont` runs the font program once and the control value program for each requested size.
 
@@ -1327,7 +1328,7 @@ if (!size.skipsGlyphs()) {
 - Values have 32 bits, are signed in comparisons, and wrap on overflow. `DIV` truncates. `MUL` and the scale round to the nearest number, with ties away from zero as in FreeType. Negative distances are rounded like positive ones, so rounding down is towards zero.
 - Errors include the program, byte offset and instruction. They cover stack underflow, invalid indices, zones and arguments, and running out of code while looking for a matching `ELSE` or `EIF`. There is no separate check for balanced branches. Jumps must stay within the current program or function, but can land inside the data of a push.
 - Some fonts exceed their declared limits. The interpreter allows at least 64 functions and adds 50% or 128 elements to the declared stack size, whichever adds more. The storage area and the number of defined instructions have exactly the declared limits.
-- A program can have up to 32 nested calls and 4,194,304 steps. Each instruction is a step, whether executed or skipped, and so are pushed values, the elements that `MINDEX` moves and the points of instructions that use `SLOOP`. This also stops endless loops and huge counts of `LOOPCALL`. `cvt` can have up to 65,536 values.
+- A program can have up to 32 nested calls and 4,194,304 steps. Each instruction is a step, whether executed or skipped, and so are pushed values, the elements that `MINDEX` moves, the points of instructions that use `SLOOP`, and all points of the contours or zones that `IUP`, `SHC` and `SHZ` go through. This also stops endless loops and huge counts of `LOOPCALL`. `cvt` can have up to 65,536 values.
 
 `HintZone` stores point coordinates as 26.6 numbers. This example starts with the points (0, 0) and (100, 40) and rounds the second point's x coordinate to the nearest pixel. `HintAssembler` is one of the test fixtures.
 
@@ -1340,9 +1341,12 @@ result.points().touched[1];         // TOUCHED_X
 result.state().twilight.current();  // temporary points
 ```
 
-- The interpreter copies the input points so callers can reuse them. A glyph can have up to 65,535 points. When working with real glyphs, callers currently have to append the four phantom points and round their current positions themselves.
+- The interpreter copies the input points so callers can reuse them. A zone can have up to 65,535 points. `HintZone.of` and `HintZone.scaled` create points without contours, for which `IUP` does nothing.
 - `HintZone.scaled` accepts font units and a scale. For glyph points, `MD`, `IP` and `MDRP` measure original distances before scaling. `MIRP` and measurements involving the twilight zone use scaled positions. With `HintZone.of`, the unscaled and scaled positions are identical, as for composite glyph instructions.
-- Points move along the freedom vector to reach the requested distance along the projection vector. If the absolute value of the cosine of the angle between these vectors is below 1/16, the interpreter leaves the points untouched. `SHPIX` ignores the projection vector.
+- `SHP`, `SHC` and `SHZ` shift points in the zone selected by `zp2`. Variant 0 uses reference point `rp2` in the zone selected by `zp1`. Variant 1 uses `rp1` in the zone selected by `zp0`. Each instruction measures the reference point's displacement along the projection vector and shifts the target points along the freedom vector. `SHC` and `SHZ` skip the reference point itself. `SHP` can shift it again.
+- `SHZ` does not touch points and never moves phantom points of the glyph. As in FreeType, its operand has to be 0 or 1, but does not select the zone. The twilight zone has a single contour with the number 0 for `SHC`, which contains all of its points.
+- `IUP` works on each glyph contour independently, regardless of the zone pointers. It interpolates untouched points between the original positions of two touched points along the selected axis. Points outside that interval follow the nearer endpoint. One touched point shifts the rest of its contour by the same amount. A contour with no touched points stays in place. Phantom points do not belong to any contour.
+- Points move along the freedom vector to reach the requested distance along the projection vector. If the absolute value of the cosine of the angle between these vectors is below 1/16, the displacement is zero. `SHP` and `SHC` still set touch flags for each nonzero component of the freedom vector. `SHPIX` ignores the projection vector.
 - `prep` starts with all points of the twilight zone at the origin. Every glyph starts with the zone after `prep`, and its changes are only visible in its result. In FreeType, they remain for the next glyph.
 - `MDRP` moves a point relative to the reference point `rp0` using their original distance along the dual projection vector. `MIRP` takes the distance from the control value table. With auto flip enabled, the interpreter gives it the sign of the original distance.
 - Both instructions support all 32 variants. They can substitute the font's preferred stem width for nearby distances, round the distance, enforce a minimum distance and make the moved point the next reference.
@@ -1350,6 +1354,24 @@ result.state().twilight.current();  // temporary points
 - `MIAP`, `MSIRP` and `MIRP` create points in the twilight zone, whose original positions are not rounded. `SCFS` also changes the original position there.
 - The interpreter adds four points to the declared twilight zone size. As in FreeType, it caps the result at the larger of 30 and twice the sum of the glyph point count and the control value count.
 - A point that does not exist is an error, as in the strict mode of FreeType. The only exception is `rp2` in `IP`, because some fonts depend on it.
+
+For a real glyph, callers currently supply the contour ends and four phantom points to `HintZone.glyph`. This example defines a triangle at the origin with an advance width of 600 font units.
+
+```java
+int[] contourEnds = { 2 };          // last point of each contour
+HintZone points = HintZone.glyph(size.scale, contourEnds,
+        0, 0, 500, 0, 250, 700,     // outline in font units
+        0, 0, 600, 0,               // phantom points for the origin and the advance width
+        0, 800, 0, -200);           // and for the top and bottom
+HintInterpreter.Result result = HintInterpreter.runGlyph(program, size, points);
+int advance = result.points().currentX[4] - result.points().currentX[3];
+```
+
+- The four phantom points are always the last ones and do not belong to any contour. Without a contour, they are the only points. The first one has the x coordinate `xMin - leftSideBearing`, and the second one adds the advance width.
+- As in FreeType, the current positions of the phantom points are rounded to whole pixels before the program, horizontally for the first two and vertically for the others. The original ones are not. So callers pass unrounded coordinates.
+- The program of a composite glyph starts after its components are scaled, hinted and placed. Pass `Fixed.ONE` as the scale, 26.6 coordinates, and the contours of all components with consecutive point numbers. No point is touched at the start.
+- `HintZone.glyph` throws `IllegalArgumentException` for empty or unordered contours, a mismatch between contour ends and outline points, or more than 65,531 outline points.
+- For a composite glyph that is a component of another one and does not come first, `SHZ` in FreeType 2.14.3 moves too many points, because it does not subtract the number of the first point. This library stops at the last contour.
 
 The interpreter targets FreeType version 35 behavior for monochrome glyphs with square pixels, no transformation and default variation coordinates.
 
@@ -1359,7 +1381,7 @@ The interpreter targets FreeType version 35 behavior for monochrome glyphs with 
 - Without `fpgm` and `prep`, FreeType 2.14.3 runs glyphs with 0 for the cut-in, minimum distance and similar values. This library uses the defaults of the specification.
 - Distance types (the two lowest bits of `ROUND`, `NROUND`, `MDRP` and `MIRP`) have no compensation. `SCANCTRL` ignores all conditions about rotated or stretched glyphs. The obsolete `SANGW` and `AA` only remove their operand.
 
-The optional `freeTypeTest` suite compares calculations, the graphics state and its transition from `prep` to glyphs with FreeType at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover it from the rendered pixels. For instructions that move points, it compares the coordinates and touch flags of the outline directly, for selected and random programs. The programs also copy the twilight zone to the outline, because FreeType has no access to it.
+The optional `freeTypeTest` suite compares calculations, the graphics state and its transition from `prep` to glyphs with FreeType at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover it from the rendered pixels. For instructions that move points, it compares the coordinates and touch flags of the outline directly, for selected and random programs. They belong to simple and composite glyphs with several contours. The programs also copy the phantom points and the twilight zone to the outline, because FreeType has no access to them.
 
 This software is based in part on the work of the [FreeType Team](https://freetype.org/). `HintVector.normalize` adapts the normalization part of FreeType 2.14.3's `FT_Vector_NormLen` to Java, returning 2.14 coordinates and omitting the length calculation. The [FreeType Project License](src/main/resources/META-INF/freetype/FTL.TXT) is included in the JAR.
 

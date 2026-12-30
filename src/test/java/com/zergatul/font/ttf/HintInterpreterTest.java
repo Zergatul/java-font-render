@@ -463,7 +463,7 @@ class HintInterpreterTest {
     @Test
     void definitionsDoNotReplaceInstructions() throws FontFormatException {
         assertArrayEquals(new int[] { 3 }, runBoth("PUSHB 96 IDEF PUSHB 99 ENDF", "PUSHB 1 2 ADD").stack());
-        assertFails("byte 0 (IUP[0]): the instruction is not supported", "PUSHB 48 IDEF ENDF", "IUP");
+        assertFails("byte 0 (ISECT): the instruction is not supported", "PUSHB 15 IDEF ENDF", "ISECT");
         // This one belongs to interpreters for variable fonts. Fonts have to define it for all others.
         assertArrayEquals(new int[] { 0, 0 },
                 runBoth("PUSHB 145 IDEF PUSHB 0 0 ENDF", "GETVARIATION").stack());
@@ -527,8 +527,8 @@ class HintInterpreterTest {
 
     @Test
     void doesNotSupportSomeInstructionsForPoints() throws FontFormatException {
-        List<String> unsupported = List.of("""
-                ISECT ALIGNPTS IUP SHP SHC SHZ FLIPPT FLIPRGON FLIPRGOFF DEBUG GETVARIATION""".split("\\s+"));
+        List<String> unsupported =
+                List.of("ISECT", "ALIGNPTS", "FLIPPT", "FLIPRGON", "FLIPRGOFF", "DEBUG", "GETVARIATION");
         for (int opcode = 0; opcode < InstructionReader.OPCODE_COUNT; opcode++) {
             String name = InstructionReader.mnemonic(opcode);
             HintProgram program = new HintProgram(0, new byte[] { (byte) opcode });

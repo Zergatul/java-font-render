@@ -29,6 +29,19 @@ class HintMovementTest {
         assertMovement(y, x, HintMovement.of(HintVector.Y_AXIS, new HintVector(freedomY, freedomX)));
     }
 
+    /** Only shifts follow a vector that is rounded to an axis. */
+    @ParameterizedTest
+    @CsvSource({
+            "16384, 200, 65536, 800", "16384, -200, 65536, -800", "16384, 0, 65536, 0",
+            "9830, 13107, 65536, 87383", "1023, 16352, 0, 0",
+    })
+    void shiftsFollowTheVectorItself(int freedomX, int freedomY, int x, int y) {
+        HintMovement movement = HintMovement.of(HintVector.X_AXIS, new HintVector(freedomX, freedomY));
+        assertEquals(x + " " + y, movement.shiftX() + " " + movement.shiftY());
+        movement = HintMovement.of(HintVector.Y_AXIS, new HintVector(freedomY, freedomX));
+        assertEquals(y + " " + x, movement.shiftX() + " " + movement.shiftY());
+    }
+
     @Test
     void parallelVectorsNeedNoAxis() {
         HintVector diagonal = HintVector.normalize(1, 1);

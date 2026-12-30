@@ -56,6 +56,16 @@ final class HintFontBuilder {
      * @param coordinates x and y of each point in turn, in font units
      */
     HintFontBuilder polygon(int[] coordinates, int... instructions) {
+        return polygons(new int[] { coordinates.length / 2 - 1 }, coordinates, instructions);
+    }
+
+    /**
+     * Adds a glyph with any number of contours of straight lines.
+     *
+     * @param contourEnds number of the last point of each contour
+     * @param coordinates x and y of each point in turn, in font units
+     */
+    HintFontBuilder polygons(int[] contourEnds, int[] coordinates, int... instructions) {
         int count = coordinates.length / 2;
         int[] x = new int[count];
         int[] y = new int[count];
@@ -63,10 +73,11 @@ final class HintFontBuilder {
             x[i] = coordinates[2 * i];
             y[i] = coordinates[2 * i + 1];
         }
-        ByteBuffer glyph = ByteBuffer.allocate(14 + instructions.length + 5 * count);
-        put(glyph, 1, Arrays.stream(x).min().orElseThrow(), Arrays.stream(y).min().orElseThrow(),
-                Arrays.stream(x).max().orElseThrow(), Arrays.stream(y).max().orElseThrow(), count - 1,
-                instructions.length);
+        ByteBuffer glyph = ByteBuffer.allocate(12 + 2 * contourEnds.length + instructions.length + 5 * count);
+        put(glyph, contourEnds.length, Arrays.stream(x).min().orElseThrow(), Arrays.stream(y).min().orElseThrow(),
+                Arrays.stream(x).max().orElseThrow(), Arrays.stream(y).max().orElseThrow());
+        put(glyph, contourEnds);
+        put(glyph, instructions.length);
         glyph.put(bytes(instructions));
         for (int i = 0; i < count; i++) {
             glyph.put((byte) 1); // on the curve
