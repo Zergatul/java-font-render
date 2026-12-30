@@ -422,7 +422,7 @@ final class FontFace {
 
     /** Returns the glyph ID of a Unicode code point, or 0 (.notdef) if the font does not have the character. */
     int glyphId(int codePoint) {
-        return cmap.map(table -> table.glyphId(codePoint)).orElse(0);
+        return cmap.isPresent() ? cmap.get().glyphId(codePoint) : 0;
     }
 
     /**
@@ -558,7 +558,7 @@ final class FontFace {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     int legacyKerning(int leftGlyphId, int rightGlyphId) {
-        return legacyKerning(leftGlyphId, rightGlyphId, (_, _) -> {});
+        return legacyKerning(leftGlyphId, rightGlyphId, KernTable.NO_TRACE);
     }
 
     /**
@@ -569,7 +569,7 @@ final class FontFace {
     int legacyKerning(int leftGlyphId, int rightGlyphId, ObjIntConsumer<PairAdjustment.LegacySource> trace) {
         Objects.checkIndex(leftGlyphId, numGlyphs);
         Objects.checkIndex(rightGlyphId, numGlyphs);
-        return kern.map(table -> table.adjustment(leftGlyphId, rightGlyphId, trace)).orElse(0);
+        return kern.isPresent() ? kern.get().adjustment(leftGlyphId, rightGlyphId, trace) : 0;
     }
 
     /**

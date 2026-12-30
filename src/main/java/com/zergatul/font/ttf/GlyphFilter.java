@@ -24,7 +24,7 @@ record GlyphFilter(int flags, int markAttachmentClass, Optional<GdefTable> gdef,
 
     /** Returns the class of a glyph in {@code GDEF}, or 0 if the font does not specify it. */
     int classOf(int glyphId) {
-        return gdef.map(table -> table.classOf(glyphId)).orElse(0);
+        return gdef.isPresent() ? gdef.get().classOf(glyphId) : 0;
     }
 
     boolean skips(int glyphId) {
@@ -47,6 +47,6 @@ record GlyphFilter(int flags, int markAttachmentClass, Optional<GdefTable> gdef,
             return markSet.get().index(glyphId) == CoverageTable.NOT_COVERED;
         }
         return markAttachmentClass != 0
-                && gdef.map(table -> table.markAttachmentClassOf(glyphId)).orElse(0) != markAttachmentClass;
+                && (gdef.isPresent() ? gdef.get().markAttachmentClassOf(glyphId) : 0) != markAttachmentClass;
     }
 }

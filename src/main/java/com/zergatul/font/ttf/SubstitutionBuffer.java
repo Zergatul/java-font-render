@@ -20,7 +20,7 @@ import java.util.Set;
 final class SubstitutionBuffer {
 
     /**
-     * Glyph and its relation to ligatures. Marks that a ligature skips stay behind it and belong to the component that
+     * Relation of a glyph to ligatures. Marks that a ligature skips stay behind it and belong to the component that
      * they followed. This matters for later lookups, see {@link Cursor#canJoin}.
      *
      * @param ligature       number of the ligature that the glyph is or belongs to, or 0 if there is none
@@ -28,14 +28,13 @@ final class SubstitutionBuffer {
      * @param componentCount number of components of a ligature, or 1 for any other glyph
      * @param isLaterPart    see {@link LigaturePart#isLaterPart()}
      */
-    private record Item(int glyphId, int ligature, int component, int componentCount, boolean isLaterPart) {
+    private record Item(int ligature, int component, int componentCount, boolean isLaterPart) {
+
+        /** Stands for all glyphs without any relation, which are most of them. */
+        static final Item UNRELATED = new Item(0, 0, 1, false);
 
         boolean belongsToComponent() {
             return ligature != 0 && component != 0;
-        }
-
-        Item withGlyph(int glyphId) {
-            return new Item(glyphId, ligature, component, componentCount, isLaterPart);
         }
 
         /**
@@ -46,7 +45,7 @@ final class SubstitutionBuffer {
          */
         Item moveTo(int ligature, int before, int count) {
             int component = this.component == 0 ? count : Math.min(this.component, count);
-            return new Item(glyphId, ligature, before + component, 1, isLaterPart);
+            return new Item(ligature, before + component, 1, isLaterPart);
         }
 
         /**
@@ -66,6 +65,7 @@ final class SubstitutionBuffer {
 
     private final List<SubstitutedGlyph> original;
     private Item[] items; // by position, null for those that were removed, and for the end
+    private int[] glyphIds; // by position
     private int size;
     private int changes;
     private long remainingSteps;
@@ -79,11 +79,12 @@ final class SubstitutionBuffer {
     private int[] next;
     private int[] previous;
 
-    /** Position that a glyph was expanded from, only for new positions. */
-    private int[] parents;
+    // The following arrays are only allocated when something needs them, since most runs hardly change.
 
-    // Used to follow the input of a context. Allocated when it grows for the first time.
-    private int[] marks = {};
+    /** Position that a glyph was expanded from, only for new positions. */
+    private int[] parents = {};
+
+    private int[] marks = {}; // used to follow the input of a context
     private int lastMark;
 
     /**
@@ -91,11 +92,11 @@ final class SubstitutionBuffer {
      * unions of two others, so that neither combining long ligatures nor expanding them copies any characters.
      */
     private int[] sources;
-    private int[] firstSources = new int[16]; // by number after the end
-    private int[] secondSources = new int[16];
+    private int[] firstSources = {}; // by number after the end
+    private int[] secondSources = {};
     private int unionCount;
 
-    private int[] ligaturePositions = new int[16];
+    private int[] ligaturePositions = {};
     private int ligatureCount;
 
     /**
@@ -110,12 +111,13 @@ final class SubstitutionBuffer {
         remainingSteps = maxSteps;
         remainingAdditions = maxAdditions;
         items = new Item[positionCount];
+        glyphIds = new int[positionCount];
         next = new int[positionCount];
         previous = new int[positionCount];
-        parents = new int[positionCount];
         sources = new int[positionCount];
         for (int i = 0; i < size; i++) {
-            items[i] = new Item(glyphs.get(i).glyphId(), 0, 0, 1, false);
+            items[i] = Item.UNRELATED;
+            glyphIds[i] = glyphs.get(i).glyphId();
             next[i] = i + 1;
             previous[i + 1] = i;
             sources[i] = i;
@@ -130,6 +132,9 @@ final class SubstitutionBuffer {
      * @return empty if the limit is exceeded
      */
     Optional<List<SubstitutedGlyph>> glyphs(GsubSubstitution.ExpansionBudget budget) {
+        if (changes == 0 && hasOnlySingleCharacters()) {
+            return Optional.of(List.copyOf(original)); // A copy would be equal, and nothing counts against the budget.
+        }
         List<List<ResolvedGlyph>> characters = new ArrayList<>(size);
         SourceCollector collector = new SourceCollector(
                 budget.sources + (long) GsubSubstitution.MAX_SOURCES_PER_GLYPH * original.size());
@@ -150,9 +155,20 @@ final class SubstitutionBuffer {
             boolean isExpanded = !shared.isEmpty()
                     && own.stream().anyMatch(character -> shared.contains(character.textIndex()));
             Item item = items[position];
-            glyphs.add(new SubstitutedGlyph(item.glyphId, own, isExpanded, item.ligaturePart()));
+            glyphs.add(new SubstitutedGlyph(glyphIds[position], own, isExpanded, item.ligaturePart()));
         }
         return Optional.of(List.copyOf(glyphs));
+    }
+
+    /** Tells whether the original glyphs are as in {@link SubstitutedGlyph#of}, without earlier substitutions. */
+    private boolean hasOnlySingleCharacters() {
+        for (SubstitutedGlyph glyph : original) {
+            if (glyph.characters().size() != 1 || glyph.isExpanded()
+                    || !glyph.ligaturePart().equals(LigaturePart.NONE)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Returns the text indices of the characters that belong to several glyphs. */
@@ -173,9 +189,9 @@ final class SubstitutionBuffer {
     private final class SourceCollector {
 
         private long remaining;
-        private final int[] visits = new int[end + unionCount]; // number of the glyph that visited a source last
+        private int[] visits; // number of the glyph that visited a source last, null without unions
         private int count;
-        private int[] pending = new int[16];
+        private int[] pending;
         private int lastSource = -1;
         private List<ResolvedGlyph> last;
 
@@ -187,7 +203,7 @@ final class SubstitutionBuffer {
         List<ResolvedGlyph> collect(int source) {
             // Glyphs next to each other often come from the same expansion. They still count separately.
             if (source != lastSource) {
-                last = source < end ? List.copyOf(original.get(source).characters()) : collectUnion(source);
+                last = source < end ? original.get(source).characters() : collectUnion(source);
                 lastSource = source;
             }
             if (last != null) {
@@ -197,6 +213,10 @@ final class SubstitutionBuffer {
         }
 
         private List<ResolvedGlyph> collectUnion(int source) {
+            if (visits == null) {
+                visits = new int[end + unionCount];
+                pending = new int[16];
+            }
             count++;
             List<ResolvedGlyph> characters = new ArrayList<>();
             int pendingCount = 0;
@@ -231,7 +251,8 @@ final class SubstitutionBuffer {
     }
 
     private static int[] withCapacity(int[] array, int length) {
-        return length <= array.length ? array : Arrays.copyOf(array, Math.max(length, 2 * array.length));
+        return length <= array.length
+                ? array : Arrays.copyOf(array, Math.max(length, Math.max(16, 2 * array.length)));
     }
 
     /** Returns the current number of glyphs. */
@@ -273,7 +294,7 @@ final class SubstitutionBuffer {
     }
 
     int glyphId(int position) {
-        return items[position].glyphId;
+        return glyphIds[position];
     }
 
     /** Returns the number of leading positions that remain in an array after those that were removed are left out. */
@@ -343,6 +364,7 @@ final class SubstitutionBuffer {
         if (count > items.length) {
             int capacity = Math.max(count, items.length + items.length / 2);
             items = Arrays.copyOf(items, capacity);
+            glyphIds = Arrays.copyOf(glyphIds, capacity);
             next = Arrays.copyOf(next, capacity);
             previous = Arrays.copyOf(previous, capacity);
             parents = Arrays.copyOf(parents, capacity);
@@ -381,19 +403,19 @@ final class SubstitutionBuffer {
         }
 
         int glyphId() {
-            return items[position].glyphId;
+            return glyphIds[position];
         }
 
         /** Returns the ID of the glyph before the current one at a distance from 1, or -1 if there is none. */
         int glyphBefore(int distance) {
             int found = before.find(distance);
-            return found == end ? -1 : items[found].glyphId;
+            return found == end ? -1 : glyphIds[found];
         }
 
         /** Returns the ID of the glyph after the current one at a distance from 1, or -1 if there is none. */
         int glyphAfter(int distance) {
             int found = after.find(distance);
-            return found == end ? -1 : items[found].glyphId;
+            return found == end ? -1 : glyphIds[found];
         }
 
         /** Returns the current position for 0, or that of an existing glyph after it at a distance from 1. */
@@ -417,30 +439,32 @@ final class SubstitutionBuffer {
         }
 
         private boolean skipsLigature(int ligature) {
-            Item item = items[ligaturePositions[ligature]]; // can be a part of another ligature by now
-            return item != null && item.ligature == ligature && item.component == 0 && filter.skips(item.glyphId);
+            int position = ligaturePositions[ligature];
+            Item item = items[position]; // can be a part of another ligature by now
+            return item != null && item.ligature == ligature && item.component == 0
+                    && filter.skips(glyphIds[position]);
         }
 
         void replace(int glyphId) {
-            if (items[position].glyphId != glyphId) {
+            if (glyphIds[position] != glyphId) {
                 changes++;
+                glyphIds[position] = glyphId;
             }
-            items[position] = items[position].withGlyph(glyphId);
         }
 
         /**
          * Replaces the current glyph by several ones, which all stand for the same characters. If it is a ligature or
          * belongs to one, so does each of the new glyphs.
          *
-         * @param glyphIds at least 2 glyphs
+         * @param sequence at least 2 glyphs
          */
-        void expand(char[] glyphIds) {
-            int added = glyphIds.length - 1;
+        void expand(char[] sequence) {
+            int added = sequence.length - 1;
             remainingAdditions -= added;
             if (remainingAdditions < 0) {
                 giveUp();
             }
-            if (!useSteps(glyphIds.length)) {
+            if (!useSteps(sequence.length)) {
                 return;
             }
             changes++;
@@ -448,15 +472,16 @@ final class SubstitutionBuffer {
             Item item = items[position];
             // The existing marks follow the last output, so only it needs the original component numbers.
             // Copying the full count to every part would double it each time two parts are rejoined.
-            Item earlier = new Item(glyphIds[0], item.ligature, item.component, 1, item.isLaterPart);
-            items[position] = earlier;
+            items[position] = new Item(item.ligature, item.component, 1, item.isLaterPart);
+            glyphIds[position] = sequence[0];
             boolean isLigature = item.ligature != 0 && item.component == 0;
             int last = position;
             int following = next[position];
             for (int i = 1; i <= added; i++) {
                 int current = positionCount++;
-                items[current] = new Item(glyphIds[i], item.ligature, item.component,
-                        i == added ? item.componentCount : 1, !isLigature);
+                items[current] = new Item(
+                        item.ligature, item.component, i == added ? item.componentCount : 1, !isLigature);
+                glyphIds[current] = sequence[i];
                 parents[current] = position;
                 sources[current] = sources[position];
                 next[last] = current;
@@ -486,7 +511,7 @@ final class SubstitutionBuffer {
             for (int i = 1; i < length; i++) {
                 hasOnlyMarks &= filter.classOf(glyphAfter(i)) == GdefTable.MARK;
             }
-            int firstClass = filter.classOf(first.glyphId);
+            int firstClass = filter.classOf(glyphIds[position]);
             boolean isMark = hasOnlyMarks && firstClass == GdefTable.MARK;
             boolean isLigature = !isMark && !(hasOnlyMarks && firstClass == GdefTable.BASE);
             int ligature = isLigature ? ++ligatureCount : 0;
@@ -519,12 +544,12 @@ final class SubstitutionBuffer {
                 }
             }
             if (isLigature) {
-                items[position] = new Item(glyphId, ligature, 0, before + lastCount, false);
+                items[position] = new Item(ligature, 0, before + lastCount, false);
                 ligaturePositions[ligature] = position;
             } else {
-                items[position] = new Item(
-                        glyphId, first.ligature, first.component, first.componentCount, false);
+                items[position] = new Item(first.ligature, first.component, first.componentCount, false);
             }
+            glyphIds[position] = glyphId;
         }
 
         private void remove(int part) {
@@ -539,7 +564,7 @@ final class SubstitutionBuffer {
         private final class Neighbors {
 
             private final boolean isForward;
-            private int[] found = new int[4];
+            private int[] found = {};
             private int count;
 
             Neighbors(boolean isForward) {
@@ -559,11 +584,11 @@ final class SubstitutionBuffer {
                         return end;
                     }
                     int candidate = links[last];
-                    while (candidate != end && filter.skips(items[candidate].glyphId)) {
+                    while (candidate != end && filter.skips(glyphIds[candidate])) {
                         candidate = useStep() ? links[candidate] : end;
                     }
                     if (count == found.length) {
-                        found = Arrays.copyOf(found, 2 * count);
+                        found = Arrays.copyOf(found, Math.max(4, 2 * count));
                     }
                     found[count++] = candidate;
                 }

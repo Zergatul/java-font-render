@@ -630,7 +630,7 @@ for (var glyph : kerned.glyphs()) {
 - With `LEGACY`, only glyphs next to each other form a pair. `GPOS` lookups can skip marks, so that letters around a combining mark are kerned. The mark then moves together with the glyphs after it. To keep it on its letter, and to let `LEGACY` skip marks too, turn on the attachment of [combining marks](#combining-marks).
 - The distance to the next glyph can become zero or negative, so glyphs can overlap or go backwards.
 - Each layout reads the kerning lookups again, unless you pass a [`LayoutPlanCache`](#caching-lookups). Cached outlines and masks do not change this.
-- To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` to `layOut` after the language tag or the `LayoutSettings` argument. It receives every pair that a subtable of the kerning matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables. Single adjustments and other features are not reported.
+- To find out where an adjustment comes from, pass a `Consumer<PairAdjustment>` to `layOut` after the language tag or the `LayoutSettings` argument. It receives every pair that a subtable of the kerning matches, with the values for both glyphs and the lookup, subtable and classes, or the subtable of the `kern` table. Pairs with zero values are included, because they hide later subtables. Single adjustments and other features are not reported. If a method needs this argument but you do not, pass `PairAdjustment.NO_TRACE`, which avoids creating the explanations.
 
 ### Substitutions
 
@@ -861,7 +861,7 @@ Segoe Print Bold has "x", but no combining accents. With Segoe UI as the fallbac
 ```java
 FontFallback fallback = FontFallback.of(segoeUi).with(FallbackStrategy.COMBINING_SEQUENCE);
 TextLine line = TextLine.layOut(segoePrint, fallback, "ax\u0302\u0301b", Kerning.NONE, Substitutions.NONE,
-        MarkPositioning.GPOS_STACKED, "latn", "dflt", _ -> {});
+        MarkPositioning.GPOS_STACKED, "latn", "dflt", PairAdjustment.NO_TRACE);
 line.runs(); // "a" in Segoe Print, "x" with both accents in Segoe UI, and "b" in Segoe Print
 ```
 
@@ -952,7 +952,7 @@ TextLine line = TextLine.layOut(font, "AVATAR", Kerning.AUTO, Substitutions.STAN
 
 // The same with fallback fonts, script, language and trace
 TextLine mixed = TextLine.layOut(font, fallback, "AVATAR →", Kerning.AUTO, Substitutions.STANDARD,
-        MarkPositioning.GPOS, "latn", LayoutTable.DEFAULT_LANGUAGE, _ -> {}, outlines);
+        MarkPositioning.GPOS, "latn", LayoutTable.DEFAULT_LANGUAGE, PairAdjustment.NO_TRACE, outlines);
 
 // A single glyph
 OutlineCache.CachedGlyph glyph = outlines.glyph(font.instance(), glyphId);
@@ -982,7 +982,8 @@ TextLine first = TextLine.layOut(font, "HP 87", settings, plans, Optional.empty(
 TextLine next = TextLine.layOut(font, "HP 86", settings, plans, Optional.empty());
 
 // The same with fallback fonts, trace and an outline cache
-TextLine mixed = TextLine.layOut(font, fallback, "HP 86 ♥", settings, _ -> {}, plans, Optional.of(outlines));
+TextLine mixed = TextLine.layOut(
+        font, fallback, "HP 86 ♥", settings, PairAdjustment.NO_TRACE, plans, Optional.of(outlines));
 
 plans.removeIf(key -> key == font.face().key()); // when you close the font
 ```
@@ -998,6 +999,8 @@ plans.removeIf(key -> key == font.face().key()); // when you close the font
 - `plans.plan(face, settings)` returns the plan itself, for example to read the lookups in advance with `substitution()` and `positioning()`.
 
 The caches for lookups, [outlines](#caching-outlines-and-metrics) and [masks](#caching-rendered-glyphs) are independent, and you can use any combination of them.
+
+For labels that change frequently, keep the same font instance, settings and caches between layouts. In a local JDK 25 benchmark, cycling from `HP 0/20` through `HP 20/20` in Bahnschrift at 32 ppem allocated about 3 KiB per layout with warm lookups and outlines. This includes the returned `TextLine` and excludes placement and drawing. If only the position changes, reuse the line and call `place` again.
 
 ### Caching rendered glyphs
 

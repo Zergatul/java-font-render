@@ -113,6 +113,30 @@ class SharedOutlineTest {
         assertEquals(List.of(0, 2, 3, 5), line.glyphs().stream().map(LineGlyph::textIndex).toList());
     }
 
+    /** Glyphs with the same ID in different fonts are not mixed up, no matter how many there are. */
+    @Test
+    void manyDifferentGlyphsAreReadOnce() throws FontFormatException {
+        LayoutGlyphs glyphs = new LayoutGlyphs();
+        List<CountingProvider> providers = new ArrayList<>();
+        List<FontInstance> instances = new ArrayList<>();
+        List<LayoutGlyphs.Entry> entries = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            providers.add(new CountingProvider());
+            instances.add(font(providers.getLast(), TextLineTest.tables()).instance());
+            for (int glyphId = 0; glyphId < 10; glyphId++) {
+                entries.add(glyphs.get(instances.getLast(), glyphId));
+            }
+        }
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            LayoutGlyphs.Entry entry = glyphs.get(instances.get(i / 10), i % 10);
+            assertSame(entries.get(i), entry);
+            assertEquals(i % 10, entry.outline().metricsGlyphId());
+        }
+        for (CountingProvider provider : providers) {
+            assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), provider.requests);
+        }
+    }
+
     /** Reads neither the glyphs again that are already known, nor those that are not a part of the line. */
     @Test
     void callersCanCheckGlyphsBeforeTheLayout() throws FontFormatException {

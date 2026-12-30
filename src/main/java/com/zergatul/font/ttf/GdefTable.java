@@ -91,12 +91,12 @@ final class GdefTable {
 
     /** Returns the class of a glyph, such as {@link #MARK}, or 0 if the font does not specify it. */
     int classOf(int glyphId) {
-        return glyphClasses.map(classes -> classes.classOf(glyphId)).orElse(0);
+        return glyphClasses.isPresent() ? glyphClasses.get().classOf(glyphId) : 0;
     }
 
     /** Returns the class that {@link LayoutTable.Lookup#markAttachmentClass()} refers to, or 0 if there is none. */
     int markAttachmentClassOf(int glyphId) {
-        return markAttachmentClasses.map(classes -> classes.classOf(glyphId)).orElse(0);
+        return markAttachmentClasses.isPresent() ? markAttachmentClasses.get().classOf(glyphId) : 0;
     }
 
     /**

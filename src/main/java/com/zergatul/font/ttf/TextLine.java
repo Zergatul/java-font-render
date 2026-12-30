@@ -1,6 +1,5 @@
 package com.zergatul.font.ttf;
 
-import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
@@ -237,7 +236,7 @@ final class TextLine {
             ScaledFont font, String text, Kerning kerning, Substitutions substitutions, MarkPositioning marks)
             throws FontFormatException {
         return layOut(font, FontFallback.NONE, text, kerning, substitutions, marks,
-                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {});
+                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, PairAdjustment.NO_TRACE);
     }
 
     /**
@@ -249,7 +248,7 @@ final class TextLine {
             ScaledFont font, String text, Kerning kerning, Substitutions substitutions, MarkPositioning marks,
             OutlineCache cache) throws FontFormatException {
         return layOut(font, FontFallback.NONE, text, kerning, substitutions, marks,
-                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {}, cache);
+                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, PairAdjustment.NO_TRACE, cache);
     }
 
     /**
@@ -273,7 +272,7 @@ final class TextLine {
      */
     static TextLine layOut(ScaledFont font, String text, Kerning kerning, String script, String language)
             throws FontFormatException {
-        return layOut(font, text, kerning, script, language, _ -> {});
+        return layOut(font, text, kerning, script, language, PairAdjustment.NO_TRACE);
     }
 
     /**
@@ -309,7 +308,7 @@ final class TextLine {
             ScaledFont font, FontFallback fallback, String text, Kerning kerning, Substitutions substitutions)
             throws FontFormatException {
         return layOut(font, fallback, text, kerning, substitutions,
-                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, _ -> {});
+                DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE, PairAdjustment.NO_TRACE);
     }
 
     /**
@@ -413,7 +412,7 @@ final class TextLine {
     static TextLine layOut(
             ScaledFont font, String text, LayoutSettings settings, LayoutPlanCache plans,
             Optional<OutlineCache> outlines) throws FontFormatException {
-        return layOut(font, FontFallback.NONE, text, settings, _ -> {}, plans, outlines);
+        return layOut(font, FontFallback.NONE, text, settings, PairAdjustment.NO_TRACE, plans, outlines);
     }
 
     /**
@@ -462,32 +461,39 @@ final class TextLine {
             ScaledFont font, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, LayoutSettings settings,
             Consumer<PairAdjustment> trace, LayoutPlanCache plans) throws FontFormatException {
         // The plans are requested only once for each instance, no matter how many runs it has or what the cache keeps.
-        Map<FontInstance, FontPositioning> positioningByInstance = new HashMap<>();
         FontPositioning primary = FontPositioning.select(font, plans.plan(font.face(), settings));
-        positioningByInstance.put(font.instance(), primary);
-        List<Run> runs = new ArrayList<>();
-        List<LineGlyph> glyphs = new ArrayList<>();
-        double runX = 0;
+        Map<FontInstance, FontPositioning> others = new HashMap<>();
+        int glyphCount = 0;
         for (ResolvedRun resolved : resolvedRuns) {
+            glyphCount += resolved.glyphs().size();
+        }
+        Run[] runs = new Run[resolvedRuns.size()];
+        LineGlyph[] glyphs = new LineGlyph[glyphCount];
+        int start = 0;
+        double runX = 0;
+        for (int runIndex = 0; runIndex < runs.length; runIndex++) {
+            ResolvedRun resolved = resolvedRuns.get(runIndex);
             FontInstance instance = resolved.instance();
-            int start = glyphs.size();
-            FontPositioning source = positioningByInstance.computeIfAbsent(instance, _ -> FontPositioning.select(
-                    new ScaledFont(instance, font.pixelsPerEm()), plans.plan(instance.face(), settings)));
+            FontPositioning source = instance == font.instance() ? primary : others.computeIfAbsent(
+                    instance, _ -> FontPositioning.select(
+                            new ScaledFont(instance, font.pixelsPerEm()), plans.plan(instance.face(), settings)));
 
             // GPOS can change either glyph of a pair, so resolve adjustments before assigning pen positions.
-            int[] glyphIds = resolved.glyphs().stream().mapToInt(SubstitutedGlyph::glyphId).toArray();
+            int[] glyphIds = new int[resolved.glyphs().size()];
+            for (int i = 0; i < glyphIds.length; i++) {
+                glyphIds[i] = resolved.glyphs().get(i).glyphId();
+            }
             MarkPositioning mode = source.marks();
             BitSet parts = mode == MarkPositioning.NONE ? new BitSet() : continuations(resolved.glyphs());
             List<LigaturePart> ligatureParts = mode == MarkPositioning.NONE
-                    ? Collections.nCopies(glyphIds.length, LigaturePart.NONE)
-                    : resolved.glyphs().stream().map(SubstitutedGlyph::ligaturePart).toList();
-            GposPositioning.Adjustments adjustments = source.adjustments(glyphIds, parts, ligatureParts,
-                    start == 0 ? trace : pair -> trace.accept(pair.shift(start)));
+                    ? Collections.nCopies(glyphIds.length, LigaturePart.NONE) : ligatureParts(resolved.glyphs());
+            GposPositioning.Adjustments adjustments = source.adjustments(
+                    glyphIds, parts, ligatureParts, shift(trace, start));
             Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
                     start, start + glyphIds.length, runX, resolved.substitutionLimitReached(),
                     source.gpos().map(GposPositioning::features).orElse(Set.of()), adjustments.effectiveFeatures(),
                     mode);
-            runs.add(run);
+            runs[runIndex] = run;
             long x = 0;
             for (int i = 0; i < glyphIds.length; i++) {
                 LayoutGlyphs.Entry entry = shared.get(instance, glyphIds[i]);
@@ -505,19 +511,33 @@ final class TextLine {
                     xPlacement = checkedPlacement((long) xPlacement + attached.xPlacement());
                     yPlacement = checkedPlacement((long) yPlacement + attached.yPlacement());
                 }
-                LineGlyph glyph = new LineGlyph(
+                glyphs[start + i] = new LineGlyph(
                         run, substituted.characters(), substituted.isExpanded(), glyphIds[i], entry.outline(), x,
                         advanceWidth, kern.xAdvance(), xPlacement, yPlacement, positioning, adjustments.marks().get(i),
                         attachment);
-                glyphs.add(glyph);
-                x += glyph.advance();
+                x += glyphs[start + i].advance();
             }
+            start += glyphIds.length;
             runX += run.font().scale() * x;
         }
         if (!Double.isFinite(runX)) {
             throw new IllegalArgumentException("Cannot represent the width of the line");
         }
-        return new TextLine(font, primary.kerning(), List.copyOf(runs), List.copyOf(glyphs), runX);
+        return new TextLine(font, primary.kerning(), List.of(runs), List.of(glyphs), runX);
+    }
+
+    /** Converts the indices of a run to those of the line. */
+    private static Consumer<PairAdjustment> shift(Consumer<PairAdjustment> trace, int start) {
+        return start == 0 || trace == PairAdjustment.NO_TRACE ? trace : pair -> trace.accept(pair.shift(start));
+    }
+
+    private static List<LigaturePart> ligatureParts(List<SubstitutedGlyph> glyphs) {
+        for (SubstitutedGlyph glyph : glyphs) {
+            if (!glyph.ligaturePart().equals(LigaturePart.NONE)) {
+                return glyphs.stream().map(SubstitutedGlyph::ligaturePart).toList();
+            }
+        }
+        return Collections.nCopies(glyphs.size(), LigaturePart.NONE); // the usual case
     }
 
     /**
@@ -542,8 +562,8 @@ final class TextLine {
      * @param x      pen position of the mark
      */
     private static MarkAttachment attach(
-            GposPositioning.Attachment attachment, List<LineGlyph> glyphs, int start, long x) {
-        LineGlyph base = glyphs.get(start + attachment.base());
+            GposPositioning.Attachment attachment, LineGlyph[] glyphs, int start, long x) {
+        LineGlyph base = glyphs[start + attachment.base()];
         MarkAttachment.Anchors anchors = attachment.anchors();
         return new MarkAttachment(start + attachment.base(), anchors,
                 checkedPlacement(base.originX() + anchors.xOffset() - x),
@@ -606,9 +626,13 @@ final class TextLine {
             if (next < glyphIds.length) {
                 int left = i;
                 int right = next;
-                int kerning = face.legacyKerning(glyphIds[left], glyphIds[right], (source, value) -> trace.accept(
-                        new PairAdjustment(left, right, new ValueRecord(0, 0, value), Optional.empty(), source)));
-                adjustments.kerning()[left] = new ValueRecord(0, 0, kerning);
+                int kerning = trace == PairAdjustment.NO_TRACE
+                        ? face.legacyKerning(glyphIds[left], glyphIds[right])
+                        : face.legacyKerning(glyphIds[left], glyphIds[right], (source, value) -> trace.accept(
+                                new PairAdjustment(left, right, new ValueRecord(0, 0, value), Optional.empty(), source)));
+                if (kerning != 0) {
+                    adjustments.kerning()[left] = new ValueRecord(0, 0, kerning);
+                }
             }
         }
     }

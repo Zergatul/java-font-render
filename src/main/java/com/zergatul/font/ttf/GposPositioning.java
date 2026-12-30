@@ -336,7 +336,7 @@ final class GposPositioning {
      * This does not tell which glyphs they affect. The kerning is not one of them, and neither are the marks.
      */
     Set<String> features() {
-        return Set.copyOf(features.keySet());
+        return features.isEmpty() ? Set.of() : Set.copyOf(features.keySet());
     }
 
     /** Tells whether marks are attached to anything, and have no width. This does not depend on the text. */
@@ -346,7 +346,12 @@ final class GposPositioning {
 
     /** Tells whether marks are attached to other marks. This does not depend on the text either. */
     boolean stacksMarks() {
-        return lookups.values().stream().anyMatch(MarkToMarkLookup.class::isInstance);
+        for (Lookup lookup : lookups.values()) {
+            if (lookup instanceof MarkToMarkLookup) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -395,7 +400,7 @@ final class GposPositioning {
 
     /** Returns the adjustments without explaining them, see {@link #adjustments(int[], Consumer)}. */
     Adjustments adjustments(int[] glyphIds) throws FontFormatException {
-        return adjustments(glyphIds, _ -> {});
+        return adjustments(glyphIds, PairAdjustment.NO_TRACE);
     }
 
     /** Applies all lookups to glyphs that all come from different characters. */
@@ -429,16 +434,24 @@ final class GposPositioning {
             int index = entry.getKey();
             boolean isKerning = kerning.get(index);
             effective.set(index, entry.getValue().apply(
-                    run, isKerning ? run.kerning : run.positioning, isKerning ? trace : _ -> {}));
+                    run, isKerning ? run.kerning : run.positioning, isKerning ? trace : PairAdjustment.NO_TRACE));
         }
-        Set<String> effectiveFeatures = new HashSet<>();
+        return new Adjustments(
+                run.kerning, run.positioning, featuresWith(effective), run.attachments, run.marks);
+    }
+
+    /** Returns the tags of the features with any of the given lookups. */
+    private Set<String> featuresWith(BitSet effective) {
+        if (features.isEmpty() || effective.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> tags = new HashSet<>();
         features.forEach((feature, indexes) -> {
             if (indexes.intersects(effective)) {
-                effectiveFeatures.add(feature);
+                tags.add(feature);
             }
         });
-        return new Adjustments(
-                run.kerning, run.positioning, Set.copyOf(effectiveFeatures), run.attachments, run.marks);
+        return Set.copyOf(tags);
     }
 
     /** Glyphs of a run with the results of the lookups so far. */
@@ -599,61 +612,52 @@ final class GposPositioning {
                     left = right;
                     continue;
                 }
-                Optional<PairAdjustment> found = find(run, left, right);
-                if (found.isPresent()) {
-                    PairAdjustment pair = found.get();
-                    trace.accept(pair);
-                    totals[left] = totals[left].plus(pair.leftValue());
-                    isEffective |= !pair.leftValue().equals(ValueRecord.ZERO)
-                            || !pair.rightValue().orElse(ValueRecord.ZERO).equals(ValueRecord.ZERO);
-                    if (pair.rightValue().isPresent()) {
-                        totals[right] = totals[right].plus(pair.rightValue().get());
-                        left = -1; // The right glyph cannot start another pair.
+                int next = right;
+                for (IndexedSubtable indexed : subtables) {
+                    PairValues values = indexed.subtable().find(glyphIds[left], glyphIds[right], run.variations);
+                    if (values == null) {
                         continue;
                     }
+                    // This hides the later subtables, even if all values are zero.
+                    ValueRecord leftValue = run.effective(left, values.left);
+                    ValueRecord rightValue = values.right == null ? null : run.effective(right, values.right);
+                    if (trace != PairAdjustment.NO_TRACE) {
+                        trace.accept(new PairAdjustment(left, right, leftValue, Optional.ofNullable(rightValue),
+                                new PairAdjustment.GposSource(index, indexed.index(), isExtension,
+                                        indexed.subtable().classes(glyphIds[left], glyphIds[right]))));
+                    }
+                    totals[left] = totals[left].plus(leftValue);
+                    isEffective |= !leftValue.equals(ValueRecord.ZERO);
+                    if (rightValue != null) {
+                        totals[right] = totals[right].plus(rightValue);
+                        isEffective |= !rightValue.equals(ValueRecord.ZERO);
+                        next = -1; // The right glyph cannot start another pair.
+                    }
+                    break;
                 }
-                left = right;
+                left = next;
             }
             return isEffective;
-        }
-
-        /** Returns the values from the first subtable that has the pair, even if they are all zero. */
-        private Optional<PairAdjustment> find(Run run, int left, int right) throws FontFormatException {
-            for (IndexedSubtable indexed : subtables) {
-                Optional<PairValues> found = indexed.subtable().find(
-                        run.glyphIds[left], run.glyphIds[right], run.variations);
-                if (found.isPresent()) {
-                    PairValues values = found.get();
-                    return Optional.of(new PairAdjustment(left, right, run.effective(left, values.left()),
-                            values.right().map(value -> run.effective(right, value)),
-                            new PairAdjustment.GposSource(index, indexed.index(), isExtension, values.classes())));
-                }
-            }
-            return Optional.empty();
         }
     }
 
     /**
      * Adjustments of both glyphs of a pair.
      *
-     * @param right   only present if the subtable has values for the right glyph
-     * @param classes only present if the values belong to classes of glyphs
+     * @param right null if the subtable has no values for the right glyph
      */
-    private record PairValues(
-            ValueRecord left, Optional<ValueRecord> right, Optional<PairAdjustment.ClassPair> classes) {
+    private record PairValues(ValueRecord left, ValueRecord right) {
 
         static int size(int leftFormat, int rightFormat) {
             return ValueRecord.size(leftFormat) + ValueRecord.size(rightFormat);
         }
 
         static PairValues read(
-                FontReader reader, int leftFormat, int rightFormat, Optional<PairAdjustment.ClassPair> classes,
-                FontReader parent, GposVariations variations) throws FontFormatException {
+                FontReader reader, int leftFormat, int rightFormat, FontReader parent, GposVariations variations)
+                throws FontFormatException {
             ValueRecord left = ValueRecord.read(reader, leftFormat, parent, variations);
-            Optional<ValueRecord> right = rightFormat == 0
-                    ? Optional.empty()
-                    : Optional.of(ValueRecord.read(reader, rightFormat, parent, variations));
-            return new PairValues(left, right, classes);
+            return new PairValues(
+                    left, rightFormat == 0 ? null : ValueRecord.read(reader, rightFormat, parent, variations));
         }
     }
 
@@ -671,8 +675,11 @@ final class GposPositioning {
         /** Tells whether the subtable cannot match any pair. */
         boolean isEmpty();
 
-        /** Returns the values of a pair, or empty if the next subtable should be tried. */
-        Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException;
+        /** Returns the values of a pair, or null if the next subtable should be tried. */
+        PairValues find(int left, int right, GposVariations variations) throws FontFormatException;
+
+        /** Returns the classes that the values of a pair belong to, or empty if the pair itself is listed. */
+        Optional<PairAdjustment.ClassPair> classes(int left, int right);
     }
 
     /**
@@ -716,17 +723,20 @@ final class GposPositioning {
         }
 
         @Override
-        public Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException {
+        public PairValues find(int left, int right, GposVariations variations) throws FontFormatException {
             int index = coverage.index(left);
             if (index == CoverageTable.NOT_COVERED) {
-                return Optional.empty();
+                return null;
             }
             PairSet set = sets[index];
             int pair = Arrays.binarySearch(set.rightGlyphs, (char) right);
             return pair < 0
-                    ? Optional.empty()
-                    : Optional.of(PairValues.read(set.values(pair), leftFormat, rightFormat, Optional.empty(),
-                            set.table, variations));
+                    ? null : PairValues.read(set.values(pair), leftFormat, rightFormat, set.table, variations);
+        }
+
+        @Override
+        public Optional<PairAdjustment.ClassPair> classes(int left, int right) {
+            return Optional.empty();
         }
     }
 
@@ -798,19 +808,24 @@ final class GposPositioning {
         }
 
         @Override
-        public Optional<PairValues> find(int left, int right, GposVariations variations) throws FontFormatException {
+        public PairValues find(int left, int right, GposVariations variations) throws FontFormatException {
             if (coverage.index(left) == CoverageTable.NOT_COVERED) {
-                return Optional.empty();
+                return null;
             }
             int leftClass = leftClasses.classOf(left);
             int rightClass = rightClasses.classOf(right);
             if (leftClass >= leftCount || rightClass >= rightCount) {
-                return Optional.empty();
+                return null;
             }
             int size = PairValues.size(leftFormat, rightFormat);
             long offset = ((long) leftClass * rightCount + rightClass) * size;
-            return Optional.of(PairValues.read(matrix.slice(offset, size, "pair values"), leftFormat, rightFormat,
-                    Optional.of(new PairAdjustment.ClassPair(leftClass, rightClass)), table, variations));
+            return PairValues.read(
+                    matrix.slice(offset, size, "pair values"), leftFormat, rightFormat, table, variations);
+        }
+
+        @Override
+        public Optional<PairAdjustment.ClassPair> classes(int left, int right) {
+            return Optional.of(new PairAdjustment.ClassPair(leftClasses.classOf(left), rightClasses.classOf(right)));
         }
     }
 
@@ -835,9 +850,8 @@ final class GposPositioning {
             boolean isEffective = false;
             // Consecutive marks have the same base. Each subtable looks for it only once, so the time does not depend
             // on how many parts it has to go back.
-            int[] starts = new int[subtables.size()];
-            int[] bases = new int[subtables.size()];
-            Arrays.fill(starts, -1);
+            int[] starts = null; // Without any marks, there is nothing to look for.
+            int[] bases = null;
             int start = -1; // closest preceding non-mark, even if this lookup skips it
             for (int i = 1; i < run.glyphIds.length; i++) {
                 if (!run.marks.get(i - 1)) {
@@ -851,6 +865,11 @@ final class GposPositioning {
                     int mark = subtable.marks.index(run.glyphIds[i]);
                     if (mark == CoverageTable.NOT_COVERED) {
                         continue;
+                    }
+                    if (starts == null) {
+                        starts = new int[subtables.size()];
+                        bases = new int[subtables.size()];
+                        Arrays.fill(starts, -1);
                     }
                     if (starts[j] != start) {
                         starts[j] = start;
@@ -892,9 +911,8 @@ final class GposPositioning {
                 throws FontFormatException {
             boolean isEffective = false;
             // Each subtable goes over every glyph only once to look for the ligatures.
-            int[] ends = new int[subtables.size()];
-            int[] found = new int[subtables.size()];
-            Arrays.fill(found, -1);
+            int[] ends = null; // only needed for the first mark
+            int[] found = null;
             for (int i = 1; i < run.glyphIds.length; i++) {
                 if (run.skips(filter, i)) {
                     continue;
@@ -904,6 +922,11 @@ final class GposPositioning {
                     int mark = subtable.marks.index(run.glyphIds[i]);
                     if (mark == CoverageTable.NOT_COVERED) {
                         continue;
+                    }
+                    if (ends == null) {
+                        ends = new int[subtables.size()];
+                        found = new int[subtables.size()];
+                        Arrays.fill(found, -1);
                     }
                     for (int k = i - 1; k >= ends[j]; k--) {
                         if (!run.marks.get(k) && !subtable.ignores(run, k)) {

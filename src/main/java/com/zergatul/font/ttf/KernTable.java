@@ -19,6 +19,7 @@ import java.util.function.ObjIntConsumer;
 final class KernTable {
 
     static final String TAG = "kern";
+    static final ObjIntConsumer<PairAdjustment.LegacySource> NO_TRACE = (_, _) -> {};
 
     private static final int SUBTABLE_HEADER_SIZE = 6;
     private static final int PAIRS_HEADER_SIZE = SUBTABLE_HEADER_SIZE + 8;
@@ -89,7 +90,7 @@ final class KernTable {
      * Negative values move the glyphs closer together.
      */
     int adjustment(int leftGlyphId, int rightGlyphId) {
-        return adjustment(leftGlyphId, rightGlyphId, (_, _) -> {});
+        return adjustment(leftGlyphId, rightGlyphId, NO_TRACE);
     }
 
     /**
@@ -103,7 +104,9 @@ final class KernTable {
         for (Pairs pairs : subtables) {
             int index = Arrays.binarySearch(pairs.keys, key);
             if (index >= 0) {
-                trace.accept(new PairAdjustment.LegacySource(pairs.subtable, pairs.override), pairs.values[index]);
+                if (trace != NO_TRACE) {
+                    trace.accept(new PairAdjustment.LegacySource(pairs.subtable, pairs.override), pairs.values[index]);
+                }
                 total = pairs.override ? pairs.values[index] : total + pairs.values[index];
             }
         }

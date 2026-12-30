@@ -15,6 +15,10 @@ import java.util.List;
 record SubstitutedGlyph(
         int glyphId, List<ResolvedGlyph> characters, boolean isExpanded, LigaturePart ligaturePart) {
 
+    SubstitutedGlyph {
+        characters = List.copyOf(characters);
+    }
+
     /** Creates a glyph that has its characters for itself. */
     SubstitutedGlyph(int glyphId, List<ResolvedGlyph> characters) {
         this(glyphId, characters, false, LigaturePart.NONE);

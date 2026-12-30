@@ -23,15 +23,23 @@ final class CharacterResolver {
 
         static Sequence at(String text, int index) {
             int codePoint = text.codePointAt(index);
+            return new Sequence(codePoint, selectorAfter(text, index, codePoint));
+        }
+
+        /** Returns the selector that belongs to the character at an index, or {@link #NO_SELECTOR}. */
+        static int selectorAfter(String text, int index, int codePoint) {
             int next = index + Character.charCount(codePoint);
-            boolean hasSelector = next < text.length() && !Variation.isSelector(codePoint)
-                    && Character.getType(codePoint) != Character.SURROGATE
-                    && Variation.isSelector(text.codePointAt(next));
-            return new Sequence(codePoint, hasSelector ? text.codePointAt(next) : NO_SELECTOR);
+            boolean hasSelector = next < text.length() && Variation.isSelector(text.codePointAt(next))
+                    && !Variation.isSelector(codePoint) && Character.getType(codePoint) != Character.SURROGATE;
+            return hasSelector ? text.codePointAt(next) : NO_SELECTOR;
         }
 
         /** Returns the number of UTF-16 code units. */
         int length() {
+            return length(codePoint, selector);
+        }
+
+        static int length(int codePoint, int selector) {
             return Character.charCount(codePoint) + (selector == NO_SELECTOR ? 0 : Character.charCount(selector));
         }
 
@@ -60,15 +68,17 @@ final class CharacterResolver {
     private final FontFace primary;
     private final FontFallback fallback;
     private final boolean keepsMarks;
-    private final Map<Sequence, Choice> choices = new HashMap<>();
+    private final Map<Sequence, Choice> choices = new HashMap<>(); // without most characters of the primary font
 
     // Only used if marks are kept with their base characters
-    private final Map<Integer, Candidates> candidates = new HashMap<>();
-    private final Map<List<Sequence>, Optional<FontFace>> sharedFaces = new HashMap<>();
+    private final Map<Integer, Candidates> candidates;
+    private final Map<List<Sequence>, Optional<FontFace>> sharedFaces;
 
     CharacterResolver(FontFace primary, FontFallback fallback) {
         this.primary = primary;
         keepsMarks = fallback.strategy() == FallbackStrategy.COMBINING_SEQUENCE;
+        candidates = keepsMarks ? new HashMap<>() : Map.of();
+        sharedFaces = keepsMarks ? new HashMap<>() : Map.of();
         // The same candidates are needed for single characters and for different sequences.
         this.fallback = !keepsMarks ? fallback : codePoint -> candidates.computeIfAbsent(
                 codePoint, _ -> new Candidates(fallback.candidates(codePoint)));
@@ -97,12 +107,13 @@ final class CharacterResolver {
         List<ResolvedGlyph> glyphs = new ArrayList<>(text.length());
         int next;
         for (int index = 0; index < text.length(); index = next) {
-            Sequence sequence = Sequence.at(text, index);
-            next = index + sequence.length();
-            if (sequence.isIgnored()) {
+            int codePoint = text.codePointAt(index);
+            int selector = Sequence.selectorAfter(text, index, codePoint);
+            next = index + Sequence.length(codePoint, selector);
+            if (Variation.isSelector(codePoint)) {
                 continue;
             }
-            if (keepsMarks && isBase(sequence.codePoint())) {
+            if (keepsMarks && isBase(codePoint)) {
                 int end = endOfMarks(text, next);
                 if (end > next) {
                     resolveMarked(text, index, end, glyphs);
@@ -110,9 +121,23 @@ final class CharacterResolver {
                     continue;
                 }
             }
-            glyphs.add(glyph(sequence, index, choose(sequence)));
+            glyphs.add(glyph(codePoint, selector, index));
         }
         return glyphs;
+    }
+
+    /** Resolves a character without regard to others. */
+    private ResolvedGlyph glyph(int codePoint, int selector, int index) {
+        // A custom select() can choose a different face even for characters the primary has. Remember its first
+        // answer. With combining sequences we use our own selector over the caller's candidates.
+        if (selector == NO_SELECTOR && (fallback == FontFallback.NONE || keepsMarks)) {
+            int glyphId = primary.glyphId(codePoint);
+            if (glyphId != 0) {
+                return new ResolvedGlyph(codePoint, Optional.empty(), index, primary, glyphId);
+            }
+        }
+        Sequence sequence = new Sequence(codePoint, selector);
+        return glyph(sequence, index, choose(sequence));
     }
 
     /** Returns the index after the last mark that follows directly, where ignored selectors do not count. */

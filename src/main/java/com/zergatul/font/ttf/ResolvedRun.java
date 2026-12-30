@@ -55,13 +55,12 @@ record ResolvedRun(
             throws FontFormatException {
         Substitutions requested = settings.substitutions();
         List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary.face(), fallback, text);
-        // Every face has a single instance, which is only requested once, even if the answers would differ.
-        Map<FontFace, FontInstance> instances = new HashMap<>();
-        instances.put(primary.face(), primary);
-        // They are requested only once for each face, no matter how many runs it has or what the cache keeps.
-        Map<FontFace, Optional<GsubSubstitution>> substitutionByFace = new HashMap<>();
+        // Instances and lookups are requested only once for each face, no matter how many runs it has, whether the
+        // answers would differ or what the cache keeps. The primary face is often the only one.
+        FaceRules primaryRules = null;
+        Map<FontFace, FaceRules> otherRules = new HashMap<>();
         GsubSubstitution.ExpansionBudget budget = new GsubSubstitution.ExpansionBudget();
-        List<ResolvedRun> runs = new ArrayList<>();
+        List<ResolvedRun> runs = new ArrayList<>(1);
         int end;
         for (int start = 0; start < characters.size(); start = end) {
             FontFace face = characters.get(start).face();
@@ -69,29 +68,50 @@ record ResolvedRun(
             while (end < characters.size() && characters.get(end).face() == face) {
                 end++;
             }
-            FontInstance instance = instances.get(face);
-            if (instance == null) {
-                instance = fallback.instance(face);
-                if (instance.face() != face) {
-                    throw new IllegalStateException("The fallback returned an instance of another face");
+            boolean isPrimary = face == primary.face();
+            FaceRules rules = isPrimary ? primaryRules : otherRules.get(face);
+            if (rules == null) {
+                rules = FaceRules.select(isPrimary ? primary : instance(fallback, face), settings, plans);
+                if (isPrimary) {
+                    primaryRules = rules;
+                } else {
+                    otherRules.put(face, rules);
                 }
-                instances.put(face, instance);
             }
-            List<SubstitutedGlyph> glyphs = characters.subList(start, end).stream().map(SubstitutedGlyph::of).toList();
-            Optional<GsubSubstitution> rules = requested.equals(Substitutions.NONE)
-                    ? Optional.empty()
-                    : substitutionByFace.computeIfAbsent(face, _ -> plans.plan(face, settings).substitution());
-            if (rules.isEmpty()) {
-                runs.add(new ResolvedRun(instance, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
+            SubstitutedGlyph[] single = new SubstitutedGlyph[end - start];
+            for (int i = 0; i < single.length; i++) {
+                single[i] = SubstitutedGlyph.of(characters.get(start + i));
+            }
+            List<SubstitutedGlyph> glyphs = List.of(single);
+            if (rules.substitution.isEmpty()) {
+                runs.add(new ResolvedRun(rules.instance, Substitutions.NONE, false, Set.of(), Set.of(), glyphs));
                 continue;
             }
+            GsubSubstitution substitution = rules.substitution.get();
             List<String> effective = new ArrayList<>();
-            Optional<List<SubstitutedGlyph>> substituted = rules.get().apply(glyphs, effective::add, budget);
-            runs.add(new ResolvedRun(instance, substituted.isPresent() ? requested : Substitutions.NONE,
-                    substituted.isEmpty(), Set.copyOf(rules.get().features()),
-                    Set.copyOf(effective), substituted.orElse(glyphs)));
+            Optional<List<SubstitutedGlyph>> substituted = substitution.apply(glyphs, effective::add, budget);
+            runs.add(new ResolvedRun(rules.instance, substituted.isPresent() ? requested : Substitutions.NONE,
+                    substituted.isEmpty(), substitution.featureSet(),
+                    effective.isEmpty() ? Set.of() : Set.copyOf(effective), substituted.orElse(glyphs)));
         }
         return runs;
+    }
+
+    private static FontInstance instance(FontFallback fallback, FontFace face) throws FontFormatException {
+        FontInstance instance = fallback.instance(face);
+        if (instance.face() != face) {
+            throw new IllegalStateException("The fallback returned an instance of another face");
+        }
+        return instance;
+    }
+
+    /** What all runs of a face have in common. */
+    private record FaceRules(FontInstance instance, Optional<GsubSubstitution> substitution) {
+
+        static FaceRules select(FontInstance instance, LayoutSettings settings, LayoutPlanCache plans) {
+            return new FaceRules(instance, settings.substitutions().equals(Substitutions.NONE)
+                    ? Optional.empty() : plans.plan(instance.face(), settings).substitution());
+        }
     }
 
     FontFace face() {

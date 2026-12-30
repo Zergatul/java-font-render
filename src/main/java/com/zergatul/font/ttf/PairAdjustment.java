@@ -1,6 +1,7 @@
 package com.zergatul.font.ttf;
 
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * What a single subtable of the kerning does to two glyphs of a line. Several of them can apply to the same pair, and
@@ -16,6 +17,9 @@ import java.util.Optional;
  */
 record PairAdjustment(
         int left, int right, ValueRecord leftValue, Optional<ValueRecord> rightValue, Source source) {
+
+    /** Pass this when only the kerning is needed, so the layout can skip building explanations for each pair. */
+    static final Consumer<PairAdjustment> NO_TRACE = _ -> {};
 
     /** Returns the same adjustment with both indices increased, to convert those of a run to those of its line. */
     PairAdjustment shift(int offset) {

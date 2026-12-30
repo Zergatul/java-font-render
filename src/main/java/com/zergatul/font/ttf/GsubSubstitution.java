@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -90,12 +91,14 @@ final class GsubSubstitution {
     private final List<Lookup> lookups; // in the order of application, each with at least one subtable
     private final Map<Integer, Lookup> lookupsByIndex; // includes nested ones
     private final Map<String, BitSet> features; // indexes of the lookups of each selected feature that has any
+    private final Set<String> featureSet; // the tags alone, so that runs can share them
 
     private GsubSubstitution(
             List<Lookup> lookups, Map<Integer, Lookup> lookupsByIndex, Map<String, BitSet> features) {
         this.lookups = lookups;
         this.lookupsByIndex = lookupsByIndex;
         this.features = features;
+        featureSet = Set.copyOf(features.keySet());
     }
 
     /** Reads the substitutions of {@link Substitutions#STANDARD}. */
@@ -143,6 +146,11 @@ final class GsubSubstitution {
      */
     List<String> features() {
         return List.copyOf(features.keySet());
+    }
+
+    /** Returns the same as {@link #features()} without their order. The set is unmodifiable and always the same. */
+    Set<String> featureSet() {
+        return featureSet;
     }
 
     /**

@@ -51,11 +51,19 @@ record ValueRecord(int xPlacement, int yPlacement, int xAdvance) {
                 default -> {} // vertical advance and its variations, reserved fields
             }
         }
-        return new ValueRecord(xPlacement, yPlacement, xAdvance);
+        return of(xPlacement, yPlacement, xAdvance);
+    }
+
+    /** Returns {@link #ZERO} itself for zero values, which are the most common ones. */
+    private static ValueRecord of(int xPlacement, int yPlacement, int xAdvance) {
+        return (xPlacement | yPlacement | xAdvance) == 0 ? ZERO : new ValueRecord(xPlacement, yPlacement, xAdvance);
     }
 
     ValueRecord plus(ValueRecord other) {
-        return new ValueRecord(
+        if (equals(ZERO)) {
+            return other;
+        }
+        return other.equals(ZERO) ? this : new ValueRecord(
                 xPlacement + other.xPlacement, yPlacement + other.yPlacement, xAdvance + other.xAdvance);
     }
 }

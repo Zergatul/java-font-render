@@ -113,6 +113,9 @@ interface FontFallback {
     /** Returns a fallback with the same candidates and instances, but another strategy. This one stays as it is. */
     default FontFallback with(FallbackStrategy strategy) {
         Objects.requireNonNull(strategy, "strategy");
+        if (this == NONE && strategy == FallbackStrategy.CHARACTER) {
+            return NONE;
+        }
         FontFallback source = this;
         return new FontFallback() {
             @Override
