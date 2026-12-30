@@ -15,6 +15,16 @@ record HintLimits(
     private static final int VERSION_1_0 = 0x00010000;
     private static final int OFFSET = 14; // of the first limit
 
+    /** Rejects numbers that the table cannot have, so that they also limit how much memory the programs need. */
+    HintLimits {
+        for (int limit : new int[] { maxZones, maxTwilightPoints, maxStorage, maxFunctionDefs, maxInstructionDefs,
+                maxStackElements, maxSizeOfInstructions }) {
+            if (limit < 0 || limit > 0xFFFF) {
+                throw new IllegalArgumentException("Limit must be an unsigned 16-bit number, but it is " + limit);
+            }
+        }
+    }
+
     /** Reads the limits from a reader positioned at the start of {@code maxp}. */
     static HintLimits read(FontReader maxp) throws FontFormatException {
         int version = maxp.readInt32();

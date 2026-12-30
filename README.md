@@ -1266,7 +1266,7 @@ The field accepts up to 2,000 UTF-16 code units and truncates longer input witho
 
 ### Hinting in the viewer
 
-`Hinting…` opens a window that stays next to the viewer and follows its glyph and size. It shows the TrueType instructions of the font and compares three images of the glyph: the one of this library, which is never hinted, and hinted monochrome and grayscale from [FreeType](https://freetype.org). This is for investigating hinting. The library itself does not execute any instructions.
+`Hinting…` opens a window that stays next to the viewer and follows its glyph and size. It shows the TrueType instructions of the font and compares three images of the glyph: the one of this library, which is never hinted, and hinted monochrome and grayscale from [FreeType](https://freetype.org). This is for investigating hinting. The library itself does not execute any instructions for rendering.
 
 FreeType needs a native library, so it is optional. Without it, the instructions and the unhinted image are still available. To use it, add `-PfreeType`:
 
@@ -1290,6 +1290,32 @@ FreeType needs a native library, so it is optional. Without it, the instructions
 - The rest of a glyph is only read up to its instructions, so they can be available even if the outline is malformed.
 - `InstructionReader` steps through a program in the order in which it is stored, and `Disassembler` lists it as text. Bits that select a variant follow the name, such as `MIRP[01101]`. The data of a push belongs to its instruction, with unsigned bytes and signed words.
 - Opcodes that the specification does not define are listed as `undefined_7B` and take one byte, because a font can define them with `IDEF`. If a program ends within the data of a push, this is the last instruction, and it is marked as truncated.
+
+### Executing instructions
+
+`HintInterpreter` can run small programs independently of rendering. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
+
+- all pushes, and the instructions that manipulate the stack
+- comparisons, logic and signed 26.6 arithmetic
+- reading and writing the storage area and control values, in pixels (`WCVTP`) or font units (`WCVTF`)
+- `IF`, relative jumps, function definitions, `CALL` and `LOOPCALL`
+
+Instructions that need points or graphics state, including `ROUND`, `ODD` and `EVEN`, are still unsupported. The same applies to `GETINFO` and `IDEF`. Executing an unsupported instruction produces an error that names it. Skipping one is allowed.
+
+```java
+HintState font = HintInterpreter.run(Kind.FPGM, fpgm, HintState.initial(limits)).state();
+HintState size = HintInterpreter.run(Kind.PREP, prep, font.withControlValues(cvt, scale)).state();
+HintInterpreter.Result glyph = HintInterpreter.run(Kind.GLYPH, program, size); // glyph.stack(), glyph.state()
+```
+
+- A `HintState` never changes. Each program returns a new one, and arrays are only copied before the first change. All glyphs start from the state after `prep`, so what they write is never visible to other glyphs. `withControlValues` keeps the functions, scales the control values and clears the storage area. The stack is always empty at the start.
+- `fpgm` belongs to no size and therefore has no control values. Accessing them there is an error.
+- Values have 32 bits, are signed in comparisons, and wrap on overflow. `DIV` truncates. `MUL` and the scale round to the nearest number, with ties away from zero as in FreeType. Unwritten storage is 0. Scaling assumes square pixels.
+- Errors include the program, byte offset and instruction. They cover stack underflow, invalid indices and running out of code while looking for a matching `ELSE` or `EIF`. There is no separate check for balanced branches. Jumps must stay within the current program or function, but can land inside the data of a push.
+- Some fonts exceed their declared limits. The interpreter allows at least 64 functions and adds 50% or 128 elements to the declared stack size, whichever adds more. The storage area has exactly the declared size.
+- A program can have up to 32 nested calls and 4,194,304 steps. Each instruction is a step, whether executed or skipped, and so are pushed values and the elements that `MINDEX` moves. This also stops endless loops and huge counts of `LOOPCALL`. `cvt` can have up to 65,536 values.
+
+The optional `freeTypeTest` suite checks calculations at several sizes. A generated font uses the result as the height of a rectangle, so the test can recover FreeType's result from the rendered pixels and compare it with the Java stack.
 
 ### Counting instructions
 

@@ -4,7 +4,7 @@ import java.util.Objects;
 
 /**
  * Steps through TrueType instructions in the order in which they are stored, without executing them. This includes
- * instructions that are never reached.
+ * instructions that are never reached. {@link HintInterpreter} uses {@link #seek} for a different order.
  *
  * <p>The data that follows a push instruction belongs to it. Every other opcode is a single byte, also if it is not
  * defined, because a font can define it itself with {@code IDEF}. So there is always a next instruction until the end
@@ -80,6 +80,14 @@ final class InstructionReader {
         return isDefined(opcode) ? MNEMONICS[opcode] : String.format("undefined_%02X", opcode);
     }
 
+    /**
+     * Continues with the instruction at the given position, or at the end if this is the length of the program. Nothing
+     * checks whether an instruction starts there.
+     */
+    void seek(int position) {
+        this.position = Objects.checkIndex(position, program.length + 1);
+    }
+
     /** Moves to the next instruction, or returns false at the end. */
     boolean next() {
         if (position == program.length) {
@@ -119,7 +127,7 @@ final class InstructionReader {
         return offset;
     }
 
-    /** Returns the position after the instruction and its data. */
+    /** Returns the position after the instruction and its data, or the target after {@link #seek}. */
     int endOffset() {
         return position;
     }
