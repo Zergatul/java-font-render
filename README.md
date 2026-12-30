@@ -200,7 +200,7 @@ Cubic curves are divided where they turn back vertically, so every part crosses 
 - If the crossing is at a simple fraction such as the midpoint, the solver prefers that fraction when it evaluates to the sample row. At an exact horizontal inflection on the row, the rasterizer can calculate the crossing directly from the control points. Rounding can still affect the result, especially where a curve is almost horizontal.
 - Two different curves with the same shape, such as a curve and its two halves, can have slightly different crossings. They only cancel out up to rounding.
 
-Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. Large masks with many samples are slow, and total work is not limited.
+Masks larger than 8192 pixels on either side are rejected before allocation, as are glyphs that extend more than 2^30 pixels from their origin. Shapes thinner than the sample spacing can be missed or broken up, since there is no dropout control. For hinted glyphs with one bit per pixel, there is a separate [monochrome rasterizer](#monochrome-rasterizer). Large masks with many samples are slow, and total work is not limited.
 
 ## Faces and sizes
 
@@ -1271,7 +1271,7 @@ In Single glyph mode, click `Hinting…` to inspect the font's TrueType instruct
 | Image | Outline | Pixels |
 | --- | --- | --- |
 | Java unhinted | Original font outline | `ReferenceSupersamplingRasterizer` |
-| Java hinted | [`HintedFace`](#hinting-glyphs) with interpreter 35 | `ReferenceSupersamplingRasterizer` with the same samples |
+| Java hinted | [`HintedFace`](#hinting-glyphs) with interpreter 35 | `ReferenceSupersamplingRasterizer` with the same samples, or [`MonochromeRasterizer`](#monochrome-rasterizer) with `Java monochrome` |
 | FreeType monochrome | hinted by [FreeType](https://freetype.org) | one bit per pixel |
 | FreeType grayscale | hinted by FreeType | 256 levels, from the covered area instead of samples |
 
@@ -1279,8 +1279,9 @@ Only the Hinting window uses the Java hinting engine. The main window and the li
 
 Try Verdana's `M` at 13 pixels per em. Set `Java samples` to 1 and hide both outlines to compare the stems. Then show the outlines to see which edges moved.
 
-- Compare the **two Java images** to isolate hinting. Both use the same sampling grid.
-- Compare **Java hinted and FreeType monochrome** with interpreter 35 and one sample per pixel to investigate rasterization. FreeType can preserve thin strokes with drop-out control. It also treats edges through pixel centers differently.
+- Compare the **two Java images** to isolate hinting. Both use the same sampling grid unless `Java monochrome` is selected.
+- Compare **Java hinted and FreeType monochrome** with interpreter 35 and `Java monochrome` to investigate rasterization. Most of the remaining differences come from drop-out control, with which FreeType preserves thin strokes. From 24 pixels per em, there are also [rounding differences](#monochrome-rasterizer) next to the outline.
+- Set `Java samples` to 1 and switch `Java monochrome` on and off to compare the **two rasterizers**. They differ where the center of a pixel is exactly on the outline.
 - Compare **Java hinted and FreeType grayscale** with more samples to see how supersampling approximates area coverage. Curves and overlapping contours can still differ. Some fonts, including Segoe UI, also run different instructions for grayscale. Java always reports a monochrome target.
 
 The instructions and both Java images work without native dependencies. Add `-PfreeType` to enable the FreeType images.
@@ -1293,6 +1294,7 @@ The instructions and both Java images work without native dependencies. Add `-Pf
 - Gradle loads [LWJGL](https://www.lwjgl.org) 3.4.3 from Maven Central or its cache. The Windows x64 binding includes FreeType 2.14.3. Gradle selects the native library for Windows, Linux or macOS on x64 or ARM64. Use `-PlwjglNatives=natives-windows-x86` to select another platform or `-PlwjglVersion=3.4.1` to select another version. The library artifact and the default build have no native dependency.
 - All images have the same face, glyph ID, size, scale and position, and the origin of each one is at the corner between four pixels. They always show the default instance of a variable font, without the selected offset and without color layers. The window says when this differs from the main one.
 - `Java samples` sets the rows and columns of samples per pixel for both Java images. It starts with the number in the main window, and neither affects the other afterwards.
+- `Java monochrome` draws the hinted image with one bit per pixel and adds `monochrome` to its title. It is off at first. The number of samples is kept, and still applies to the unhinted image.
 - Dashed lines belong to the unhinted glyph and solid ones to the hinted glyph. `Unhinted outline` (blue) and `Hinted outline` (orange) can be shown over all images independently. The hinted one always comes from this library, also over the images of FreeType. The red lines are the origin and baseline.
 - The dashed green line marks the unhinted advance. Each hinted image also has a solid green line for its own advance. The number in parentheses gives the change in pixels. FreeType can take advance widths from `hdmx`, which the Java hinting [does not use](#hinting-glyphs).
 - The images are in one row, or in two if that makes them larger. Drag the divider to change the space for the instructions.
@@ -1419,7 +1421,7 @@ This software is based in part on the work of the [FreeType Team](https://freety
 
 ### Hinting glyphs
 
-`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines. Only the [hinting window](#hinting-in-the-viewer) of the viewer draws the result.
+`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines. Only the [hinting window](#hinting-in-the-viewer) of the viewer draws the result, with samples or with the [monochrome rasterizer](#monochrome-rasterizer).
 
 ```java
 HintedFace face = HintedFace.read(new FontFile(reader).directory(0)); // runs fpgm
@@ -1472,6 +1474,43 @@ The optional `freeTypeTest` suite compares all points, flags, contours and advan
 
 This samples up to 300 glyphs per face at six sizes from 9 to 50 pixels per em. This includes composite glyphs. The test reports how many cases it compared, why it skipped any faces and the first error for each face where both implementations rejected a glyph.
 
+### Monochrome rasterizer
+
+`MonochromeRasterizer` renders a [hinted glyph](#hinting-glyphs) with one bit per pixel, by the same rule as FreeType without drop-out control. It is internal and only used by the [hinting window](#hinting-in-the-viewer).
+
+```java
+CoverageMask mask = MonochromeRasterizer.rasterize(glyph); // only 0 and 255
+```
+
+- A pixel is filled if its center is inside the shape or exactly on the outline. The non-zero winding rule applies to all contours together, whatever their direction.
+- The outline counts everywhere: on all sides of a shape, at the borders of holes, between overlapping contours, and for contours without area. Contours of a single point draw nothing. In contrast, one sample per pixel of the [reference rasterizer](#reference-rasterizer) leaves out centers on the right and bottom.
+- Lines use integer arithmetic. For quadratic curves, a floating-point estimate locates the crossing. If it falls within a millionth of a pixel of a center, an exact integer comparison decides which side the center is on. Reversing a contour or changing its first point leaves the pixels unchanged.
+- The origin is always at the corner between four pixels. The mask has the same size and offsets as that of the reference rasterizer.
+- There is no drop-out control yet, so thin strokes can have gaps or vanish. The settings from `SCANCTRL` and `SCANTYPE` are not used.
+- Cubic curves are not supported, because TrueType instructions only exist for quadratic ones.
+- Masks larger than 8192 pixels on either side are rejected before allocation. While tracing the outline, the rasterizer also limits non-horizontal edges to 2<sup>24</sup> row crossings in total.
+
+To see the difference in the hinting window, try Verdana’s `M` at 13 pixels per em with one sample per pixel and FreeType interpreter 35. Turn on **Java monochrome**. The flat tip in the middle of the letter now covers the pixel centered at (5.5, 1.5) relative to the baseline origin.
+
+FreeType can still fill other pixels next to the outline, even without drop-out control.
+
+- It rounds intersections to 1/64 of a pixel, or to 1/4096 below 24 pixels per em, and replaces curves by short lines. Centers that are only close to the outline can then count as being on it, or change sides. This library does not imitate the rounding.
+- If a contour starts at a step that goes through the center of a row or column, FreeType drops one of the two intersections there. The corner is missing if it is at the center of a pixel. The result depends on the starting point.
+
+The rule was derived from `ftraster.c` of FreeType 2.14.3, but the implementation is independent and contains none of its code. The optional `freeTypeTest` suite gives the same outlines to both and compares every pixel relative to the origin. Glyphs with only horizontal and vertical edges have to be identical, except for the corners described above. For any others, the distance from each different pixel to the outline is checked. The limit is 0.02 pixels with the high precision and 0.25 with the low one.
+
+```powershell
+.\gradlew.bat freeTypeTest --tests "*MonochromeComparison*" "-PcomparisonFonts=C:/Windows/Fonts"
+```
+
+This samples up to 300 glyphs per face at 9, 12, 13, 16, 27 and 50 pixels per em. The output in the test report has separate numbers for both precisions, one sample per pixel, and the pixels that drop-out control adds with the settings of the font. For sizes from 24 pixels per em, it repeats the comparison with FreeType set to the high precision. On one Windows 11 installation with 169 faces, the results without drop-out control were:
+
+| FreeType | Glyphs | Different glyphs | Different pixels | Greatest distance | Different with one sample per pixel |
+| --- | --- | --- | --- | --- | --- |
+| Below 24 pixels per em | 184,640 | 1,112 | 1,125 of 5.5 million | 0.013 pixels | 34,000 pixels |
+| From 24 pixels per em | 92,320 | 56,829 | 144,469 of 26.0 million | 0.133 pixels | 188,790 pixels |
+| The same with high precision | 92,320 | 2,053 | 2,119 of 25.9 million | 0.004 pixels | 46,436 pixels |
+
 ### Counting instructions
 
 `hintCensus` counts the instructions in font files. It needs neither the viewer window nor FreeType.
@@ -1497,7 +1536,7 @@ Use the Gradle wrapper with JDK 25. On Windows, run the following commands from 
 .\gradlew.bat comparisonTest
 ```
 
-The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-glyphs) and the images of the hinting window with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
+The default `check` and `build` tasks run the regular and viewer tests. `.\gradlew.bat freeTypeTest` checks the optional FreeType renderer of the [viewer](#hinting-in-the-viewer) and compares [hinted glyphs](#hinting-glyphs), [monochrome images](#monochrome-rasterizer) and the images of the hinting window with FreeType. It uses generated fonts and needs the native library. To run all suites in one invocation, use `.\gradlew.bat check comparisonTest freeTypeTest`. Each suite writes its own report under `build/reports/tests/<task>/index.html`.
 
 ### Comparison with HarfBuzz
 
@@ -1682,7 +1721,7 @@ All Java sources currently use `com.zergatul.font.ttf`.
 | `src/viewer/java` | Glyph and text viewer, the only non-test code that uses Swing and Java2D, though never to read fonts, and the instruction census |
 | `src/freeType/java` | Optional FreeType renderer of the viewer, only compiled with `-PfreeType` or for its tests |
 | `src/viewerTest/java` | Headless tests of the viewer, independent of installed fonts |
-| `src/freeTypeTest/java` | Tests of the FreeType renderer and comparisons of hinted points with its native library, not a part of `build` |
+| `src/freeTypeTest/java` | Tests of the FreeType renderer and comparisons of hinted points and monochrome images with its native library, not a part of `build` |
 | `src/comparisonTest/java` | Reference renderer, font and shaper adapters, and differential tests |
 
 Keep any reference library dependencies in the `comparisonTest` suite in `build.gradle.kts`, except for the optional FreeType renderer, which has its own source set. The rasterizer comparison uses AWT's `Path2D.contains` at each sample center to check coverage for generated outlines with quadratic and cubic curves. A separate smoke test renders the same AWT glyph twice, shifting its baseline by one pixel to verify that the comparison detects the error.

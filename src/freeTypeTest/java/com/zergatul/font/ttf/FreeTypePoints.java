@@ -57,6 +57,16 @@ final class FreeTypePoints implements AutoCloseable {
     }
 
     Optional<Outline> load(int faceIndex, int glyphId, int pixelsPerEm) throws IOException {
+        return load(faceIndex, glyphId, pixelsPerEm, (_, slot) -> copy(slot));
+    }
+
+    /** Uses a hinted glyph before it is released. */
+    interface Reader<T> {
+        T read(long library, FT_GlyphSlot slot) throws IOException;
+    }
+
+    /** Returns what the reader returns, or nothing in the same cases as above. */
+    <T> Optional<T> load(int faceIndex, int glyphId, int pixelsPerEm, Reader<T> reader) throws IOException {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer pointer = stack.mallocPointer(1);
             check(FT_New_Memory_Face(library, file, faceIndex, pointer));
@@ -67,11 +77,16 @@ final class FreeTypePoints implements AutoCloseable {
                 int flags = FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | FT_LOAD_PEDANTIC | FT_LOAD_COMPUTE_METRICS
                         | FT_RENDER_MODE_MONO << 16;
                 return FT_Load_Glyph(face, glyphId, flags) == 0
-                        ? Optional.of(copy(face.glyph())) : Optional.empty();
+                        ? Optional.of(reader.read(library, face.glyph())) : Optional.empty();
             } finally {
                 FT_Done_Face(face);
             }
         }
+    }
+
+    /** Renders any outline without drop-out control, see {@link FreeTypeBitmaps}. The font is not used. */
+    CoverageMask render(HintedGlyph glyph, boolean highPrecision) throws IOException {
+        return FreeTypeBitmaps.render(library, glyph, highPrecision);
     }
 
     private static Outline copy(FT_GlyphSlot slot) {
@@ -103,7 +118,7 @@ final class FreeTypePoints implements AutoCloseable {
         MemoryUtil.memFree(file);
     }
 
-    private static void check(int error) throws IOException {
+    static void check(int error) throws IOException {
         if (error != 0) {
             throw new IOException(String.format("FreeType error 0x%02X", error));
         }

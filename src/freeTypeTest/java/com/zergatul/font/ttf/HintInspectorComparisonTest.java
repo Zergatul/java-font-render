@@ -3,10 +3,12 @@ package com.zergatul.font.ttf;
 import com.zergatul.font.ttf.HintComparison.Image;
 import com.zergatul.font.ttf.HintComparison.Status;
 import com.zergatul.font.ttf.HintInspector.Subject;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -26,11 +28,11 @@ class HintInspectorComparisonTest {
 
         // One sample at the center of each pixel is the rule for monochrome, apart from drop-out control. If an edge is
         // exactly at the center, FreeType fills the pixel on both sides of a shape. No edge is at any of these sizes.
-        HintComparison single = inspector.compare(new Subject(font, 0, pixelsPerEm, 1, 35));
+        HintComparison single = inspector.compare(new Subject(font, 0, pixelsPerEm, 1, false, 35));
         for (Image image : single.images()) {
             assertEquals(Status.DRAWN, image.status(), image.detail());
         }
-        HintComparison exact = inspector.compare(new Subject(font, 0, pixelsPerEm, 64, 35));
+        HintComparison exact = inspector.compare(new Subject(font, 0, pixelsPerEm, 64, false, 35));
         assertEquals(single.images().get(1).advance(), single.images().get(2).advance());
         assertEquals(single.images().get(1).advance(), single.images().get(3).advance());
         OutlineBounds area = exact.area();
@@ -41,6 +43,19 @@ class HintInspectorComparisonTest {
                 assertEquals(coverage(exact.images().get(3), x, y), coverage(exact.images().get(1), x, y), 3, position);
             }
         }
+    }
+
+    /** The sides and the top go through the centers of pixels, which only the monochrome image fills on every side. */
+    @Test
+    void monochromeImageMatchesFreeType() throws FontFormatException {
+        ViewerFont font = new ViewerFile(Path.of("test.ttf"), new HintFontBuilder().box(150, 300, 550).build())
+                .openFace(0);
+        HintInspector inspector = new HintInspector(HintedRasterizer::find);
+        List<Image> images = inspector.compare(new Subject(font, 0, 10, 1, true, 35)).images();
+        assertEquals(Status.DRAWN, images.get(2).status(), images.get(2).detail());
+        assertEquals(0, CoverageDiff.compare(images.get(2).mask(), images.get(1).mask()).differingPixels());
+        Image samples = inspector.compare(new Subject(font, 0, 10, 1, false, 35)).images().get(1);
+        assertEquals(6, CoverageDiff.compare(images.get(2).mask(), samples.mask()).differingPixels());
     }
 
     private static int coverage(Image image, int x, int y) {

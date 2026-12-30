@@ -18,11 +18,12 @@ import java.util.function.Supplier;
  * Reads the instructions of a glyph and renders it with and without them, for the hinting window.
  *
  * <p>Both images of this library come from {@link ReferenceSupersamplingRasterizer} with the same samples, so they only
- * differ in their outline: the one of the font, and the one after {@link HintedFace} has executed the instructions. The
- * other two are from a {@link HintedRasterizer} if there is one. A failure of one image does not affect the others.
+ * differ in their outline: the one of the font, and the one after {@link HintedFace} has executed the instructions. On
+ * request, {@link MonochromeRasterizer} draws the hinted one instead. The other two images are from a
+ * {@link HintedRasterizer} if there is one. A failure of one image does not affect the others.
  *
- * <p>An instance keeps what it has prepared for the last font, size and glyph. So another number of samples only draws
- * both images of this library again, and another interpreter only the other two. It must not be used by several threads
+ * <p>An instance keeps what it has prepared for the last font, size and glyph. Changing the sample count redraws
+ * only the sampled images. Changing the interpreter redraws only FreeType's images. It must not be used by several threads
  * at once.
  */
 final class HintInspector {
@@ -33,9 +34,12 @@ final class HintInspector {
      * What to inspect.
      *
      * @param samplesPerAxis     only for this library
+     * @param monochrome         whether to draw the hinted image of this library with one bit per pixel instead of
+     *                           samples. The unhinted one always uses samples.
      * @param interpreterVersion only for the other renderer. This library always uses version 35.
      */
-    record Subject(ViewerFont font, int glyphId, int pixelsPerEm, int samplesPerAxis, int interpreterVersion) {
+    record Subject(ViewerFont font, int glyphId, int pixelsPerEm, int samplesPerAxis, boolean monochrome,
+                   int interpreterVersion) {
 
         boolean isSameGlyph(Subject other) {
             return font == other.font && glyphId == other.glyphId;
@@ -49,7 +53,7 @@ final class HintInspector {
 
     private record ScaledGlyph(Size size, int glyphId) {}
 
-    private record JavaGlyph(ScaledGlyph glyph, int samplesPerAxis) {}
+    private record JavaGlyph(ScaledGlyph glyph, int samplesPerAxis, boolean monochrome) {}
 
     private record NativeGlyph(ScaledGlyph glyph, int interpreterVersion) {}
 
@@ -104,7 +108,8 @@ final class HintInspector {
     private final Last<Size, Attempt<HintedSize>> sizes = new Last<>();
     private final Last<ScaledGlyph, Attempt<Original>> originals = new Last<>();
     private final Last<ScaledGlyph, Attempt<Hinted>> hintedGlyphs = new Last<>();
-    private final Last<JavaGlyph, List<Image>> javaImages = new Last<>();
+    private final Last<JavaGlyph, Image> unhintedImages = new Last<>();
+    private final Last<JavaGlyph, Image> hintedImages = new Last<>();
     private final Last<NativeGlyph, List<Image>> nativeImages = new Last<>();
 
     /** @param rasterizer finds the other renderer, which is only called once and not before it is needed */
@@ -123,8 +128,10 @@ final class HintInspector {
         Attempt<Original> original = originals.get(key, HintInspector::read);
         Attempt<Hinted> hinted = hintedGlyphs.get(key, this::hint);
         List<Image> images = new ArrayList<>(ComparisonView.IMAGE_COUNT);
-        images.addAll(javaImages.get(new JavaGlyph(key, subject.samplesPerAxis),
-                _ -> List.of(drawUnhinted(original, subject), drawHinted(hinted, subject))));
+        images.add(unhintedImages.get(new JavaGlyph(key, subject.samplesPerAxis, false),
+                _ -> drawUnhinted(original, subject)));
+        images.add(hintedImages.get(new JavaGlyph(key, subject.monochrome ? 1 : subject.samplesPerAxis, subject.monochrome),
+                _ -> drawHinted(hinted, subject)));
         images.addAll(nativeImages.get(new NativeGlyph(key, subject.interpreterVersion), this::drawNative));
         return HintComparison.of(images, original.value.flatMap(Original::contours),
                 hinted.value.flatMap(Hinted::contours), subject.pixelsPerEm,
@@ -178,22 +185,25 @@ final class HintInspector {
     }
 
     private static Image drawHinted(Attempt<Hinted> attempt, Subject subject) {
-        String title = "Java hinted";
+        String title = subject.monochrome ? "Java hinted, monochrome" : "Java hinted";
         if (attempt.value.isEmpty()) {
             return Image.failed(title, Optional.empty(), attempt.problem);
         }
         HintedGlyph glyph = attempt.value.get().glyph;
         Optional<Double> advance = Optional.of(glyph.advanceWidth() / (double) F26Dot6.ONE);
         // Its coordinates are already pixels. Instructions can move points anywhere, so the limits are necessary.
+        int samplesPerAxis = subject.monochrome ? 1 : subject.samplesPerAxis;
         Optional<String> problem = glyph.bounds().filter(OutlineBounds::hasArea).flatMap(
                 bounds -> GlyphRender.checkWorkload(bounds, 1,
-                        GlyphRender.workload(glyph, bounds, 1, subject.samplesPerAxis)));
+                        GlyphRender.workload(glyph, bounds, 1, samplesPerAxis)));
         if (problem.isPresent()) {
             return Image.failed(title, advance, problem.get());
         }
         try {
-            CoverageMask mask = new ReferenceSupersamplingRasterizer(subject.samplesPerAxis).rasterize(glyph, 1, 0, 0);
-            return Image.drawn(title, mask, advance, describeSamples(subject) + ", interpreter 35, strict"
+            CoverageMask mask = subject.monochrome ? MonochromeRasterizer.rasterize(glyph)
+                    : new ReferenceSupersamplingRasterizer(samplesPerAxis).rasterize(glyph, 1, 0, 0);
+            String pixels = subject.monochrome ? "One bit per pixel, no drop-out control" : describeSamples(subject);
+            return Image.drawn(title, mask, advance, pixels + ", interpreter 35, strict"
                     + (attempt.value.get().skipsPrograms
                     ? "\nprep disables the instructions of glyphs at this size." : ""));
         } catch (IllegalArgumentException e) {

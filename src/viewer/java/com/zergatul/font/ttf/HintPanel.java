@@ -48,10 +48,13 @@ final class HintPanel extends JPanel {
     private final Timer busyTimer = new Timer(BUSY_DELAY, _ -> busy.setText("Rendering…"));
     private final JTextArea notes = ControlPanel.note(2);
     private final SliderSpinner samples = SliderSpinner.ofIntegers("Java samples",
-            "Sample rows and columns in each pixel of both Java images. 1 is closest to monochrome FreeType, and high"
-                    + " numbers to grayscale.",
+            "Sample rows and columns in each pixel of the Java images, except for the hinted one if it is monochrome."
+                    + " 1 is closest to monochrome FreeType, and high numbers to grayscale.",
             1, ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS,
             ReferenceSupersamplingRasterizer.MAX_SAMPLES_PER_AXIS, this::optionsChanged);
+    private final JCheckBox monochrome = Theme.describe(new JCheckBox("Java monochrome"), "Java monochrome",
+            "Draw the hinted Java image with one bit per pixel by the rule of FreeType, but without drop-out control. "
+                    + "The number of samples is kept and still applies to the unhinted image.");
     private final JComboBox<Integer> interpreter = new JComboBox<>(INTERPRETER_VERSIONS);
     private final ComparisonView comparison = new ComparisonView();
     private final JTabbedPane tabs = new JTabbedPane();
@@ -82,8 +85,10 @@ final class HintPanel extends JPanel {
         Theme.describe(interpreter, "FreeType interpreter", "Version 40 ignores most horizontal hints in grayscale. "
                 + "Version 35 uses traditional grid fitting, as this library always does.");
         interpreter.addActionListener(_ -> optionsChanged());
+        monochrome.addActionListener(_ -> optionsChanged());
         JPanel options = new JPanel(new WrapLayout(22, 6));
         options.add(row(new JLabel("Java samples"), samples));
+        options.add(monochrome);
         options.add(outlineOption("Unhinted outline", "Draw the outline of the font over every image",
                 ComparisonView.UNHINTED, true, comparison::setUnhintedVisible));
         options.add(outlineOption("Hinted outline",
@@ -150,7 +155,8 @@ final class HintPanel extends JPanel {
         if (subject == null) {
             samples.setValue(settings.samplesPerAxis());
         }
-        inspect(new Subject(font, glyphId, settings.pixelsPerEm(), samples.intValue(), interpreterVersion()));
+        inspect(new Subject(font, glyphId, settings.pixelsPerEm(), samples.intValue(),
+                monochrome.isSelected(), interpreterVersion()));
     }
 
     /** Ignores the result of the current task and does not start another one. */
@@ -162,7 +168,7 @@ final class HintPanel extends JPanel {
     private void optionsChanged() {
         if (subject != null) {
             inspect(new Subject(subject.font(), subject.glyphId(), subject.pixelsPerEm(),
-                    samples.intValue(), interpreterVersion()));
+                    samples.intValue(), monochrome.isSelected(), interpreterVersion()));
         }
     }
 

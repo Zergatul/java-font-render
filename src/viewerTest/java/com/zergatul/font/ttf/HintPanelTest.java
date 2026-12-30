@@ -83,6 +83,36 @@ class HintPanelTest {
     }
 
     @Test
+    void monochromeKeepsTheSamples() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            JCheckBox monochrome = checkBox("Java monochrome");
+            assertFalse(monochrome.isSelected());
+            panel.show(font(), 1, SETTINGS, true);
+            runTasks();
+            assertEquals(2, countLines("4 × 4 samples"));
+            assertFalse(text().contains("Java hinted, monochrome"), text());
+
+            monochrome.doClick(0);
+            runTasks();
+            assertTrue(text().contains("Java hinted, monochrome"), text());
+            assertEquals(1, countLines("One bit per pixel, no drop-out control, interpreter 35"));
+            assertEquals(1, countLines("4 × 4 samples"));
+            panel.show(font(), 0, SETTINGS, true); // It stays selected for other glyphs.
+            runTasks();
+            assertTrue(text().contains("Java hinted, monochrome"), text());
+
+            monochrome.doClick(0);
+            runTasks();
+            assertEquals(2, countLines("4 × 4 samples"));
+            assertEquals(4, requests.size()); // Only another glyph matters for the other renderer.
+        });
+    }
+
+    private long countLines(String start) {
+        return text().lines().filter(line -> line.startsWith(start)).count();
+    }
+
+    @Test
     void onlyInspectsTheLatestGlyph() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             ViewerFont font = font();
