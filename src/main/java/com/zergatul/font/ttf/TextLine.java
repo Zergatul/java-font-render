@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -190,6 +191,11 @@ final class TextLine {
     private final List<Run> runs;
     private final List<LineGlyph> glyphs;
     private final double advanceWidth;
+    // Filled on request, possibly by several threads that draw the same line.
+    private final Map<ColorKey, ColorGlyph> colorGlyphs = new ConcurrentHashMap<>();
+
+    /** Glyphs with the same ID can occur with and without their layers. */
+    private record ColorKey(FontInstance instance, int glyphId, boolean isText) {}
 
     private TextLine(
             ScaledFont font, Kerning kerning, List<Run> runs, List<LineGlyph> glyphs, double advanceWidth) {
@@ -589,6 +595,17 @@ final class TextLine {
     /** Returns the glyphs in the order of the text, including those that draw nothing. The list is unmodifiable. */
     List<LineGlyph> glyphs() {
         return glyphs;
+    }
+
+    /**
+     * Returns the same as {@link LineGlyph#colorGlyph()}, but always the same object for all occurrences of a glyph.
+     * It remembers that its layers are usable, so that they do not have to be read again for a cached draw.
+     *
+     * @param glyph one of the {@link #glyphs()}
+     */
+    ColorGlyph colorGlyph(LineGlyph glyph) {
+        return colorGlyphs.computeIfAbsent(
+                new ColorKey(glyph.font().instance(), glyph.glyphId(), glyph.isText()), _ -> glyph.colorGlyph());
     }
 
     /**

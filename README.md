@@ -537,7 +537,7 @@ Resolve each glyph from the original pen position. Adding advances to rounded po
 
 Code that places several glyphs takes a `GlyphPositioning`, which is either a `SubpixelPositioning` or `GlyphPositioning.UNRESTRICTED`.
 
-Only the fractions affect rasterization. For the same outline, scale, rasterizer and positioning grid, `indexX()` and `indexY()` identify the mask. Call `otherPosition.place(placed.mask())` to reuse it at another whole-pixel location with the same fractions. Placement shares the coverage array, so treat it as read-only. There is no cache yet.
+Only the fractions affect rasterization. For the same outline, scale, rasterizer and positioning grid, `indexX()` and `indexY()` identify the mask. Call `otherPosition.place(placed.mask())` to reuse it at another whole-pixel location with the same fractions. Placement shares the coverage array, so treat it as read-only. A [`GlyphCache`](#caching-rendered-glyphs) does all of this for you.
 
 ## Text lines
 
@@ -568,7 +568,7 @@ For a whole-pixel background, round the left and top edges down and the right an
 - Empty text has zero advance width, logical bounds with zero width and the usual height, and no ink bounds. Spaces with empty outlines still contribute their advance widths.
 - The text must be a single line. Line breaks, tabs and other control characters, as well as U+2028 and U+2029, cause an `IllegalArgumentException`, so split the text and expand tabs first.
 - Each glyph in the line needs usable horizontal metrics and an outline, either from the TrueType, `CFF` or `CFF2` tables or from an `OutlineProvider`. Missing metrics, missing outlines and malformed glyphs cause a `FontFormatException`. Advance widths are never guessed.
-- During layout, the library reads each glyph's outline and unadjusted advance width once per font instance, using the glyph ID after substitutions. These values are shared across runs of the same line. Each occurrence keeps its own characters, position, kerning and mark attachments. The next layout starts with an empty cache, even if the previous one failed. Direct calls to `FontInstance.outline` still read the glyph every time. Color layers are read on demand and each occurrence is rasterized separately.
+- During layout, the library reads each glyph's outline and unadjusted advance width once per font instance, using the glyph ID after substitutions. These values are shared across runs of the same line. Each occurrence keeps its own characters, position, kerning and mark attachments. The next layout starts with an empty cache, even if the previous one failed. Direct calls to `FontInstance.outline` still read the glyph every time. Color layers are read on demand and each occurrence is rasterized separately, unless you draw with a [cache](#caching-rendered-glyphs).
 
 ### Variable fonts in lines
 
@@ -940,13 +940,121 @@ Some glyphs have the color of the text and others their own, even within the sam
 - Outlines of layers are only read when they are measured or drawn. A malformed one causes a `FontFormatException`, but does not affect the layout or drawing without colors. If `colorInkBounds()` succeeds, all layers of the line can be read. Otherwise, everything below the malformed layer has already been drawn when `draw` fails.
 - The same exception limits a glyph to 1,024 layers, and to 1,048,576 points, components and layers in total. Only one layer is kept in memory at a time.
 
+### Caching rendered glyphs
+
+By default, every draw rasterizes every glyph again. Pass a `GlyphCache<T>` to do this only once for each different mask. `T` is whatever you keep for a glyph, such as the mask itself or a region of a texture.
+
+```java
+interface GlyphCache<T> {
+    T getOrCreate(GlyphKey key, Supplier<CoverageMask> rasterize);
+}
+```
+
+The library calculates the key and asks for one glyph or color layer after another, in the drawing order. Your cache returns its entry, or calls `rasterize` once and creates one. The library then passes the entry on together with its place and, for color layers, its color. It neither needs the mask nor asks for its pixels if there is an entry.
+
+| Call | Target receives |
+| --- | --- |
+| `placed.draw(rasterizer, cache, target)` | `PlacedGlyph` and `CachedMask<T>`, for text in one color |
+| `placed.draw(rasterizer, colors, cache, target)` | `PlacedGlyph` and `CachedLayer<T>`, for text with color layers |
+| `colorGlyph.draw(rasterizer, scale, position, colors, cache, target)` | `CachedLayer<T>`, for a single glyph |
+
+Store the original mask's `left()` and `top()` offsets in the entry. At draw time, add them to the `x()` and `y()` of `CachedMask`. Both offsets are whole pixels. The fractional position is already part of the mask, so do not add it again.
+
+#### In memory
+
+`CoverageMaskCache` keeps masks up to a number of bytes and drops the least recently used ones first.
+
+```java
+CoverageMaskCache cache = new CoverageMaskCache(16 << 20); // keep it between draws
+
+placed.draw(rasterizer, cache, (glyph, cached) -> blend(glyph.position().place(cached.entry())));
+
+placed.draw(rasterizer, colors, cache, (glyph, layer) ->
+        image.draw(glyph.position().place(layer.mask().entry()), layer.color()));
+```
+
+The limit includes an estimate of 256 bytes for each entry, so the number of empty and tiny masks is bounded too. Masks larger than the whole cache are returned without keeping them. `removeIf(key -> key.face() == face.key())` drops the masks of one font, and `clear()` all of them. All users share the arrays, so treat them as read-only.
+
+#### In a texture atlas
+
+An entry does not have to contain any pixels. This one only remembers where the glyph is in a texture. `Texture`, `Packer` and `batch` stand for your own rendering code.
+
+```java
+record Region(int u, int v, int width, int height, int left, int top) {}
+
+final class GlyphAtlas implements GlyphCache<Region> {
+
+    private final Map<GlyphKey, Optional<Region>> regions = new HashMap<>(); // empty for spaces
+
+    @Override
+    public Region getOrCreate(GlyphKey key, Supplier<CoverageMask> rasterize) {
+        Optional<Region> region = regions.get(key);
+        if (region == null) {
+            CoverageMask mask = rasterize.get();
+            region = mask.isEmpty() ? Optional.empty() : Optional.of(upload(mask));
+            regions.put(key, region);
+        }
+        return region.orElse(null); // null skips the glyph
+    }
+
+    private Region upload(CoverageMask mask) {
+        Point corner = packer.allocate(mask.width(), mask.height());
+        texture.upload(corner.x, corner.y, mask.width(), mask.height(), mask.coverage()); // 8 bits per pixel
+        return new Region(corner.x, corner.y, mask.width(), mask.height(), mask.left(), mask.top());
+    }
+}
+```
+
+```java
+// Text in one color
+placed.draw(rasterizer, atlas, (glyph, cached) -> drawRegion(cached, 0xFF202020));
+
+// Text with color layers, from bottom to top
+placed.draw(rasterizer, colors, atlas, (glyph, layer) -> drawRegion(layer.mask(), layer.color()));
+
+void drawRegion(CachedMask<Region> cached, int color) {
+    Region region = cached.entry();
+    batch.quad(cached.x() + region.left(), cached.y() + region.top(), region.width(), region.height(),
+            region.u(), region.v(), color); // the shader multiplies the alpha of the color by the texture
+}
+```
+
+Draw the regions with one texel per pixel and without scaling. For a size that follows the zoom of the screen, lay out the text at the final size in pixels instead. Limit the number of different masks with `SubpixelPositioning`, for example `new SubpixelPositioning(4, 1)`. With `GlyphPositioning.UNRESTRICTED`, nearly every glyph has a fraction of its own, so there are few hits. The same applies to sizes and axis values that change continuously.
+
+#### Keys
+
+A `GlyphKey` has everything that affects the pixels of a mask, and compares by value.
+
+| Part | Meaning |
+| --- | --- |
+| `face()` | Object that stands for the `FontFace`, see `FontFace.key()`. A face that is read again, or that has [outlines from an application](#faces-and-sizes), has another one. |
+| `coordinates()` | Position in the design space, equal for all instances with the same settings, even if you create them again |
+| `glyphId()` | Glyph after variation selectors and substitutions, or the glyph of a color layer |
+| `scale()` | Pixels per font unit, which follows from the size |
+| `fractionX()`, `fractionY()` | Exact resolved position of the origin within its pixel, no matter which `GlyphPositioning` it comes from |
+| `rasterizer()` | Configuration of the rasterizer, see `Rasterizer.cacheKey()`. For `ReferenceSupersamplingRasterizer`, this is the number of samples. |
+
+- Whole pixels, characters, colors and palettes are not in the key. Lines, single glyphs and layers share a mask if the rest is equal.
+- The face token and coordinates do not keep the font in memory. If you supply a custom rasterizer key or cache entry, avoid putting a reference to the font in it.
+- A rasterizer of your own is its own key by default. Without `equals`, no other instance shares its masks. Override `cacheKey()` if it holds large resources. Rasterizers with equal keys have to render the same masks.
+- `GlyphKey.of(instance, glyphId, scale, position, rasterizer)` returns the key for a glyph that you render on your own, for example to fill a cache in advance.
+
+#### Responsibilities of the cache
+
+- You decide how long entries live, when they are evicted and which thread can use them. The library does not synchronize anything and calls the cache and `rasterize` on the thread that draws. `CoverageMaskCache` must not be used by several threads at once.
+- Return null for masks without pixels, and remember this as well. Otherwise spaces are rasterized for every draw.
+- Do not keep `rasterize`, because it refers to the font. Copy or upload the coverage before you return if you do not want to keep the mask.
+- If `rasterize` throws an exception, let it pass and do not store anything. A glyph that the rasterizer rejects then fails in every draw, as it does without a cache.
+- An entry can be passed to the target long before the graphics card uses it. When an atlas is full, submit the pending batch before you overwrite any of its regions.
+- Malformed layers and the limits on [color glyphs](#color-glyphs) do not depend on the cache either. To check them, the first draw of a `TextLine` in color, or its `colorInkBounds()`, reads the layers of every different glyph once, even if all masks are cached. After that, the line only reads layers that are missing. Keep the `TextLine` if you draw the same text repeatedly, which also saves the layout.
+
 ### Limitations
 
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
 For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. Fonts with version 2 of `avar` are only available at their default settings.
 
-There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are only shared within a line and read again for the next one, and the length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Outlines are only shared within a line and read again for the next one, even if a [cache](#caching-rendered-glyphs) has the masks, and the length of the text is not limited.
 
 ## Glyph viewer
 
@@ -1036,6 +1144,7 @@ The controls also work when only horizontal metrics or positions vary. If a font
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
+- The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. Closing a font drops its masks with the next render. The limits on size and work count every glyph, whether its mask is cached or not, so they do not depend on what you looked at before.
 
 #### Kerning pairs
 

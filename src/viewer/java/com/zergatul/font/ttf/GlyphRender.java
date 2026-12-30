@@ -6,6 +6,7 @@ import java.awt.geom.Path2D;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Rasterized glyph and the exact geometry it was made from, ready to be painted. It is either a mask of its own
@@ -36,19 +37,22 @@ record GlyphRender(
 
     /** Renders the outline of a glyph that has no color layers. */
     static GlyphRender createAtScale(GlyphData glyph, double scale, RenderSettings settings) {
-        return createMonochrome(glyph, Optional.empty(), scale, settings);
+        return createMonochrome(glyph, Optional.empty(), scale, settings, new CoverageMaskCache(0));
     }
 
     /**
      * Renders a glyph from its color layers if it has any and the settings ask for them, or else from its outline.
      *
+     * @param color the same glyph with its layers, or without any for text presentation
+     * @param cache has the masks of the glyph or its layers from earlier renders. The limits do not depend on it.
      * @throws FontFormatException if the layers are needed, but malformed
      */
-    static GlyphRender createAtScale(GlyphData glyph, ColorGlyph color, double scale, RenderSettings settings)
+    static GlyphRender createAtScale(
+            GlyphData glyph, ColorGlyph color, double scale, RenderSettings settings, GlyphCache<CoverageMask> cache)
             throws FontFormatException {
         Optional<ColorGlyph> layers = Optional.of(color).filter(ColorGlyph::isColored);
         if (layers.isEmpty() || !settings.coloring().usesLayers()) {
-            return createMonochrome(glyph, layers, scale, settings);
+            return createMonochrome(glyph, layers, scale, settings, cache);
         }
         GlyphPosition position = settings.position();
         GlyphShape shape = GlyphShape.ofLayers(color, scale, settings.samplesPerAxis());
@@ -56,11 +60,12 @@ record GlyphRender(
         Optional<String> problem = checkWorkload(shape, scale);
         if (shape.bounds().isPresent() && problem.isEmpty()) {
             try {
-                image = ColorImage.covering(position.place(shape.bounds().get(), scale));
+                ColorImage target = ColorImage.covering(position.place(shape.bounds().get(), scale));
                 color.draw(new ReferenceSupersamplingRasterizer(settings.samplesPerAxis()), scale, position,
-                        settings.coloring().colors(color.face()), image::draw);
+                        settings.coloring().colors(color.face()), cache,
+                        layer -> target.draw(position.place(layer.mask().entry()), layer.color()));
+                image = target;
             } catch (IllegalArgumentException e) {
-                image = new ColorImage(0, 0, 0, 0);
                 problem = Optional.of(e.getMessage() + ".");
             }
         }
@@ -69,7 +74,8 @@ record GlyphRender(
     }
 
     private static GlyphRender createMonochrome(
-            GlyphData glyph, Optional<ColorGlyph> color, double scale, RenderSettings settings) {
+            GlyphData glyph, Optional<ColorGlyph> color, double scale, RenderSettings settings,
+            GlyphCache<CoverageMask> cache) {
         GlyphPosition position = settings.position();
         PlacedMask placed = position.place(CoverageMask.EMPTY);
         GlyphShape shape = GlyphShape.of(glyph.outline(), scale, settings.samplesPerAxis());
@@ -77,7 +83,12 @@ record GlyphRender(
         if (problem.isEmpty()) {
             try {
                 Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
-                placed = rasterizer.rasterizeAt(glyph.outline(), scale, position);
+                Supplier<CoverageMask> rasterize = () -> rasterizer.rasterize(
+                        glyph.outline(), scale, position.fractionX(), position.fractionY());
+                // An outline that does not come from a font has no key.
+                CoverageMask mask = glyph.instance().isEmpty() ? rasterize.get() : cache.getOrCreate(GlyphKey.of(
+                        glyph.instance().get(), glyph.glyphId(), scale, position, rasterizer), rasterize);
+                placed = position.place(mask == null ? CoverageMask.EMPTY : mask);
             } catch (IllegalArgumentException e) {
                 problem = Optional.of(e.getMessage() + ".");
             }

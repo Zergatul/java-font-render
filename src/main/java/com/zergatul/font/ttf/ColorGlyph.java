@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Glyph as it appears in color. If the font has color layers for it, they replace its own outline, which can have a
@@ -12,9 +13,12 @@ import java.util.function.Consumer;
  * <p>Layers are drawn at the origin of the glyph. The metrics always come from the glyph itself and never from its
  * layers, so colors do not affect the layout.
  *
- * <p>Outlines of layers are read on every request, one at a time. If one of them is malformed, or if all of them
+ * <p>Outlines of layers are read one at a time. If one of them is malformed, or if all of them
  * together are too complex, the request fails after the target has already received the ones below it. The glyph is
  * still available without colors from {@link FontInstance#outline}.
+ *
+ * <p>Drawing with a {@link GlyphCache} fails in the same cases, whatever the cache contains. The first complete draw,
+ * or calculation of the bounds, therefore reads all layers. After that, only those that are not in the cache are read.
  *
  * <p>In an instance of a variable font, the outline of every layer varies on its own and is relative to its own origin.
  * The layers themselves and their colors stay the same.
@@ -34,6 +38,8 @@ final class ColorGlyph {
     private final boolean colored;
     private final List<ColorLayer> layers;
     private final FaceOutline ownOutline; // null if it is not known yet, or not used
+    // Whether all outlines were read without a problem, which cannot change afterward. Several threads can find it out.
+    private volatile boolean isChecked;
 
     /**
      * @param layers     color layers, or an empty list if the glyph has none or should not use them
@@ -110,6 +116,7 @@ final class ColorGlyph {
             }
             target.accept(layer, outline);
         }
+        isChecked = true;
     }
 
     /**
@@ -148,5 +155,46 @@ final class ColorGlyph {
                 target.accept(new LayerMask(layer, placed, color(layer, colors)));
             }
         });
+    }
+
+    /**
+     * Draws the same layers in the same order, but takes their masks from a cache. Layers for which it returns null are
+     * skipped.
+     *
+     * @throws FontFormatException      see {@link #readOutlines}. The target has then received the layers below.
+     * @throws IllegalArgumentException if the rasterizer rejects a layer that is not in the cache, or if the selected
+     *                                  palette does not exist
+     */
+    <T> void draw(Rasterizer rasterizer, double scale, GlyphPosition position, GlyphColors colors, GlyphCache<T> cache,
+            Consumer<CachedLayer<T>> target) throws FontFormatException {
+        if (isChecked) {
+            for (ColorLayer layer : layers) {
+                draw(layer, () -> readChecked(layer), rasterizer, scale, position, colors, cache, target);
+            }
+        } else {
+            readOutlines((layer, outline) ->
+                    draw(layer, () -> outline, rasterizer, scale, position, colors, cache, target));
+        }
+    }
+
+    private <T> void draw(
+            ColorLayer layer, Supplier<FaceOutline> outline, Rasterizer rasterizer, double scale,
+            GlyphPosition position, GlyphColors colors, GlyphCache<T> cache, Consumer<CachedLayer<T>> target) {
+        T entry = cache.getOrCreate(
+                GlyphKey.of(instance, layer.glyphId(), scale, position, rasterizer),
+                () -> rasterizer.rasterize(outline.get(), scale, position.fractionX(), position.fractionY()));
+        if (entry != null) {
+            target.accept(new CachedLayer<>(
+                    layer, new CachedMask<>(position.x(), position.baselineY(), entry), color(layer, colors)));
+        }
+    }
+
+    /** Reads a layer again that is known to be usable, also together with all others. */
+    private FaceOutline readChecked(ColorLayer layer) {
+        try {
+            return instance.outline(layer.glyphId());
+        } catch (FontFormatException e) {
+            throw new IllegalStateException("Glyph " + layer.glyphId() + " has changed", e);
+        }
     }
 }

@@ -10,8 +10,9 @@ package com.zergatul.font.ttf;
  * remembered.
  *
  * <p>The provider must therefore always return an equivalent outline for a glyph, and must not depend on the number or
- * the order of requests. It can return the same object several times. Lines keep the outlines, so the arrays in them
- * must not be changed afterward. If the face is used by several threads, so is the provider.
+ * the order of requests. Masks in a {@link GlyphCache} rely on this as well. It can return the same object several
+ * times. Lines keep the outlines, so the arrays in them must not be changed afterward. If the face is used by several
+ * threads, so is the provider.
  */
 @FunctionalInterface
 interface OutlineProvider {

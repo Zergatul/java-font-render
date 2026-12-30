@@ -42,13 +42,17 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Main window. It connects the controls with the canvas, and runs file access and rendering in the background.
@@ -62,6 +66,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     private final LatestTask fallbackTask = new LatestTask(worker("fallback loader"), SwingUtilities::invokeLater);
     private final LatestTask fallbackListTask = new LatestTask(worker("fallback list"), SwingUtilities::invokeLater);
     private final LatestTask renderTask = new LatestTask(worker("renderer"), SwingUtilities::invokeLater);
+    private final RenderCache renderCache = new RenderCache(); // only used within the tasks of the renderer
 
     private final JLabel fontName = Theme.label("No font", Theme.TEXT);
     private final JLabel fontDetails = Theme.label(" ", Theme.MUTED);
@@ -692,9 +697,10 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         List<Double> axisValues = controls.axisValues(font);
         RenderSettings glyphSettings = font == this.font
                 ? settings : settings.withColoring(settings.coloring().forFallback());
+        Set<FontFace.Key> openFonts = openFonts();
         submitRender(
                 () -> glyphFont == font && this.selection == selection,
-                () -> font.render(selection, axisValues, glyphSettings),
+                () -> font.render(selection, axisValues, glyphSettings, renderCache.forFonts(openFonts)),
                 render -> showRender(render, selection),
                 e -> showGlyphError(e, selection));
     }
@@ -706,10 +712,17 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         FontDesign design = new FontDesign(font, controls.axisValues(font));
         Optional<FontDesign> fallbackDesign = Optional.ofNullable(fallback)
                 .map(other -> new FontDesign(other, controls.axisValues(other)));
+        Set<FontFace.Key> openFonts = openFonts();
         submitRender(
                 () -> this.font == font && this.fallback == fallback,
-                () -> TextRender.create(design, fallbackDesign, text, settings),
+                () -> TextRender.create(design, fallbackDesign, text, settings, renderCache.forFonts(openFonts)),
                 this::showText, this::showTextError);
+    }
+
+    /** Returns the fonts whose masks can still be useful. The single glyph can be from an earlier fallback. */
+    private Set<FontFace.Key> openFonts() {
+        return Stream.of(font, fallback, glyphFont).filter(Objects::nonNull).map(open -> open.face().key())
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**

@@ -17,4 +17,9 @@ record CoverageMask(int left, int top, int width, int height, byte[] coverage) {
 
     /** Mask without pixels. Its offsets have no meaning. */
     static final CoverageMask EMPTY = new CoverageMask(0, 0, 0, 0, new byte[0]);
+
+    /** Tells whether there are no pixels at all. Otherwise, all of them can still be uncovered. */
+    boolean isEmpty() {
+        return coverage.length == 0;
+    }
 }

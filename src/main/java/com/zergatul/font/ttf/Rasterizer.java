@@ -4,7 +4,7 @@ package com.zergatul.font.ttf;
  * Renders unhinted outlines into coverage masks.
  *
  * <p>Only the fractional part of the glyph position affects rasterization. A mask can be reused at every
- * {@link GlyphPosition} with the same fractions.
+ * {@link GlyphPosition} with the same fractions. {@link GlyphKey} identifies such a mask.
  */
 interface Rasterizer {
 
@@ -27,5 +27,18 @@ interface Rasterizer {
     /** Renders and places a glyph in one call when there is no existing mask to reuse. */
     default PlacedMask rasterizeAt(Outline outline, double scale, GlyphPosition position) {
         return position.place(rasterize(outline, scale, position.fractionX(), position.fractionY()));
+    }
+
+    /**
+     * Returns an object that identifies the configuration of this rasterizer in a {@link GlyphKey}. Two rasterizers
+     * can only have equal ones if they render exactly the same masks.
+     *
+     * <p>By default, this is the rasterizer itself. This is right for immutable records, and also for classes without
+     * {@code equals}, although these do not share masks with each other. Return something smaller if the rasterizer
+     * holds resources that a cache should not keep. The object must not change. If settings can, the result has to be
+     * another one afterward.
+     */
+    default Object cacheKey() {
+        return this;
     }
 }

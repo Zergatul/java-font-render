@@ -3,7 +3,7 @@ package com.zergatul.font.ttf;
 import com.zergatul.font.ttf.TextLine.LineGlyph;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -126,16 +126,13 @@ final class PlacedTextLine {
      */
     Optional<PixelBounds> colorInkBounds() throws FontFormatException {
         PixelBounds ink = null;
-        // The same glyph can occur with and without its layers.
-        record Key(FontInstance instance, int glyphId, boolean isText) {}
-        Map<Key, Optional<OutlineBounds>> known = new HashMap<>();
+        Map<ColorGlyph, Optional<OutlineBounds>> known = new IdentityHashMap<>();
         for (PlacedGlyph placed : glyphs) {
-            LineGlyph glyph = placed.glyph();
-            Key key = new Key(glyph.font().instance(), glyph.glyphId(), glyph.isText());
-            Optional<OutlineBounds> bounds = known.get(key);
+            ColorGlyph glyph = line.colorGlyph(placed.glyph());
+            Optional<OutlineBounds> bounds = known.get(glyph);
             if (bounds == null) {
-                bounds = glyph.colorGlyph().bounds();
-                known.put(key, bounds);
+                bounds = glyph.bounds();
+                known.put(glyph, bounds);
             }
             ink = addInk(ink, placed, bounds);
         }
@@ -171,6 +168,28 @@ final class PlacedTextLine {
     }
 
     /**
+     * Draws the same glyphs in the same order as {@link #draw(Rasterizer, BiConsumer)}, but takes their masks from a
+     * cache. Glyphs for which it returns null are skipped. The rasterizer is only used for masks that the cache does
+     * not have.
+     *
+     * @param target receives each glyph together with its entry and the place where it belongs
+     * @throws IllegalArgumentException if the rasterizer rejects a glyph. The target has then received the ones before.
+     */
+    <T> void draw(Rasterizer rasterizer, GlyphCache<T> cache, BiConsumer<PlacedGlyph, CachedMask<T>> target) {
+        for (PlacedGlyph placed : glyphs) {
+            LineGlyph glyph = placed.glyph();
+            GlyphPosition position = placed.position();
+            double scale = glyph.font().scale();
+            T entry = cache.getOrCreate(
+                    GlyphKey.of(glyph.font().instance(), glyph.glyphId(), scale, position, rasterizer),
+                    () -> rasterizer.rasterize(glyph.outline(), scale, position.fractionX(), position.fractionY()));
+            if (entry != null) {
+                target.accept(placed, new CachedMask<>(position.x(), position.baselineY(), entry));
+            }
+        }
+    }
+
+    /**
      * Renders the line in color. Every glyph is drawn completely before the next one, and its layers go from bottom to
      * top. The target receives each mask together with its color, and has to put it over what is already there. Empty
      * masks are skipped. Only one mask is created at a time.
@@ -187,6 +206,27 @@ final class PlacedTextLine {
             glyph.glyph().colorGlyph().draw(
                     rasterizer, glyph.glyph().font().scale(), glyph.position(), colors,
                     layer -> target.accept(glyph, layer));
+        }
+    }
+
+    /**
+     * Draws the same layers in the same order as {@link #draw(Rasterizer, GlyphColors, BiConsumer)}, but takes their
+     * masks from a cache. Every layer has its own entry, which does not depend on the colors.
+     *
+     * <p>Malformed and too complex glyphs fail in the same way, no matter what is in the cache. For this reason, the
+     * first draw of a line reads the layers of every different glyph, unless {@link #colorInkBounds()} has already done
+     * so. All further ones only read those that are missing in the cache.
+     *
+     * @param target receives each layer together with its glyph, its place and its color
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if the rasterizer rejects a layer, or if a selected palette does not exist
+     */
+    <T> void draw(Rasterizer rasterizer, GlyphColors colors, GlyphCache<T> cache,
+            BiConsumer<PlacedGlyph, CachedLayer<T>> target) throws FontFormatException {
+        for (PlacedGlyph placed : glyphs) {
+            line.colorGlyph(placed.glyph()).draw(
+                    rasterizer, placed.glyph().font().scale(), placed.position(), colors, cache,
+                    layer -> target.accept(placed, layer));
         }
     }
 }
