@@ -28,6 +28,7 @@ final class HintedGlyphResolver {
     private final HintedFace face;
     private final boolean runsPrograms;
     private final DropOutControl preparedDropOut; // for every glyph unless its program changes it
+    private final HintWork work;
     private HintState state; // after the latest program
     private int steps; // of all programs so far, see HintInterpreter.MAX_STEPS
 
@@ -43,8 +44,9 @@ final class HintedGlyphResolver {
     private int[] ys = new int[0];
     private int pointCount;
 
-    private HintedGlyphResolver(HintedFace face, HintState state) {
+    private HintedGlyphResolver(HintedFace face, HintState state, HintWork work) {
         this.face = face;
+        this.work = work;
         this.runsPrograms = !state.skipsGlyphs();
         this.preparedDropOut = DropOutControl.of(state.graphics.forGlyph());
         this.state = state;
@@ -54,10 +56,12 @@ final class HintedGlyphResolver {
      * Reads a glyph and everything it refers to, and runs their programs.
      *
      * @param state after {@code prep}
+     * @param work  receives the steps of all programs, also if this fails
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
-    static HintedGlyph resolve(HintedFace face, HintState state, int glyphId) throws FontFormatException {
-        HintedGlyphResolver resolver = new HintedGlyphResolver(face, state);
+    static HintedGlyph resolve(HintedFace face, HintState state, int glyphId, HintWork work)
+            throws FontFormatException {
+        HintedGlyphResolver resolver = new HintedGlyphResolver(face, state, work);
         return resolver.finish(resolver.append(glyphId));
     }
 
@@ -243,7 +247,7 @@ final class HintedGlyphResolver {
             throws FontFormatException {
         HintInterpreter.Result result;
         try {
-            result = HintInterpreter.runGlyph(program, state, points, steps);
+            result = HintInterpreter.runGlyph(program, state, points, steps, work);
         } catch (FontFormatException e) {
             throw error(glyphId, e.getMessage());
         }
@@ -251,9 +255,11 @@ final class HintedGlyphResolver {
         if (graphics.scanModeSet) {
             Arrays.fill(dropOutControls, firstContour, contourCount, DropOutControl.of(graphics));
         }
+        int overhead = program.bytes().length + state.copiedElements(result.state());
+        work.add(overhead);
         if (componentCount > 0) {
             // Charge for skipped bytecode and copied arrays even on the last program of the composite.
-            steps = result.steps() + program.bytes().length + state.copiedElements(result.state());
+            steps = result.steps() + overhead;
             if (steps > HintInterpreter.MAX_STEPS) {
                 throw error(glyphId, HintInterpreter.COMPOSITE_STEP_ERROR);
             }

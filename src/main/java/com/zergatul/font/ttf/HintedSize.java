@@ -37,6 +37,15 @@ final class HintedSize {
      * @throws IndexOutOfBoundsException if the font has no such glyph
      */
     HintedGlyph glyph(int glyphId) throws FontFormatException {
-        return HintedGlyphResolver.resolve(face, state, glyphId);
+        return glyph(glyphId, new HintWork());
+    }
+
+    /**
+     * Returns the same as {@link #glyph(int)}.
+     *
+     * @param work receives the steps of all programs, even if one of them fails
+     */
+    HintedGlyph glyph(int glyphId, HintWork work) throws FontFormatException {
+        return HintedGlyphResolver.resolve(face, state, glyphId, work);
     }
 }

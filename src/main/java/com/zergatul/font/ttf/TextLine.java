@@ -38,6 +38,8 @@ import java.util.function.Consumer;
  *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
  * rounding errors nor positioning on the pixel grid accumulate along it.
+ *
+ * <p>A line is not hinted at first. {@link #hinted} returns one with hinted glyphs at whole pixels.
  */
 final class TextLine {
 
@@ -65,19 +67,35 @@ final class TextLine {
      *                      text, and is {@link MarkPositioning#NONE} if the font has nothing usable. If marks can be
      *                      attached to each other, it is {@link MarkPositioning#GPOS_STACKED}, even if the font has no
      *                      usable anchors of base glyphs. If they cannot, it is {@link MarkPositioning#GPOS} at most.
+     * @param hinting       whether the font is hinted, or empty if this was not requested with {@link TextLine#hinted}
      */
     record Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
                boolean substitutionLimitReached, Set<String> positioningFeatures,
-               Set<String> effectivePositioning, MarkPositioning marks) {
+               Set<String> effectivePositioning, MarkPositioning marks, Optional<RunHinting> hinting) {
+
+        /** Creates a run without hinting. */
+        Run(ScaledFont font, Substitutions substitutions, Kerning kerning, int start, int end, double x,
+            boolean substitutionLimitReached, Set<String> positioningFeatures, Set<String> effectivePositioning,
+            MarkPositioning marks) {
+            this(font, substitutions, kerning, start, end, x, substitutionLimitReached, positioningFeatures,
+                    effectivePositioning, marks, Optional.empty());
+        }
 
         /** Creates a run without any features. */
         Run(ScaledFont font, Kerning kerning, int start, int end, double x) {
             this(font, Substitutions.NONE, kerning, start, end, x, false, Set.of(), Set.of(), MarkPositioning.NONE);
         }
+
+        /** Returns the same run at another place, because the runs before it can have another width with hinting. */
+        Run hinted(double x, RunHinting hinting) {
+            return new Run(font, substitutions, kerning, start, end, x, substitutionLimitReached, positioningFeatures,
+                    effectivePositioning, marks, Optional.of(hinting));
+        }
     }
 
     /**
-     * One glyph of the line in units of its own font.
+     * One glyph of the line in units of its own font. In a hinted run, {@link #fit} has the actual place in pixels,
+     * while the units are still those of the layout before hinting.
      *
      * @param run          run that the glyph belongs to
      * @param characters   characters that the glyph stands for, see {@link SubstitutedGlyph}. There is exactly one
@@ -105,11 +123,17 @@ final class TextLine {
      *                     kerning nor any other adjustment of its advance.
      * @param attachment   attachment to a base glyph, a component of a ligature or an earlier mark, or empty if there
      *                     is none
+     * @param fit          place in whole pixels, present if and only if the run is hinted
      */
     record LineGlyph(
             Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, FaceOutline outline,
             long x, int advanceWidth, int kerning, int xPlacement, int yPlacement, ValueRecord positioning,
-            boolean isZeroWidthMark, Optional<MarkAttachment> attachment) {
+            boolean isZeroWidthMark, Optional<MarkAttachment> attachment, Optional<GridFit> fit) {
+
+        LineGlyph with(Run run, Optional<GridFit> fit) {
+            return new LineGlyph(run, characters, isExpanded, glyphId, outline, x, advanceWidth, kerning, xPlacement,
+                    yPlacement, positioning, isZeroWidthMark, attachment, fit);
+        }
 
         /** Returns the first code point from the text, or the value of an unpaired surrogate. */
         int codePoint() {
@@ -160,18 +184,51 @@ final class TextLine {
             return x + xPlacement;
         }
 
+        /** Returns the hinted outline in pixels that replaces the one of the font, or empty if there is none. */
+        Optional<HintedGlyph> hinted() {
+            return fit.flatMap(GridFit::hinted);
+        }
+
+        /** Converts an adjustment of this glyph to pixels. In a hinted run, every one is rounded on its own. */
+        double toPixels(long units) {
+            double scale = font().scale();
+            return fit.isPresent() ? LineHinter.round(scale, units) : scale * units;
+        }
+
+        /** Returns the horizontal pen position on the canvas in pixels. */
+        double canvasPenX(double lineX) {
+            return lineX + (run.x() + (fit.isPresent() ? fit.get().x() : font().scale() * x));
+        }
+
         /**
          * Returns the ideal horizontal position of the glyph origin on the canvas in pixels, before positioning.
          *
          * @param lineX start of the line on the canvas
          */
         double canvasX(double lineX) {
-            return lineX + (run.x() + font().scale() * originX());
+            return lineX + (run.x() + (fit.isPresent() ? fit.get().originX() : font().scale() * originX()));
         }
 
         /** Returns the ideal vertical position of the glyph origin on the canvas in pixels, before positioning. */
         double canvasY(double baselineY) {
-            return baselineY - font().scale() * yPlacement; // The y-axis of the font points up.
+            // The y-axis of the font points up.
+            return baselineY - (fit.isPresent() ? fit.get().originY() : font().scale() * yPlacement);
+        }
+
+        /** Returns the bounds of what is drawn without colors, in units of {@link #outlineScale}. */
+        Optional<OutlineBounds> outlineBounds() {
+            return hinted().isPresent() ? hinted().get().bounds() : outline.bounds();
+        }
+
+        /** Returns the pixels per unit of the outline that is drawn without colors. A hinted one is in pixels. */
+        double outlineScale() {
+            return hinted().isPresent() ? 1 : font().scale();
+        }
+
+        /** Renders the glyph in one color. */
+        PlacedMask rasterizeAt(GlyphPosition position, Rasterizer rasterizer) {
+            return hinted().isPresent() ? position.place(rasterizer.rasterizeHinted(hinted().get()))
+                    : rasterizer.rasterizeAt(outline, font().scale(), position);
         }
 
         /**
@@ -183,9 +240,12 @@ final class TextLine {
          */
         <T> CachedMask<T> cachedMask(GlyphPosition position, Rasterizer rasterizer, GlyphCache<T> cache) {
             double scale = font().scale();
-            T entry = cache.getOrCreate(
-                    GlyphKey.of(font().instance(), glyphId, scale, position, rasterizer),
-                    () -> rasterizer.rasterize(outline, scale, position.fractionX(), position.fractionY()));
+            Optional<HintedGlyph> hinted = hinted();
+            T entry = hinted.isPresent()
+                    ? cache.getOrCreate(GlyphKey.ofHinted(font().instance(), glyphId, scale, rasterizer),
+                            () -> rasterizer.rasterizeHinted(hinted.get()))
+                    : cache.getOrCreate(GlyphKey.of(font().instance(), glyphId, scale, position, rasterizer),
+                            () -> rasterizer.rasterize(outline, scale, position.fractionX(), position.fractionY()));
             return entry == null ? null : new CachedMask<>(position.x(), position.baselineY(), entry);
         }
 
@@ -215,24 +275,28 @@ final class TextLine {
     /** Tag of the Latin script, whose kerning and substitutions apply unless another script is requested. */
     static final String DEFAULT_SCRIPT = "latn";
 
+    private static final SubpixelPositioning WHOLE_PIXELS = new SubpixelPositioning(1, 1);
+
     private final ScaledFont font;
     private final Kerning kerning;
     private final List<Run> runs;
     private final List<LineGlyph> glyphs;
     private final double advanceWidth;
+    private final boolean isHinted;
     // Filled on request, possibly by several threads that draw the same line.
     private final Map<ColorKey, ColorGlyph> colorGlyphs = new ConcurrentHashMap<>();
 
     /** Glyphs with the same ID can occur with and without their layers. */
     private record ColorKey(FontInstance instance, int glyphId, boolean isText) {}
 
-    private TextLine(
+    TextLine(
             ScaledFont font, Kerning kerning, List<Run> runs, List<LineGlyph> glyphs, double advanceWidth) {
         this.font = font;
         this.kerning = kerning;
         this.runs = runs;
         this.glyphs = glyphs;
         this.advanceWidth = advanceWidth;
+        isHinted = runs.stream().anyMatch(run -> run.hinting().filter(RunHinting::isHinted).isPresent());
     }
 
     /** Lays out a text without kerning, see {@link #layOut(ScaledFont, String, Kerning)}. */
@@ -544,7 +608,7 @@ final class TextLine {
                 glyphs[start + i] = new LineGlyph(
                         run, substituted.characters(), substituted.isExpanded(), glyphIds[i], entry.outline(), x,
                         advanceWidth, kern.xAdvance(), xPlacement, yPlacement, positioning, adjustments.marks().get(i),
-                        attachment);
+                        attachment, Optional.empty());
                 x += glyphs[start + i].advance();
             }
             start += glyphIds.length;
@@ -667,6 +731,83 @@ final class TextLine {
         }
     }
 
+    /**
+     * Returns the same line with hinted glyphs. Characters, glyphs, substitutions, kerning and attachments are those of
+     * this one, and nothing is laid out again. In every run whose font can be hinted:
+     *
+     * <ul>
+     * <li>Glyphs have the outline and the advance width after their instructions, see {@link HintedSize#glyph}.
+     * <li>Kerning and each other adjustment is rounded to whole pixels on its own, so the pen always moves by whole
+     *     pixels. Small ones can disappear. A mark keeps its rounded distance to the glyph that it is attached to.
+     * <li>If a glyph cannot be hinted, only this one has the outline of the font. It has a rounded advance width and is
+     *     at a whole pixel as well, see {@link GridFit#problem}.
+     * <li>Glyphs are always drawn at whole pixels, regardless of any {@link GlyphPositioning}.
+     * </ul>
+     *
+     * <p>All other runs stay as they are. This applies to fonts with CFF outlines, to variable fonts that are not at
+     * their default coordinates, to sizes with a fraction, and if {@code fpgm} or {@code prep} fails, see
+     * {@link Run#hinting}. They only move if a hinted run before them has another width, and their baseline is rounded
+     * like that of the others. A line without any hinted run looks the same as this one.
+     *
+     * <p>Color layers are not hinted either. As without hinting, they do not affect the layout, so their glyphs have
+     * the same advance width and place as if they were drawn without colors.
+     *
+     * @param cache belongs to the caller. The line does not refer to it, and each program runs at most once for the
+     *              line even if the cache cannot keep anything.
+     */
+    TextLine hinted(HintCache cache) {
+        return new LineHinter(this, cache).hint();
+    }
+
+    /** Tells whether at least one run is hinted, so that all runs share a baseline at a whole pixel. */
+    boolean isHinted() {
+        return isHinted;
+    }
+
+    /** Returns the baseline that glyphs are drawn at, before the positioning of those that are not hinted. */
+    double drawnBaseline(double baselineY) {
+        return isHinted ? WHOLE_PIXELS.resolve(0, baselineY).baselineY() : baselineY;
+    }
+
+    /**
+     * Decides where a glyph is drawn.
+     *
+     * @param baseline    result of {@link #drawnBaseline}
+     * @param positioning only for glyphs in runs that are not hinted
+     */
+    GlyphPosition resolve(LineGlyph glyph, double x, double baseline, GlyphPositioning positioning) {
+        if (glyph.fit().isEmpty()) {
+            return positioning.resolve(glyph.canvasX(x), glyph.canvasY(baseline));
+        }
+        // The start of the run is rounded only once, so that the distances between its glyphs are exact.
+        GlyphPosition start = WHOLE_PIXELS.resolve(x + glyph.run().x(), baseline);
+        long originX = start.x() + glyph.fit().get().originX();
+        long originY = start.baselineY() - glyph.fit().get().originY();
+        return WHOLE_PIXELS.resolve(originX, originY);
+    }
+
+    /**
+     * Returns where a glyph would be drawn if a kerning pair did not move it, for explaining the pair.
+     *
+     * @param advance adjustment by the pair of the advance before the glyph
+     * @param value   adjustment by the pair of the glyph itself, of which only the placement matters
+     * @throws IllegalArgumentException if this is out of range
+     */
+    GlyphPosition positionWithout(
+            LineGlyph glyph, int advance, ValueRecord value, double x, double baselineY,
+            GlyphPositioning positioning) {
+        // In a hinted run, all of them were rounded on their own. Otherwise, only the sum is scaled.
+        Optional<GridFit> moved = glyph.fit().map(fit -> new GridFit(
+                fit.x(), fit.advanceWidth(), fit.kerning(), fit.positioning(),
+                fit.originX() - (long) (glyph.toPixels(advance) + glyph.toPixels(value.xPlacement())),
+                fit.originY() - (long) glyph.toPixels(value.yPlacement()), fit.hinted(), fit.problem()));
+        LineGlyph original = new LineGlyph(glyph.run(), glyph.characters(), glyph.isExpanded(), glyph.glyphId(),
+                glyph.outline(), glyph.x() - advance, glyph.advanceWidth(), glyph.kerning(),
+                glyph.xPlacement() - value.xPlacement(), glyph.yPlacement() - value.yPlacement(), glyph.positioning(),
+                glyph.isZeroWidthMark(), glyph.attachment(), moved);
+        return resolve(original, x, drawnBaseline(baselineY), positioning);
+    }
+
     /** Returns the primary font. Glyphs can come from others, see {@link LineGlyph#font()}. */
     ScaledFont font() {
         return font;
@@ -736,7 +877,8 @@ final class TextLine {
      *
      * @param x           horizontal position of the start of the line in pixels, not necessarily whole
      * @param baselineY   vertical position of the baseline in pixels, pointing down and not necessarily whole
-     * @param positioning called once for each glyph in the order of the text, including those that draw nothing
+     * @param positioning called once for each glyph in the order of the text, including those that draw nothing, except
+     *                    for {@linkplain #hinted hinted} runs
      * @param rasterizer  only renders masks that the cache does not have
      * @param target      receives each glyph together with its entry and the place where it belongs
      * @throws IllegalArgumentException if the start of the line or a glyph origin is more than
@@ -746,8 +888,9 @@ final class TextLine {
     <T> void draw(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer, GlyphCache<T> cache,
             BiConsumer<LineGlyph, CachedMask<T>> target) {
         GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        double baseline = drawnBaseline(baselineY);
         for (LineGlyph glyph : glyphs) {
-            GlyphPosition position = positioning.resolve(glyph.canvasX(x), glyph.canvasY(baselineY));
+            GlyphPosition position = resolve(glyph, x, baseline, positioning);
             CachedMask<T> mask = glyph.cachedMask(position, rasterizer, cache);
             if (mask != null) {
                 target.accept(glyph, mask);
@@ -772,10 +915,25 @@ final class TextLine {
     <T> void draw(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer, GlyphColors colors,
             GlyphCache<T> cache, BiConsumer<LineGlyph, CachedLayer<T>> target) throws FontFormatException {
         GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        double baseline = drawnBaseline(baselineY);
         for (LineGlyph glyph : glyphs) {
-            GlyphPosition position = positioning.resolve(glyph.canvasX(x), glyph.canvasY(baselineY));
-            colorGlyph(glyph).draw(rasterizer, glyph.font().scale(), position, colors, cache,
-                    layer -> target.accept(glyph, layer));
+            GlyphPosition position = resolve(glyph, x, baseline, positioning);
+            draw(glyph, position, rasterizer, colors, cache, layer -> target.accept(glyph, layer));
+        }
+    }
+
+    /** Draws one glyph of the line in color. Only a glyph without color layers can be hinted. */
+    <T> void draw(LineGlyph glyph, GlyphPosition position, Rasterizer rasterizer, GlyphColors colors,
+            GlyphCache<T> cache, Consumer<CachedLayer<T>> target) throws FontFormatException {
+        ColorGlyph color = colorGlyph(glyph);
+        if (color.isColored() || glyph.hinted().isEmpty()) {
+            color.draw(rasterizer, glyph.font().scale(), position, colors, cache, target);
+            return;
+        }
+        CachedMask<T> mask = glyph.cachedMask(position, rasterizer, cache);
+        if (mask != null) {
+            ColorLayer layer = color.layers().getFirst();
+            target.accept(new CachedLayer<>(layer, mask, color.color(layer, colors)));
         }
     }
 }

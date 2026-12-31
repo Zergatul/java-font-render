@@ -147,6 +147,8 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JCheckBox attachMarks = checkBox("Attach to base glyphs");
     private final JCheckBox stackMarks = checkBox("Stack on other marks");
     private final JTextArea markNote = note(1);
+    private final Map<TextHinting, JToggleButton> hintings = new EnumMap<>(TextHinting.class); // of a line
+    private final JTextArea hintingNote = note();
     private final Map<Kerning, JToggleButton> kerning = new EnumMap<>(Kerning.class);
     private final JTextArea kerningNote = note();
     private final KerningPairPanel kerningPair;
@@ -260,7 +262,22 @@ final class ControlPanel extends JPanel implements Scrollable {
                 kerning(), substitutions(), marks(),
                 new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()),
                 fallbackStrategies.get(FallbackStrategy.COMBINING_SEQUENCE).isSelected()
-                        ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER);
+                        ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER, textHinting());
+    }
+
+    private TextHinting textHinting() {
+        for (var entry : hintings.entrySet()) {
+            if (entry.getValue().isSelected()) {
+                return entry.getKey();
+            }
+        }
+        return TextHinting.OFF;
+    }
+
+    /** Selects the next way to hint a line, and starts again after the last one. */
+    void switchTextHinting() {
+        TextHinting[] values = TextHinting.values();
+        hintings.get(values[(textHinting().ordinal() + 1) % values.length]).doClick(0);
     }
 
     /**
@@ -404,6 +421,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         attachMarks.setSelected(false);
         stackMarks.setSelected(false);
         stackMarks.setEnabled(false);
+        hintings.get(TextHinting.OFF).setSelected(true);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         fallbackStrategies.get(FallbackStrategy.CHARACTER).setSelected(true);
         stepsX.setSelectedItem(DEFAULT_STEPS_X);
@@ -480,6 +498,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         markNote.setText(render == null ? "" : MarkText.summary(render));
         strategyNote.setText(render == null ? "" : FallbackText.strategy(render, index));
         kerningNote.setText(render == null ? "" : describeKerning(render));
+        hintingNote.setText(render == null ? "" : HintingText.summary(render));
+        hintingNote.setForeground(render != null && HintingText.warning(render).isPresent()
+                ? Theme.WARNING : Theme.MUTED);
         // A mark can gain or lose its attachment when comparing fallback strategies. Reserve room for its
         // anchor details so the buttons below do not move under the pointer when this happens.
         boolean comparingMark = index.isPresent() && render.fallback().isPresent()
@@ -518,7 +539,8 @@ final class ControlPanel extends JPanel implements Scrollable {
                 .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse("")
                 + (TextRender.isPositioned(placed)
                         ? "\nPositioned by features:  " + KerningText.values(placed.glyph().positioning()) : "")
-                + MarkText.details(render, index.getAsInt()).map(details -> "\n" + details).orElse(""));
+                + MarkText.details(render, index.getAsInt()).map(details -> "\n" + details).orElse("")
+                + HintingText.problem(placed).map(problem -> "\nNot hinted:  " + problem + ".").orElse(""));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
         lineGlyphId.setText(String.format(Locale.US, "%d  (%,d of %,d)",
                 placed.glyph().glyphId(), index.getAsInt() + 1, count));
@@ -527,11 +549,15 @@ final class ControlPanel extends JPanel implements Scrollable {
         // The controls below must stay in place while an axis moves, so this has no line of its own.
         Optional<String> advanceProblem = placed.glyph().font().instance().metrics(placed.glyph().outline())
                 .flatMap(InstanceMetrics::advanceProblem);
+        Optional<GridFit> fit = placed.glyph().fit();
+        String advanceNote = fit.isEmpty() ? "" : fit.get().hinted().isPresent() ? ", hinted" : ", rounded";
         lineAdvance.setText(placed.glyph().isZeroWidthMark() && placed.glyph().advanceWidth() != 0
                 ? String.format(Locale.US, "0 px  (originally %,d units)", placed.glyph().advanceWidth())
                 : String.format(Locale.US, "%s px  (%,d units%s)", formatPixels(placed.advanceWidth()),
-                        placed.glyph().advanceWidth(), advanceProblem.isPresent() ? ", default" : ""));
-        lineAdvance.setToolTipText(ADVANCE_TOOLTIP + advanceProblem
+                        placed.glyph().advanceWidth(), advanceProblem.isPresent() ? ", default" : advanceNote));
+        lineAdvance.setToolTipText(ADVANCE_TOOLTIP + (fit.isEmpty() ? "" : String.format(
+                Locale.US, " Without hinting, it would be %.2f px.",
+                placed.glyph().font().scale() * placed.glyph().advanceWidth())) + advanceProblem
                 .map(problem -> " It does not follow the axes: " + problem + ".").orElse(""));
         lineKerning.setText(String.format(Locale.US, "%s px  (%,d units)",
                 formatPixels(placed.kerning()), placed.glyph().kerning()));
@@ -623,8 +649,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         showNote(message, Theme.ERROR);
     }
 
-    void showOrigins(RenderSettings settings) {
-        GlyphPosition resolved = settings.position();
+    /** @param resolved where the glyph or the start of the line is drawn */
+    void showOrigins(RenderSettings settings, GlyphPosition resolved) {
         requestedX.setText(formatPixels(settings.originX()));
         requestedY.setText(formatPixels(settings.originY()));
         resolvedX.setText(formatPixels(resolved.x() + resolved.fractionX()));
@@ -787,6 +813,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Samples", samples, 6);
 
         int first = getComponentCount();
+        addTextHinting();
         addSubstitutions();
         substitutionNote.setForeground(Theme.MUTED);
         addWide(substitutionNote, 2);
@@ -834,6 +861,28 @@ final class ControlPanel extends JPanel implements Scrollable {
         pairRow.add(kerningPair);
         addWide(pairRow, 8);
         showOnlyIn(ViewMode.TEXT, first);
+    }
+
+    private void addTextHinting() {
+        ButtonGroup group = new ButtonGroup();
+        JPanel row = new JPanel(new GridBagLayout());
+        row.setOpaque(false);
+        GridBagConstraints cell = new GridBagConstraints();
+        cell.weightx = 1;
+        cell.fill = GridBagConstraints.HORIZONTAL;
+        for (TextHinting hinting : TextHinting.values()) {
+            JToggleButton button = Theme.describe(new JToggleButton(hinting.label), hinting.label + " hinting",
+                    hinting.description + " (Ctrl+H for the next one)");
+            button.setMargin(new Insets(2, 2, 2, 2));
+            button.addActionListener(_ -> settingsChanged());
+            group.add(button);
+            hintings.put(hinting, button);
+            row.add(button, cell);
+            cell.insets = new Insets(0, 4, 0, 0);
+        }
+        addRow("Hinting", row, 6);
+        hintingNote.setForeground(Theme.MUTED);
+        addWide(hintingNote, 2);
     }
 
     private void addSubstitutions() {
@@ -939,8 +988,10 @@ final class ControlPanel extends JPanel implements Scrollable {
             steps.setPreferredSize(new Dimension(60, steps.getPreferredSize().height));
             steps.addActionListener(_ -> settingsChanged());
         }
-        Theme.describe(stepsX, "Horizontal steps", "Allowed horizontal origins within a pixel");
-        Theme.describe(stepsY, "Vertical steps", "Allowed baselines within a pixel");
+        Theme.describe(stepsX, "Horizontal steps",
+                "Allowed horizontal origins within a pixel. Hinted glyphs are always at whole pixels");
+        Theme.describe(stepsY, "Vertical steps",
+                "Allowed baselines within a pixel. Lines with hinted glyphs always have a whole one");
         addRow("", pair(Theme.label("X", Theme.MUTED), Theme.label("Y", Theme.MUTED)), 6);
         addRow("Steps", pair(stepsX, stepsY), 2);
         addRow("Offset X", offsetX, 8);

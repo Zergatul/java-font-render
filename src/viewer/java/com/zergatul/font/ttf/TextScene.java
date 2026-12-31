@@ -58,7 +58,7 @@ record TextScene(TextRender render, LineBackground background, OptionalInt selec
         double yMax = logical.bottom() - render.settings().originY();
         for (int i = 0; i < render.glyphs().size(); i++) {
             PlacedGlyph glyph = render.glyphs().get(i);
-            double scale = TextRender.scaleOf(glyph);
+            double scale = render.shapes().get(i).scale();
             double pen = glyph.x() - originX;
             double x = glyph.originX() - originX;
             double y = glyph.originY() - render.settings().originY();

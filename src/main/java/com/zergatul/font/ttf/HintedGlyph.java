@@ -75,6 +75,12 @@ final class HintedGlyph implements Outline {
         return onCurve.length;
     }
 
+    /** Returns the size of all arrays in bytes. */
+    long arrayBytes() {
+        return (long) (Integer.BYTES + Integer.BYTES) * contourEnds.length // The settings are references.
+                + (long) (1 + 2 * Integer.BYTES) * onCurve.length;
+    }
+
     /** Tells whether the point is on the curve after hinting, which can change it. */
     boolean onCurve(int point) {
         return onCurve[point];

@@ -17,6 +17,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Point;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +105,61 @@ class ControlPanelTest {
         assertEquals(Kerning.LEGACY, panel.settings().kerning());
         panel.reset();
         assertEquals(Kerning.NONE, panel.settings().kerning());
+    }
+
+    @Test
+    void hintingIsAnOptionOfTextLines() {
+        assertFalse(isShown("1-bit"));
+        assertEquals(TextHinting.OFF, panel.settings().hinting());
+        panel.setMode(ViewMode.TEXT);
+        for (TextHinting hinting : List.of(TextHinting.SAMPLES, TextHinting.MONOCHROME, TextHinting.OFF)) {
+            AbstractButton button = described(hinting.label + " hinting");
+            assertTrue(isShown(button));
+            events.clear();
+            button.doClick();
+            assertEquals(List.of("settings"), events);
+            assertEquals(hinting, panel.settings().hinting());
+        }
+        // The shortcut goes through all of them.
+        for (TextHinting hinting : List.of(
+                TextHinting.SAMPLES, TextHinting.MONOCHROME, TextHinting.OFF, TextHinting.SAMPLES)) {
+            events.clear();
+            panel.switchTextHinting();
+            assertEquals(List.of("settings"), events);
+            assertEquals(hinting, panel.settings().hinting());
+        }
+        panel.setMode(ViewMode.GLYPH);
+        panel.setMode(ViewMode.TEXT);
+        assertEquals(TextHinting.SAMPLES, panel.settings().hinting());
+        panel.reset();
+        assertEquals(TextHinting.OFF, panel.settings().hinting());
+    }
+
+    @Test
+    void explainsHintedAdvancesAndFailures() throws FontFormatException {
+        TestFont builder = new TestFont();
+        builder.tables.put("prep", ByteBuffer.wrap(HintFontBuilder.bytes(HintAssembler.bytes("PUSHB 1 POP"))));
+        ViewerFont font = TextRenderTest.font(640, builder);
+        RenderSettings settings = new RenderSettings(10, 4, 4, 1, 0, 0);
+        panel.showLineGlyph(font.renderText("p", settings), OptionalInt.of(0));
+        assertNotNull(findLabel("6.4 px  (640 units)"));
+        panel.showLineGlyph(font.renderText("p", settings.withHinting(TextHinting.SAMPLES)), OptionalInt.of(0));
+        JLabel advance = findLabel("6 px  (640 units, hinted)");
+        assertTrue(advance.getToolTipText().contains("6.40 px"));
+
+        builder.tables.put("prep", ByteBuffer.wrap(HintFontBuilder.bytes(HintAssembler.bytes("POP"))));
+        TextRender broken = TextRenderTest.font(640, builder)
+                .renderText("p", settings.withHinting(TextHinting.MONOCHROME));
+        panel.showLineGlyph(broken, OptionalInt.of(0));
+        assertNotNull(findLabel("6.4 px  (640 units)"));
+        Component note = findComponent(panel, component -> component instanceof JTextArea area
+                && area.getText().equals(HintingText.summary(broken)));
+        assertEquals(Theme.WARNING, note.getForeground());
+    }
+
+    private JLabel findLabel(String text) {
+        return (JLabel) findComponent(
+                panel, component -> component instanceof JLabel label && label.getText().equals(text));
     }
 
     @Test

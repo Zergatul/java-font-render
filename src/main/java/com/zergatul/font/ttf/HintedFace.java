@@ -4,7 +4,7 @@ import java.util.Optional;
 
 /**
  * Face with TrueType outlines whose glyphs can be hinted at any size. It connects the parser of the font with
- * {@link HintFont}, and rendering does not use it yet.
+ * {@link HintFont}. Lines of text use it if this is requested, see {@link TextLine#hinted}.
  *
  * <p>Everything except for the glyphs is read and checked once, including tables that {@link FontFace} does not need.
  * So opening it can fail although the font can be drawn without hinting. A variable font always has its default

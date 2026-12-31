@@ -14,11 +14,12 @@ package com.zergatul.font.ttf;
  * @param marks          positions of the marks of a line, which do not affect a single glyph
  * @param coloring       colors, and whether color layers are used
  * @param fallbackStrategy how the fallback font of a line is used, which does not affect a single glyph
+ * @param hinting        whether the glyphs of a line are hinted, which does not affect a single glyph
  */
 record RenderSettings(
         int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
         Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring,
-        FallbackStrategy fallbackStrategy) {
+        FallbackStrategy fallbackStrategy, TextHinting hinting) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
@@ -58,10 +59,25 @@ record RenderSettings(
                 FallbackStrategy.CHARACTER);
     }
 
+    /** Creates parameters without hinting. */
+    RenderSettings(
+            int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+            Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring,
+            FallbackStrategy fallbackStrategy) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                fallbackStrategy, TextHinting.OFF);
+    }
+
     RenderSettings withColoring(Coloring coloring) {
         return new RenderSettings(
                 pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
-                fallbackStrategy);
+                fallbackStrategy, hinting);
+    }
+
+    RenderSettings withHinting(TextHinting hinting) {
+        return new RenderSettings(
+                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                fallbackStrategy, hinting);
     }
 
     /** Resolves the requested origin. */

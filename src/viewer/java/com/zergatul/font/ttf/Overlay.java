@@ -43,7 +43,7 @@ enum Overlay {
     LINE_EXTENTS("Ascender and descender", new Color(0x0B7F73), true,
             "Measured from the requested baseline, before any positioning", ViewMode.TEXT),
     LINE_ADVANCES("Glyph advances", new Color(0x2B7A35), true,
-            "Pen positions before any rounding, with the distances between them in pixels below the line. Orange"
+            "Pen positions before snapping, with the distances between them in pixels below the line. Orange"
                     + " numbers include kerning, and bars show how much it is. Blue is for the selected features.",
             ViewMode.TEXT),
     KERNING_PAIR("Selected kerning pair", new Color(0xE0561B), true,
@@ -63,7 +63,8 @@ enum Overlay {
     INK_BOUNDS("Ink bounds", new Color(0xB45309), true, "Smallest box around the outlines where they are drawn",
             ViewMode.TEXT),
     LINE_OUTLINES("Glyph outlines", new Color(0x7A3FD1), false,
-            "Unhinted contours at the resolved positions. The selected glyph always shows its own.", ViewMode.TEXT),
+            "Contours at the resolved positions, hinted if the glyphs are. The selected glyph always shows its own.",
+            ViewMode.TEXT),
     MISSING_GLYPHS("Missing characters", new Color(0xC98A00), true,
             "Characters that are in no font and appear as .notdef", ViewMode.TEXT),
     FALLBACK_GLYPHS("Fallback glyphs", new Color(0x0E8FB3), true,

@@ -572,7 +572,11 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     @Override
     public void hintingRequested() {
-        if (font == null || mode != ViewMode.GLYPH) {
+        if (font == null) {
+            return;
+        }
+        if (mode == ViewMode.TEXT) {
+            controls.switchTextHinting();
             return;
         }
         if (hintDialog == null) {
@@ -717,7 +721,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
             return;
         }
         RenderSettings settings = controls.settings();
-        controls.showOrigins(settings);
+        if (mode == ViewMode.GLYPH || settings.hinting() == TextHinting.OFF) { // Otherwise, only the line can tell.
+            controls.showOrigins(settings, settings.position());
+        }
         updateHintDialog(settings);
         switch (mode) {
             case GLYPH -> requestGlyph(settings);
@@ -756,7 +762,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
                     RenderCache cache = renderCache.forFonts(openFonts);
                     return TextRender.create(
                             design, fallbackDesign, text, settings, cache.masks(), cache.outlines(),
-                            cache.plans());
+                            cache.plans(), cache.hints());
                 },
                 this::showText, this::showTextError);
     }
@@ -787,11 +793,16 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         }
         showTextScene();
         measurements.show(render);
+        controls.showOrigins(render.settings(), render.origin());
         Optional<String> missing = FallbackText.missing(render);
+        Optional<String> unhinted = HintingText.warning(render);
         if (render.problem().isPresent()) {
             showStatus(render.problem().get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (missing.isPresent()) {
-            showStatus(missing.get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
+            showStatus(missing.get() + unhinted.map(text -> "  ·  " + text).orElse(""),
+                    Theme.WARNING, Theme.WARNING_BACKGROUND);
+        } else if (unhinted.isPresent()) {
+            showStatus(unhinted.get(), Theme.WARNING, Theme.WARNING_BACKGROUND);
         } else if (render.glyphs().isEmpty()) {
             showStatus("The line is empty. Type some text above.", Theme.MUTED, Theme.PANEL);
         } else {
@@ -817,6 +828,8 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void showTextError(Throwable cause) {
         clearText("This text cannot be shown");
+        RenderSettings settings = controls.settings();
+        controls.showOrigins(settings, settings.position());
         String reason = cause instanceof OutOfMemoryError ? "there is not enough memory" : describe(cause);
         // Unsuitable text is not a defect, unlike a malformed font.
         boolean isInput = cause instanceof IllegalArgumentException;

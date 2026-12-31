@@ -1,7 +1,7 @@
 package com.zergatul.font.ttf;
 
 /**
- * Renders unhinted outlines into coverage masks.
+ * Renders outlines into coverage masks. By default, hinted glyphs are drawn like all others.
  *
  * <p>Only the fractional part of the glyph position affects rasterization. A mask can be reused at every
  * {@link GlyphPosition} with the same fractions. {@link GlyphKey} identifies such a mask.
@@ -41,4 +41,21 @@ interface Rasterizer {
     default Object cacheKey() {
         return this;
     }
+
+    /**
+     * Renders a glyph that is already in pixels, with its origin at the corner between four pixels.
+     *
+     * @throws IllegalArgumentException if the result would be too large
+     */
+    default CoverageMask rasterizeHinted(HintedGlyph glyph) {
+        return rasterize(glyph, 1, 0, 0);
+    }
+
+    /** Returns the counterpart of {@link #cacheKey} for {@link #rasterizeHinted}, which must never be equal to it. */
+    default Object hintedCacheKey() {
+        return new HintedKey(cacheKey());
+    }
+
+    /** Stands for a rasterizer that draws hinted glyphs like all others. */
+    record HintedKey(Object rasterizer) {}
 }

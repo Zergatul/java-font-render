@@ -5,6 +5,7 @@ import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
+import javax.swing.KeyStroke;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.text.AttributeSet;
@@ -31,6 +32,8 @@ final class TextInput extends JPanel {
         super(new BorderLayout(10, 0));
         setBackground(Theme.PAPER);
         Theme.describe(field, "Text", "Line of text to lay out. Line breaks become spaces.");
+        // Swing binds Ctrl+H to Backspace. Let the window handle it even while the user is typing.
+        field.getInputMap().put(KeyStroke.getKeyStroke("ctrl H"), "none");
         field.setFont(Theme.font(Font.PLAIN, 1.25f));
         field.setMargin(new Insets(3, 5, 3, 5));
         field.getDocument().addDocumentListener(new DocumentListener() {

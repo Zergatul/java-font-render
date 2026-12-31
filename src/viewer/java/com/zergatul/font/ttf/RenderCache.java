@@ -3,10 +3,10 @@ package com.zergatul.font.ttf;
 import java.util.Set;
 
 /**
- * Masks, outlines and lookups that the viewer keeps between renders, so that changing the text, the colors or the
- * overlays does not rasterize the same glyphs again, and changing the size does not read them again. Single glyphs and
- * lines share the masks and outlines. All caches have their own limit and do not depend on each other. Only the
- * rendering thread uses this object, so nothing is synchronized.
+ * Masks, outlines, lookups and hinted glyphs that the viewer keeps between renders, so that changing the text, the
+ * colors or the overlays does not rasterize the same glyphs again, and changing the size does not read them again.
+ * Single glyphs and lines share the masks and outlines. All caches have their own limit and do not depend on each
+ * other. Only the rendering thread uses this object, so nothing is synchronized.
  */
 final class RenderCache {
 
@@ -19,9 +19,16 @@ final class RenderCache {
     /** Enough to go back and forth between two selections of features, each with a fallback font. */
     static final int MAX_PLANS = 4;
 
+    /** Enough to compare several sizes of a font and its fallback. */
+    static final int MAX_HINTED_SIZES = 16;
+
+    /** Enough for thousands of hinted glyphs of common fonts. */
+    static final long MAX_HINTED_BYTES = 16L << 20;
+
     private final CoverageMaskCache masks = new CoverageMaskCache(MAX_BYTES);
     private final OutlineCache outlines = new OutlineCache(MAX_OUTLINE_BYTES);
     private final LayoutPlanCache plans = new LayoutPlanCache(MAX_PLANS);
+    private final HintCache hints = new HintCache(MAX_HINTED_SIZES, MAX_HINTED_BYTES);
     private Set<FontFace.Key> fonts = Set.of();
 
     /**
@@ -36,6 +43,7 @@ final class RenderCache {
             masks.removeIf(key -> !fonts.contains(key.face()));
             outlines.removeIf(face -> !fonts.contains(face));
             plans.removeIf(face -> !fonts.contains(face));
+            hints.removeIf(face -> !fonts.contains(face));
             this.fonts = fonts;
         }
         return this;
@@ -51,5 +59,9 @@ final class RenderCache {
 
     LayoutPlanCache plans() {
         return plans;
+    }
+
+    HintCache hints() {
+        return hints;
     }
 }

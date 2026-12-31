@@ -28,7 +28,8 @@ final class PlacedTextLine {
      *                     by {@link LineGlyph#xPlacement()}.
      * @param originY      ideal vertical position of the glyph origin. It differs from the baseline only by
      *                     {@link LineGlyph#yPlacement()}.
-     * @param position     resolved origin where the glyph is drawn
+     * @param position     resolved origin where the glyph is drawn, which is always a whole pixel in a
+     *                     {@linkplain TextLine#hinted hinted} run
      */
     record PlacedGlyph(
             LineGlyph glyph, double x, double baselineY, double advanceWidth, double kerning, double positioning,
@@ -57,16 +58,15 @@ final class PlacedTextLine {
 
     static PlacedTextLine create(TextLine line, double x, double baselineY, GlyphPositioning positioning) {
         GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        double baseline = line.drawnBaseline(baselineY);
         List<PlacedGlyph> glyphs = new ArrayList<>(line.glyphs().size());
         for (LineGlyph glyph : line.glyphs()) {
-            double scale = glyph.font().scale();
-            double runX = glyph.run().x();
-            double originX = glyph.canvasX(x);
-            double originY = glyph.canvasY(baselineY);
+            double advanceWidth = glyph.fit().isPresent()
+                    ? glyph.fit().get().advanceWidth() : glyph.toPixels(glyph.advanceWidth());
             glyphs.add(new PlacedGlyph(
-                    glyph, x + (runX + scale * glyph.x()), baselineY,
-                    scale * glyph.advanceWidth(), scale * glyph.kerning(),
-                    scale * glyph.positioning().xAdvance(), originX, originY, positioning.resolve(originX, originY)));
+                    glyph, glyph.canvasPenX(x), baselineY, advanceWidth, glyph.toPixels(glyph.kerning()),
+                    glyph.toPixels(glyph.positioning().xAdvance()), glyph.canvasX(x), glyph.canvasY(baselineY),
+                    line.resolve(glyph, x, baseline, positioning)));
         }
         return new PlacedTextLine(line, x, baselineY, List.copyOf(glyphs));
     }
@@ -105,12 +105,15 @@ final class PlacedTextLine {
      * <p>These bounds describe unrounded geometry. Antialiasing spreads coverage to whole pixels, while thin shapes
      * can miss all samples. Glyphs whose own bounds have no area are ignored.
      *
+     * <p>Hinted glyphs count with their hinted outline. With {@link HintedMonochromeRasterizer}, pixels can be up to
+     * one pixel outside, and there can be some even if the outline has no area.
+     *
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
     Optional<PixelBounds> inkBounds() {
         PixelBounds ink = null;
         for (PlacedGlyph placed : glyphs) {
-            ink = addInk(ink, placed, placed.glyph().outline().bounds());
+            ink = addInk(ink, placed, placed.glyph().outlineBounds(), placed.glyph().outlineScale());
         }
         return Optional.ofNullable(ink);
     }
@@ -131,20 +134,22 @@ final class PlacedTextLine {
             ColorGlyph glyph = line.colorGlyph(placed.glyph());
             Optional<OutlineBounds> bounds = known.get(glyph);
             if (bounds == null) {
-                bounds = glyph.bounds();
+                bounds = glyph.isColored() ? glyph.bounds() : placed.glyph().outlineBounds();
                 known.put(glyph, bounds);
             }
-            ink = addInk(ink, placed, bounds);
+            ink = addInk(ink, placed, bounds,
+                    glyph.isColored() ? placed.glyph().font().scale() : placed.glyph().outlineScale());
         }
         return Optional.ofNullable(ink);
     }
 
     /** Extends the ink of the line, which is null if there is none yet, by the shape of a glyph. */
-    private static PixelBounds addInk(PixelBounds ink, PlacedGlyph placed, Optional<OutlineBounds> bounds) {
+    private static PixelBounds addInk(
+            PixelBounds ink, PlacedGlyph placed, Optional<OutlineBounds> bounds, double scale) {
         if (bounds.isEmpty() || !bounds.get().hasArea()) {
             return ink;
         }
-        PixelBounds box = placed.position().place(bounds.get(), placed.glyph().font().scale());
+        PixelBounds box = placed.position().place(bounds.get(), scale);
         return ink == null ? box : ink.union(box);
     }
 
@@ -159,8 +164,7 @@ final class PlacedTextLine {
      */
     void draw(Rasterizer rasterizer, BiConsumer<PlacedGlyph, PlacedMask> target) {
         for (PlacedGlyph glyph : glyphs) {
-            PlacedMask placed = rasterizer.rasterizeAt(
-                    glyph.glyph().outline(), glyph.glyph().font().scale(), glyph.position());
+            PlacedMask placed = glyph.glyph().rasterizeAt(glyph.position(), rasterizer);
             if (placed.mask().coverage().length > 0) {
                 target.accept(glyph, placed);
             }
@@ -198,9 +202,17 @@ final class PlacedTextLine {
     void draw(Rasterizer rasterizer, GlyphColors colors, BiConsumer<PlacedGlyph, LayerMask> target)
             throws FontFormatException {
         for (PlacedGlyph glyph : glyphs) {
-            glyph.glyph().colorGlyph().draw(
-                    rasterizer, glyph.glyph().font().scale(), glyph.position(), colors,
-                    layer -> target.accept(glyph, layer));
+            ColorGlyph color = glyph.glyph().colorGlyph();
+            if (color.isColored() || glyph.glyph().hinted().isEmpty()) {
+                color.draw(rasterizer, glyph.glyph().font().scale(), glyph.position(), colors,
+                        layer -> target.accept(glyph, layer));
+                continue;
+            }
+            PlacedMask placed = glyph.glyph().rasterizeAt(glyph.position(), rasterizer);
+            if (placed.mask().coverage().length > 0) {
+                ColorLayer layer = color.layers().getFirst();
+                target.accept(glyph, new LayerMask(layer, placed, color.color(layer, colors)));
+            }
         }
     }
 
@@ -219,8 +231,7 @@ final class PlacedTextLine {
     <T> void draw(Rasterizer rasterizer, GlyphColors colors, GlyphCache<T> cache,
             BiConsumer<PlacedGlyph, CachedLayer<T>> target) throws FontFormatException {
         for (PlacedGlyph placed : glyphs) {
-            line.colorGlyph(placed.glyph()).draw(
-                    rasterizer, placed.glyph().font().scale(), placed.position(), colors, cache,
+            line.draw(placed.glyph(), placed.position(), rasterizer, colors, cache,
                     layer -> target.accept(placed, layer));
         }
     }

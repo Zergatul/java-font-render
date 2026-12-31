@@ -5,7 +5,7 @@ package com.zergatul.font.ttf;
  *
  * <p>It never changes and does not read the font anymore, so several threads can use it at once. Nothing is cached:
  * keep the {@link HintState} of a size to run several glyphs. {@link HintedFace} does this together with the glyphs of
- * the font. Rendering does not use either class yet.
+ * the font.
  */
 final class HintFont {
 

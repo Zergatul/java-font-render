@@ -4,7 +4,7 @@ import java.util.Arrays;
 
 /**
  * Executes TrueType instructions for calculations, control flow, functions, the graphics state, and measuring and
- * moving points. Rendering does not use it yet.
+ * moving points.
  *
  * <p>It behaves like version 35 of the interpreter in FreeType for monochrome glyphs ({@code FT_LOAD_TARGET_MONO}) with
  * square pixels, no transformation and the default instance of a variable font. This matters in the following cases:
@@ -284,7 +284,7 @@ final class HintInterpreter {
      * @param points all points that the program can refer to, see {@link HintZone#glyph} for those of a font
      */
     static Result runGlyph(HintProgram program, HintState state, HintZone points) throws FontFormatException {
-        return runGlyph(program, state, points, 0);
+        return runGlyph(program, state, points, 0, new HintWork());
     }
 
     /**
@@ -292,10 +292,16 @@ final class HintInterpreter {
      *
      * @param state         see {@link HintState#withChangesOf}
      * @param previousSteps work of the preceding programs, which counts towards {@link #MAX_STEPS}
+     * @param work          receives the steps of this program alone, even if it fails
      */
-    static Result runGlyph(HintProgram program, HintState state, HintZone points, int previousSteps)
+    static Result runGlyph(HintProgram program, HintState state, HintZone points, int previousSteps, HintWork work)
             throws FontFormatException {
-        return new HintInterpreter(Kind.GLYPH, program, state, points, previousSteps).run();
+        HintInterpreter interpreter = new HintInterpreter(Kind.GLYPH, program, state, points, previousSteps);
+        try {
+            return interpreter.run();
+        } finally {
+            work.add(interpreter.steps - previousSteps);
+        }
     }
 
     private Result run() throws FontFormatException {

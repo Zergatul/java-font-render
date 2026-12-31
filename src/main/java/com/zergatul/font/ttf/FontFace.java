@@ -32,6 +32,7 @@ final class FontFace {
     private final Key key = new Key();
     private final int unitsPerEm;
     private final int numGlyphs;
+    private final TableDirectory directory; // only for tables that nothing else needs
     private final OutlineFormat outlineFormat;
     private final Optional<GlyfTable> glyf; // only for TrueType outlines
     private final boolean hasGvar; // even if it is malformed, or if there are no axes
@@ -59,6 +60,7 @@ final class FontFace {
     private final FontInstance defaultInstance;
 
     private FontFace(TableDirectory directory) throws FontFormatException {
+        this.directory = directory;
         HeadTable head = HeadTable.read(directory.open(HeadTable.TAG));
         FontReader profile = directory.open(MaxpTable.TAG);
         MaxpTable maxp = directory.isCff() ? MaxpTable.readCff(profile) : MaxpTable.read(profile);
@@ -168,6 +170,7 @@ final class FontFace {
     }
 
     private FontFace(FontFace face, OutlineProvider provider) {
+        directory = face.directory;
         unitsPerEm = face.unitsPerEm;
         numGlyphs = face.numGlyphs;
         outlineFormat = face.outlineFormat;
@@ -247,6 +250,16 @@ final class FontFace {
 
     OutlineFormat outlineFormat() {
         return outlineFormat;
+    }
+
+    /**
+     * Reads the TrueType instructions and everything else that hinting needs, and runs {@code fpgm}. The face does not
+     * keep the result, see {@link HintCache}. It belongs to the default instance.
+     *
+     * @throws FontFormatException if the face cannot be hinted, see {@link HintedFace#read}
+     */
+    HintedFace hintedFace() throws FontFormatException {
+        return HintedFace.read(directory);
     }
 
     /** Returns the preferred full name, or empty if the font has no usable one. */

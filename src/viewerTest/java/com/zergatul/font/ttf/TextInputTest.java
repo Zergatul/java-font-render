@@ -2,14 +2,26 @@ package com.zergatul.font.ttf;
 
 import org.junit.jupiter.api.Test;
 
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
+import java.util.Arrays;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TextInputTest {
 
     private int changes;
     private final TextInput input = new TextInput(() -> changes++);
+
+    @Test
+    void leavesTheHintingShortcutToTheWindow() {
+        JTextField field = Arrays.stream(input.getComponents()).filter(JTextField.class::isInstance)
+                .map(JTextField.class::cast).findFirst().orElseThrow();
+        assertNull(field.getActionForKeyStroke(KeyStroke.getKeyStroke("ctrl H")));
+    }
 
     @Test
     void startsWithTheSample() {

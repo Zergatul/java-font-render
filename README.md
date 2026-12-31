@@ -2,7 +2,7 @@
 
 A standalone Java 25 library for parsing and rendering TrueType and OpenType fonts. The internal parsers read the table directory, basic `head` and `maxp` properties, horizontal metrics (`hhea`, `hmtx`), `OS/2` line metrics and style classes, localized font names (`name`), Unicode character mapping (`cmap` formats 4 and 12) with variation sequences (format 14), simple and composite glyph outlines (`loca`, `glyf`), legacy pair kerning (`kern`), kerning, other single and pair adjustments and the attachment of marks to base glyphs, to components of ligatures and to other marks from the glyph positioning table (`GPOS`), single, multiple, alternate, ligature and contextual substitutions from the glyph substitution table (`GSUB`), the glyph classes that both rely on (`GDEF`), color layers with their palettes (`COLR` version 0, `CPAL`), and the axes, named instances and normalized coordinates of variable fonts (`fvar`, `avar` version 1), and the variations of horizontal metrics (`HVAR`) and of the supported values in `GPOS`. The variations of TrueType outlines (`gvar`) are [decoded](#variations-of-truetype-outlines) and can be applied to [simple](#outlines-of-simple-glyphs) and [composite](#outlines-of-composite-glyphs) glyphs and their [horizontal metrics](#metrics-of-truetype-glyphs), but faces do not use them yet. Outlines can also come from `CFF` version 1 and `CFF2`, whose charstrings are interpreted and rendered with their original cubic curves. Variable fonts are shown at their default settings unless you select [others](#other-instances). For `CFF2` fonts, these apply to single glyphs and to [lines of text](#variable-fonts-in-lines).
 
-Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. The public API, hinting and advanced layout are still to come.
+Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. TrueType glyphs in lines can optionally be [hinted](#hinted-lines). The public API and advanced layout are still to come.
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
@@ -940,6 +940,42 @@ Some glyphs have the color of the text and others their own, even within the sam
 - Outlines of layers are only read when they are measured or drawn. A malformed one causes a `FontFormatException`, but does not affect the layout or drawing without colors. If `colorInkBounds()` succeeds, all layers of the line can be read. Otherwise, everything below the malformed layer has already been drawn when `draw` fails.
 - The same exception limits a glyph to 1,024 layers, and to 1,048,576 points, components and layers in total. Only one layer is kept in memory at a time.
 
+### Hinted lines
+
+`line.hinted(hints)` returns the same line with TrueType instructions applied, for sharp text at small sizes. Lines are not hinted unless you ask for it.
+
+```java
+HintCache hints = new HintCache(16, 16L << 20); // sizes, and bytes for glyphs
+TextLine hinted = TextLine.layOut(font, "Hello").hinted(hints);
+
+Rasterizer samples = new ReferenceSupersamplingRasterizer(8);
+Rasterizer oneBit = new HintedMonochromeRasterizer(samples); // samples are only for glyphs that are not hinted
+hinted.place(x, baselineY, positioning).draw(oneBit, (glyph, mask) -> blend(mask));
+```
+
+Hinting reuses the original line's characters, fallback fonts, substitutions, kerning pairs and attachments. It changes the outlines and their placement in pixels.
+
+- Each glyph has the outline and the advance width after its instructions. See [Hinting glyphs](#hinting-glyphs) for what is supported.
+- The pen moves by whole pixels. Kerning, the advance and the placement of other features are each rounded on their own, so small adjustments can disappear. A mark keeps the rounded distance to the glyph that it is attached to, and marks without a width still have none.
+- Hinted glyphs are always drawn at whole pixels, and the `GlyphPositioning` does not apply to them. The start of a run is rounded only once, so the distances between its glyphs do not depend on where the line is.
+- `advanceWidth()`, `logicalBounds()`, `inkBounds()` and all ways to draw the line use the hinted glyphs. `glyph.fit()` has the values in pixels, while the other values of a `LineGlyph` are still those of the font in font units.
+- `ReferenceSupersamplingRasterizer` draws hinted outlines with antialiasing. `HintedMonochromeRasterizer` draws them with one bit per pixel and the [drop-out control](#drop-out-control) of the font. This can fill pixels up to one pixel outside of `inkBounds()`, even for an outline without any area.
+
+Whatever cannot be hinted is drawn as usual, so the line stays readable.
+
+| Problem | Result |
+| --- | --- |
+| CFF or CFF2 outlines, a variable font at other than its default coordinates, a size that is not a whole number of pixels per em up to 8,191, or a failure in `fpgm`, `prep` or a table that they need | All runs with this font keep their exact advance widths, the selected `GlyphPositioning` and antialiasing. `run.hinting()` has the reason. |
+| Failure in the instructions of a glyph, or a result that is implausible | Only this glyph has the outline of the font, with antialiasing, at a whole pixel and with a rounded advance width. `glyph.fit()` has the reason. |
+| Color layers | The layers are drawn unhinted. The glyph has the same place and advance width as without colors. |
+
+- If any run is hinted, the baseline of all runs is rounded to a whole pixel, so they stay aligned. Runs that are not hinted keep their fractional widths. If no run is hinted, the line looks exactly like the original one.
+- A glyph falls back to its original outline if hinting changes its advance width or extends its bounds by more than the larger of 2 em and 64 pixels. Extremely long outlines also trigger this fallback.
+- All different glyphs of a line share a limit of 2<sup>25</sup> steps, which is 8 times that for a [single glyph](#hinting-glyphs). Those that come after it are not hinted. Fonts normally need a few thousand steps per glyph.
+- If the font turns off the instructions of glyphs at a size, `run.hinting()` tells this with `skipsGlyphs()`. Such glyphs keep their shape and get whole advance widths.
+
+`HintCache` keeps the results of `fpgm` for each face, those of `prep` for each size and the hinted outlines, up to the given limits. Failures are kept as well. Without it, each program would run again for every line. Within a line, each of them only runs once in any case, even with `new HintCache(0, 0)`. What is in the cache never changes the result, because the work for cached glyphs counts towards the limit too. **The cache keeps the data of its fonts in memory.** Call `removeIf(key -> key == face.key())` when you close a font. It must not be used by several threads at once. The hinted line itself does not refer to it.
+
 ### Caching outlines and metrics
 
 By default, every layout reads the outlines and advance widths of its glyphs again. Keep an `OutlineCache` to share them between lines, for example if the text changes often.
@@ -1127,12 +1163,12 @@ A `GlyphKey` has everything that affects the pixels of a mask, and compares by v
 | `glyphId()` | Glyph after variation selectors and substitutions, or the glyph of a color layer |
 | `scale()` | Pixels per font unit, which follows from the size |
 | `fractionX()`, `fractionY()` | Exact resolved position of the origin within its pixel, no matter which `GlyphPositioning` it comes from |
-| `rasterizer()` | Configuration of the rasterizer, see `Rasterizer.cacheKey()`. For `ReferenceSupersamplingRasterizer`, this is the number of samples. |
+| `rasterizer()` | Configuration of the rasterizer, see `Rasterizer.cacheKey()`. For `ReferenceSupersamplingRasterizer`, this is the number of samples. For [hinted glyphs](#hinted-lines), it is `Rasterizer.hintedCacheKey()`, which is never equal to the other one. |
 
 - Whole pixels, characters, colors and palettes are not in the key. Lines, single glyphs and layers share a mask if the rest is equal.
 - The face token and coordinates do not keep the font in memory. If you supply a custom rasterizer key or cache entry, avoid putting a reference to the font in it.
 - A rasterizer of your own is its own key by default. Without `equals`, no other instance shares its masks. Override `cacheKey()` if it holds large resources. Rasterizers with equal keys have to render the same masks.
-- `GlyphKey.of(instance, glyphId, scale, position, rasterizer)` returns the key for a glyph that you render on your own, for example to fill a cache in advance.
+- `GlyphKey.of(instance, glyphId, scale, position, rasterizer)` returns the key for a glyph that you render on your own, for example to fill a cache in advance. `GlyphKey.ofHinted` does the same for a hinted one, whose fractions are always 0.
 
 #### Responsibilities of the cache
 
@@ -1148,6 +1184,8 @@ A `GlyphKey` has everything that affects the pixels of a mask, and compares by v
 Color is limited to solid layers of TrueType glyphs. Gradients (`COLR` version 1), bitmaps (`CBDT`, `sbix`), `SVG` and layers with CFF or CFF2 outlines are not supported. Such glyphs appear in the foreground color if they have an outline. Apart from variation selectors, sequences of several code points, such as flags, keycaps, skin tones and families, are not combined into one emoji. The library does not know which characters are emoji, so it only follows what the fonts list. It does not search for installed fonts either.
 
 For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the choice of glyphs and lookups (variations of features) stay those of the default instance. Fonts with version 2 of `avar` are only available at their default settings.
+
+[Hinted lines](#hinted-lines) are limited to TrueType outlines at the default coordinates of the font, and to whole numbers of pixels per em. They follow interpreter version 35 with a monochrome target, also with antialiasing. Advance widths in `hdmx`, control value variations in `cvar` and device tables in `GPOS` are not used. Lines are never spread or compressed to match the width without hinting.
 
 There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Without an [`OutlineCache`](#caching-outlines-and-metrics), outlines are only shared within a line and read again for the next one, even if a [`GlyphCache`](#caching-rendered-glyphs) has the masks. The same applies to lookups without a [`LayoutPlanCache`](#caching-lookups). The length of the text is not limited.
 
@@ -1182,10 +1220,11 @@ The viewer checks the format of each face inside the file. The library reads Tru
 | Show at 100% | Ctrl+1 |
 | Open a file or an installed font | Ctrl+O, Ctrl+I |
 | Show the [hinting](#hinting-in-the-viewer) of the single glyph | `Hinting…` in the side panel, or Ctrl+H |
+| Switch the [hinting of a line](#hinting-lines-in-the-viewer) between off, antialiased and 1-bit | `Hinting` in the side panel, or Ctrl+H |
 
 - The size in pixels per em changes the rendering, while the zoom only magnifies its pixels. After zooming or panning, the view stays in place until it is fitted again.
 - The steps for each axis are those of `SubpixelPositioning`, and `Any` leaves the axis unrestricted. The offsets are the requested glyph origin. The panel shows it together with the resolved origin.
-- The overlays use the resolved origin and unhinted font units, so they line up with the mask at any fraction and zoom. The pixel grid, sample locations and crowded point indices need a sufficient zoom, which the canvas mentions when they are hidden.
+- The overlays use the resolved origin and font units, or pixels for hinted lines, so they line up with the mask at any fraction and zoom. The pixel grid, sample locations and crowded point indices need a sufficient zoom, which the canvas mentions when they are hidden.
 - The status line above the canvas tells when a character is missing and `.notdef` is shown instead, or when a glyph or font cannot be read. Fonts without a supported Unicode mapping, such as Wingdings, can be browsed by glyph ID.
 - A character can be followed by one [variation selector](#variation-selectors). The side panel tells whether the font lists the sequence. The selector is kept when you open another font or face, and dropped when you step to another glyph or character.
 - Sizes go up to 1024 pixels per em. Combinations of size and samples that would take too long are not rendered, but their overlays remain visible.
@@ -1220,7 +1259,7 @@ The controls also work when only horizontal metrics or positions vary. If a font
 
 `Text line` shows an editable line that `TextLine` lays out and `PlacedTextLine` measures and draws. It starts with a sample that has overhangs, an accent and descenders. The text stays the same when you change the font or face or switch modes. Size, samples, steps and offsets are shared with the single glyph, while each mode has its own zoom and position.
 
-- The offsets are the requested start of the line and its baseline. The steps apply to every glyph separately, always from its ideal position.
+- The offsets are the requested start of the line and its baseline. The steps apply to every glyph separately, always from its ideal position. They do not apply to [hinted](#hinting-lines-in-the-viewer) glyphs.
 - The panel below the canvas lists the advance width, line height, ascender and descender, logical and ink bounds, and how far ink extends beyond the logical bounds. Tooltips add the exact corners and the source of the line metrics.
 - `Background` fills the logical bounds, or their union with the ink bounds, extended to whole pixels. With only the logical bounds, overhanging ink sticks out.
 - `Attach to base glyphs` next to `Marks` in the side panel places [combining marks](#combining-marks) by the anchors for Latin text. It is off at first and after `Reset`. The note below it tells how many marks are attached, or that the font has no usable anchors. This needs text with separate marks, such as "e" followed by U+0301. Most keyboards type "é" as a single character, which stays as it is.
@@ -1240,7 +1279,22 @@ The controls also work when only horizontal metrics or positions vary. If a font
 - `Open in single glyph view` opens a fallback glyph in its own font, and the header then shows that font. Going back to `Text line` returns to the primary one.
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
-- The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. An [`OutlineCache`](#caching-outlines-and-metrics) of up to 16 MiB keeps outlines and metrics in the same way, also for other sizes. Color layers are still read for every render. A [`LayoutPlanCache`](#caching-lookups) keeps the lookups for up to four combinations of a font and its features, so typing, resizing and moving an axis do not read them again. Closing a font drops all of this with the next render. The limits on size and work count every glyph, whether it is cached or not, so they do not depend on what you looked at before.
+- The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. An [`OutlineCache`](#caching-outlines-and-metrics) of up to 16 MiB keeps outlines and metrics in the same way, also for other sizes. Color layers are still read for every render. A [`LayoutPlanCache`](#caching-lookups) keeps the lookups for up to four combinations of a font and its features, so typing, resizing and moving an axis do not read them again. A [`HintCache`](#hinted-lines) keeps up to 16 sizes and 16 MiB of hinted glyphs. Closing a font drops all of this with the next render. The limits on size and work count every glyph, whether it is cached or not, so they do not depend on what you looked at before.
+
+#### Hinting lines in the viewer
+
+In **Text line** mode, use **Hinting** in the side panel or press Ctrl+H to cycle through the three settings. Try Verdana at 10 pixels per em with `Hello, world! HP 16/20`. Look at the vertical strokes and the total advance width.
+
+| Choice | Glyphs |
+| --- | --- |
+| `Off` | Outlines of the font at the selected steps, with the selected samples. This is the initial state, also after `Reset`. |
+| `Antialiased` | [Hinted](#hinted-lines) outlines at whole pixels, with the selected samples |
+| `1-bit` | The same outlines with one bit per pixel and the drop-out control of the font |
+
+- Advance widths, kerning, bounds, overlays, `Resolved` origins and selection follow the rendered line. For 1-bit glyphs, ink bounds enclose the filled pixels, including those added by drop-out control. The viewer uses the mask when checking whether a click landed on an attached mark. `Glyph outlines` shows the hinted contours.
+- The note below the buttons counts hinted glyphs. If hinting fails, the note and the status line explain why. A font that cannot be hinted keeps its original advances. A single failed glyph uses its unhinted, antialiased outline with a rounded advance, even in `1-bit` mode. Select the glyph to inspect the reason.
+- Fonts with CFF outlines and variable fonts at other than their default values are never hinted, and neither are color layers.
+- `Open in single glyph view` shows the unhinted glyph. Its `Hinting…` window compares the same instructions with FreeType.
 
 #### Kerning pairs
 
@@ -1258,7 +1312,7 @@ When kerning is on and lists any pair of the line, `Kerning pair` appears below 
 Fonts with CFF and CFF2 outlines work like any others, both as the opened font and as the fallback, and can be mixed with TrueType fonts. Everything comes from the library, so the JDK does not have to support the font.
 
 - A malformed glyph is reported as for TrueType, and does not affect lines without it. A font whose `CFF` or `CFF2` table is malformed cannot be opened. In a collection, the other faces still can.
-- Variable CFF2 fonts follow [their axes](#variations-in-the-viewer) like TrueType ones, separately for the opened font and the fallback. Hinting, color layers and legacy `kern` tables are not used with either CFF or CFF2 outlines.
+- Variable CFF2 fonts follow [their axes](#variations-in-the-viewer) like TrueType ones, separately for the opened font and the fallback. [Hinting](#hinting-lines-in-the-viewer), color layers and legacy `kern` tables are not used with either CFF or CFF2 outlines.
 
 Text lines need horizontal metrics, whatever the outlines are. Without them, the viewer explains this instead, and the font cannot be a fallback. Shaping is missing, as described in [Limitations](#limitations).
 
@@ -1275,7 +1329,7 @@ In Single glyph mode, click `Hinting…` to inspect the font's TrueType instruct
 | FreeType monochrome | hinted by [FreeType](https://freetype.org) | one bit per pixel |
 | FreeType grayscale | hinted by FreeType | 256 levels, from the covered area instead of samples |
 
-Only the Hinting window uses the Java hinting engine. The main window and the library's regular rendering paths still draw unhinted glyphs.
+The main window always draws a single glyph unhinted. Lines can use the same Java hinting engine, see [Hinting lines in the viewer](#hinting-lines-in-the-viewer).
 
 Try Verdana's `M` at 13 pixels per em. Set `Java samples` to 1 and hide both outlines to compare the stems. Then show the outlines to see which edges moved.
 
@@ -1309,7 +1363,7 @@ The instructions and both Java images work without native dependencies. Add `-Pf
 
 ## TrueType instructions
 
-`TrueTypeHints` reads the data for hinting for diagnostics: the limits in `maxp`, the control values in `cvt`, the programs `fpgm` and `prep`, and the instructions of each glyph. `FontFace` does not use it, so opening and rendering fonts neither reads nor validates this data. Each part is read separately. Optional tables that are missing are empty, malformed ones are an error, and fonts with CFF outlines are rejected with an explanation.
+`TrueTypeHints` reads the data for hinting for diagnostics: the limits in `maxp`, the control values in `cvt`, the programs `fpgm` and `prep`, and the instructions of each glyph. `FontFace` does not use it to open fonts, so this data is neither read nor validated unless a [line is hinted](#hinted-lines). Each part is read separately. Optional tables that are missing are empty, malformed ones are an error, and fonts with CFF outlines are rejected with an explanation.
 
 - The instructions of a glyph are only its own. Glyphs without contours can have some too. A composite glyph can have no place for instructions, which is different from an empty program.
 - The rest of a glyph is only read up to its instructions, so they can be available even if the outline is malformed.
@@ -1318,7 +1372,7 @@ The instructions and both Java images work without native dependencies. Add `-Pf
 
 ### Executing instructions
 
-`HintInterpreter` can run `fpgm`, `prep` and glyph programs independently of rendering. The renderer still draws unhinted glyphs. The interpreter supports the following operations.
+`HintInterpreter` can run `fpgm`, `prep` and glyph programs independently of rendering. Only [hinted lines](#hinted-lines) use the results for drawing. The interpreter supports the following operations.
 
 - all pushes, and the instructions that manipulate the stack
 - comparisons, logic and signed 26.6 arithmetic
@@ -1423,7 +1477,7 @@ This software is based in part on the work of the [FreeType Team](https://freety
 
 ### Hinting glyphs
 
-`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and all renderers still use the original outlines. Only the [hinting window](#hinting-in-the-viewer) of the viewer draws the result, with samples or with the [monochrome rasterizer](#monochrome-rasterizer).
+`HintedFace` connects the parser with the interpreter. It reads the points and instructions of a glyph and its components, adds the phantom points, runs the programs and returns an outline in pixels. Like all other classes for hinting, it is internal. `FontFace` and single glyphs still use the original outlines. [Hinted lines](#hinted-lines) and the [hinting window](#hinting-in-the-viewer) of the viewer draw the result, with samples or with the [monochrome rasterizer](#monochrome-rasterizer).
 
 ```java
 HintedFace face = HintedFace.read(new FontFile(reader).directory(0)); // runs fpgm
@@ -1433,7 +1487,7 @@ int advance = glyph.advanceWidth();                                   // in unit
 glyph.traceTo(sink);                                                  // in pixels
 ```
 
-- Keep the face and the size to hint more glyphs. Neither changes, so the order of sizes and glyphs does not matter, and several threads can use both. Nothing is cached.
+- Keep the face and the size to hint more glyphs. Neither changes, so the order of sizes and glyphs does not matter, and several threads can use both. Nothing is cached, except by the `HintCache` for [lines](#hinted-lines).
 - `dropOutControl(contour)` is what the font has selected with `SCANCTRL` and `SCANTYPE`, see [Drop-out control](#drop-out-control).
 - `x(point)`, `y(point)` and `advanceWidth()` are 26.6 numbers of pixels as integers. `traceTo` and `bounds()` use pixels as `double`. Both are relative to the hinted origin, with y pointing up.
 - `onCurve(point)` and the paths use the flags after the program. Points implied between two control points are only added to the paths, without rounding them to 1/64 of a pixel.
@@ -1457,7 +1511,7 @@ A composite glyph is assembled in the same order as in FreeType. Every step roun
 - For SCALED_COMPONENT_OFFSET, each coordinate of the offset is multiplied by the length of a row of the matrix, so it is neither mirrored nor rotated. This also applies if the font sets UNSCALED_COMPONENT_OFFSET as well. Unhinted outlines multiply it by the matrix, and do not scale it if both flags are set.
 - If `prep` disables the programs of glyphs, offsets are not rounded either.
 
-Some fonts and glyphs cannot be hinted. There is no fallback to unhinted outlines, so that the caller notices.
+Some fonts and glyphs cannot be hinted. `HintedFace` has no fallback to unhinted outlines, so that the caller notices. [Hinted lines](#hinted-lines) have one, and report the reason.
 
 - `HintedFace.read` throws `FontFormatException` for CFF outlines, missing or malformed required tables, malformed vertical metrics, and if `fpgm` fails. FreeType accepts metrics tables that are too short. `FontFace` can still open many of these fonts.
 - `atSize` throws the same exception if `prep` fails at this size.
@@ -1479,7 +1533,7 @@ This samples up to 300 glyphs per face at six sizes from 9 to 50 pixels per em. 
 
 ### Monochrome rasterizer
 
-`MonochromeRasterizer` renders a [hinted glyph](#hinting-glyphs) with one bit per pixel. It is internal and currently used only by the [hinting window](#hinting-in-the-viewer).
+`MonochromeRasterizer` renders a [hinted glyph](#hinting-glyphs) with one bit per pixel. It is internal. The [hinting window](#hinting-in-the-viewer) uses it, and so do [hinted lines](#hinted-lines) with a `HintedMonochromeRasterizer`.
 
 ```java
 CoverageMask plain = MonochromeRasterizer.rasterize(glyph); // only 0 and 255

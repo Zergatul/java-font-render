@@ -5,6 +5,7 @@ import com.zergatul.font.ttf.TextLine.LineGlyph;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,8 @@ import java.util.OptionalInt;
  * @param shapes   shape of each glyph, in the order of {@link PlacedTextLine#glyphs()}. Glyphs that are the same share
  *                 it.
  * @param ink      result of {@link PlacedTextLine#inkBounds()}, or of {@link PlacedTextLine#colorInkBounds()} if color
- *                 layers are drawn. Neither is cheap to calculate.
+ *                 layers are drawn. Neither is cheap to calculate. Glyphs with one bit per pixel count with the pixels
+ *                 that they fill.
  * @param placed   combined masks, empty if there is an image, nothing to draw or a problem
  * @param image    all glyphs in their colors on a transparent background, only present if any of them has layers that
  *                 are drawn. Without pixels if there is nothing to draw or a problem.
@@ -52,12 +54,22 @@ record TextRender(
     /** Limits the memory for explanations. Real fonts have one or two lookups per pair, but there can be thousands. */
     static final int MAX_KERNING_STEPS = 1 << 16;
 
+    private static final GlyphPositioning WHOLE_PIXELS = new SubpixelPositioning(1, 1);
+
     /** Lays out and draws a line without keeping anything for the next one. */
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings)
             throws FontFormatException {
         return create(primary, fallback, text, settings, new CoverageMaskCache(0), new OutlineCache(0),
                 new LayoutPlanCache(0));
+    }
+
+    /** Lays out and draws a line without keeping any hinted glyphs for the next one. */
+    static TextRender create(
+            FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
+            GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans)
+            throws FontFormatException {
+        return create(primary, fallback, text, settings, masks, outlines, plans, new HintCache(0, 0));
     }
 
     /**
@@ -72,13 +84,14 @@ record TextRender(
      * @param outlines has outlines and metrics from earlier renders, to which the same applies. Color layers do not use
      *                 it.
      * @param plans    has the lookups of the fonts from earlier renders
+     * @param hints    has hinted glyphs from earlier renders, and is only used if the settings ask for them
      * @throws IllegalArgumentException if the text cannot be a line, or is too long
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph or a color layer that is
      *                                  needed is malformed
      */
     static TextRender create(
             FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
-            GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans)
+            GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans, HintCache hints)
             throws FontFormatException {
         if (text.length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
@@ -101,19 +114,22 @@ record TextRender(
         // A part of the steps would not add up to the actual kerning.
         boolean hasTooManyPairs = kerning.size() > MAX_KERNING_STEPS;
         List<KerningPair> pairs = hasTooManyPairs ? List.of() : KerningPair.group(kerning);
+        if (settings.hinting() != TextHinting.OFF) {
+            layout = layout.hinted(hints);
+        }
         PlacedTextLine line = layout.place(settings.originX(), settings.originY(), settings.positioning());
 
         Map<ColorGlyph, GlyphShape> shapesByGlyph = new IdentityHashMap<>();
         List<GlyphShape> shapes = new ArrayList<>();
         boolean hasColors = false;
         long complexity = 0;
-        PixelBounds bounds = null;
         for (PlacedGlyph placed : line.glyphs()) {
             LineGlyph glyph = placed.glyph();
             ColorGlyph color = layout.colorGlyph(glyph);
             GlyphShape shape = shapesByGlyph.get(color);
             if (shape == null) {
                 double scale = glyph.font().scale();
+                boolean isMonochrome = settings.hinting() == TextHinting.MONOCHROME;
                 if (settings.coloring().usesLayers() && color.isColored()) {
                     shape = readLayers(glyph, color, scale, settings.samplesPerAxis());
                     hasColors = true;
@@ -122,25 +138,33 @@ record TextRender(
                         throw new IllegalArgumentException(
                                 "The color layers of this text are too complex. Shorten the text or choose Monochrome");
                     }
+                } else if (glyph.hinted().isPresent()) {
+                    shape = GlyphShape.of(glyph.hinted().get(), isMonochrome ? 1 : settings.samplesPerAxis());
                 } else {
                     shape = GlyphShape.of(glyph.outline(), scale, settings.samplesPerAxis());
                 }
                 shapesByGlyph.put(color, shape);
             }
             shapes.add(shape);
-            // Reuse the geometry needed for overlays instead of reading the color layers again for measurement.
-            if (shape.bounds().isPresent()) {
-                PixelBounds box = placed.position().place(shape.bounds().get(), scaleOf(placed));
-                bounds = bounds == null ? box : bounds.union(box);
-            }
         }
 
-        Optional<PixelBounds> ink = Optional.ofNullable(bounds);
+        Optional<PixelBounds> ink = inkOf(line, shapes);
         PlacedMask placed = new PlacedMask(0, 0, CoverageMask.EMPTY);
         Optional<ColorImage> image = hasColors ? Optional.of(new ColorImage(0, 0, 0, 0)) : Optional.empty();
-        Optional<String> problem = ink.flatMap(area -> checkWorkload(area, shapes));
+        Optional<String> problem = checkWorkload(ink, shapes);
+        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
+        if (settings.hinting() == TextHinting.MONOCHROME && problem.isEmpty()) {
+            rasterizer = new HintedMonochromeRasterizer(rasterizer);
+            try {
+                masks = usePixels(line, shapes, rasterizer, masks);
+                ink = inkOf(line, shapes);
+                // Drop-out control can make a line visible even if none of its outlines had area.
+                problem = ink.flatMap(TextRender::checkArea);
+            } catch (IllegalArgumentException e) {
+                problem = Optional.of(e.getMessage() + ".");
+            }
+        }
         if (ink.isPresent() && problem.isEmpty()) {
-            Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
             try {
                 if (hasColors) {
                     image = Optional.of(draw(
@@ -155,6 +179,47 @@ record TextRender(
         return new TextRender(
                 settings, line, fallback.map(FontDesign::font), List.copyOf(runs), pairs, hasTooManyPairs,
                 List.copyOf(shapes), ink, placed, image, problem);
+    }
+
+    /** Combines the shapes needed for overlays instead of reading the color layers again for measurement. */
+    private static Optional<PixelBounds> inkOf(PlacedTextLine line, List<GlyphShape> shapes) {
+        PixelBounds ink = null;
+        for (int i = 0; i < shapes.size(); i++) {
+            GlyphShape shape = shapes.get(i);
+            if (shape.bounds().isPresent()) {
+                PixelBounds box = line.glyphs().get(i).position().place(shape.bounds().get(), shape.scale());
+                ink = ink == null ? box : ink.union(box);
+            }
+        }
+        return Optional.ofNullable(ink);
+    }
+
+    /**
+     * Measures the actual pixels of each hinted monochrome glyph. Use those same masks for drawing even if the
+     * caller's cache evicts them between measurement and drawing.
+     */
+    private static GlyphCache<CoverageMask> usePixels(
+            PlacedTextLine line, List<GlyphShape> shapes, Rasterizer rasterizer, GlyphCache<CoverageMask> masks) {
+        Map<GlyphKey, GlyphShape> known = new HashMap<>();
+        for (int i = 0; i < shapes.size(); i++) {
+            PlacedGlyph placed = line.glyphs().get(i);
+            LineGlyph glyph = placed.glyph();
+            GlyphShape shape = shapes.get(i);
+            // Color layers are never hinted, even if the outline that they replace is.
+            if (shape.isHinted()) {
+                GlyphKey key = GlyphKey.ofHinted(glyph.font().instance(), glyph.glyphId(), glyph.font().scale(), rasterizer);
+                shapes.set(i, known.computeIfAbsent(key, _ -> shape.withPixels(masks.getOrCreate(
+                        key, () -> rasterizer.rasterizeHinted(glyph.hinted().orElseThrow())))));
+            }
+        }
+        return (key, rasterize) -> {
+            GlyphShape measured = known.get(key);
+            if (measured == null) {
+                return masks.getOrCreate(key, rasterize);
+            }
+            CoverageMask mask = measured.pixels().orElseThrow();
+            return mask.isEmpty() ? null : mask;
+        };
     }
 
     private static GlyphShape readLayers(LineGlyph glyph, ColorGlyph color, double scale, int samplesPerAxis)
@@ -195,12 +260,20 @@ record TextRender(
         return glyphs;
     }
 
-    private static Optional<String> checkWorkload(PixelBounds ink, List<GlyphShape> shapes) {
+    private static Optional<String> checkArea(PixelBounds ink) {
         // Two more pixels for rounding, and two for the margin of the combined mask.
         double width = ink.right() - ink.left() + 4;
         double height = ink.bottom() - ink.top() + 4;
         if (width * height > GlyphRender.MAX_PIXELS) {
             return Optional.of("The line covers too many pixels. Reduce the size or shorten the text.");
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> checkWorkload(Optional<PixelBounds> ink, List<GlyphShape> shapes) {
+        Optional<String> problem = ink.flatMap(TextRender::checkArea);
+        if (problem.isPresent()) {
+            return problem;
         }
         if (shapes.stream().mapToDouble(GlyphShape::workload).sum() > GlyphRender.MAX_WORKLOAD) {
             return Optional.of("Rendering would take too long. Reduce the size or the samples, or shorten the text.");
@@ -239,6 +312,9 @@ record TextRender(
                 int source = row * mask.width();
                 int target = (placed.top() - top + row) * width + placed.left() - left;
                 for (int column = 0; column < mask.width(); column++) {
+                    if (mask.coverage()[source + column] == 0) {
+                        continue; // With one bit per pixel, empty borders of a mask can be outside of the ink.
+                    }
                     combined[target + column] = over(combined[target + column], mask.coverage()[source + column]);
                 }
             }
@@ -252,7 +328,7 @@ record TextRender(
         return (byte) (255 - (uncovered + 127) / 255);
     }
 
-    /** Returns the scale of one glyph, which is not the same for all fonts. */
+    /** Returns the pixels per font unit of one glyph, which are not the same for all fonts. */
     static double scaleOf(PlacedGlyph glyph) {
         return glyph.glyph().font().scale();
     }
@@ -273,6 +349,19 @@ record TextRender(
 
     PixelBounds logical() {
         return line.logicalBounds();
+    }
+
+    /** Returns the number of samples that most of the line is drawn with, which is 1 with one bit per pixel. */
+    int samplesPerAxis() {
+        return settings.hinting() == TextHinting.MONOCHROME && line.line().isHinted() ? 1 : settings.samplesPerAxis();
+    }
+
+    /** Resolves the start of the line, which is at a whole pixel if the first glyph is hinted. */
+    GlyphPosition origin() {
+        TextLine layout = line.line();
+        boolean isHinted = !layout.glyphs().isEmpty() && layout.glyphs().getFirst().fit().isPresent();
+        return (isHinted ? WHOLE_PIXELS : settings.positioning()).resolve(
+                settings.originX(), layout.drawnBaseline(settings.originY()));
     }
 
     /** Returns the number of glyphs that the kerning adjusts itself, either their advance or their origin. */
@@ -358,7 +447,8 @@ record TextRender(
     /** Returns the box around the ink of a glyph where it is drawn, or empty if it has none. */
     Optional<PixelBounds> inkOf(int index) {
         PlacedGlyph glyph = glyphs().get(index);
-        return shapes.get(index).bounds().map(bounds -> glyph.position().place(bounds, scaleOf(glyph)));
+        GlyphShape shape = shapes.get(index);
+        return shape.bounds().map(bounds -> glyph.position().place(bounds, shape.scale()));
     }
 
     /**
@@ -382,9 +472,8 @@ record TextRender(
                     continue;
                 }
                 GlyphPosition position = glyph.position();
-                double scale = scaleOf(glyph);
-                if (shapes.get(i).path().contains((x - position.x() - position.fractionX()) / scale,
-                        (position.baselineY() + position.fractionY() - y) / scale)) {
+                if (shapes.get(i).contains(x - position.x() - position.fractionX(),
+                        position.baselineY() + position.fractionY() - y)) {
                     return OptionalInt.of(i);
                 }
             }

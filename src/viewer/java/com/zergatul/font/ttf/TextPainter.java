@@ -124,7 +124,7 @@ final class TextPainter extends CanvasPainter {
                 .forEach(index -> paintCell(index, KERNING, 30));
         RenderSettings settings = render.settings();
         Shades shades = Shades.translucent(new Color(settings.coloring().foreground()));
-        paintPixels(scene, shades, settings.samplesPerAxis(), overlays, hovered);
+        paintPixels(scene, shades, render.samplesPerAxis(), overlays, hovered);
 
         if (overlays.contains(Overlay.LINE_ADVANCES)) {
             paintAdvances();
@@ -245,7 +245,7 @@ final class TextPainter extends CanvasPainter {
     }
 
     private void paintBaseline() {
-        GlyphPosition position = render.settings().position();
+        GlyphPosition position = render.origin();
         double y = viewport.toScreenY(position.baselineY() + position.fractionY());
         paintLine(new Line2D.Double(0, y, width, y), Overlay.LINE_BASELINE.color, new BasicStroke(1.25f));
         int ascent = graphics.getFontMetrics(TAG_FONT).getAscent();
@@ -313,7 +313,7 @@ final class TextPainter extends CanvasPainter {
         for (int index : indices) {
             PlacedGlyph glyph = render.glyphs().get(index);
             GlyphPosition position = glyph.position();
-            double scale = TextRender.scaleOf(glyph) * viewport.zoom();
+            double scale = render.shapes().get(index).scale() * viewport.zoom();
             AffineTransform transform = new AffineTransform(
                     scale, 0, 0, -scale, viewport.toScreenX(position.x() + position.fractionX()),
                     viewport.toScreenY(position.baselineY() + position.fractionY()));
@@ -523,15 +523,15 @@ final class TextPainter extends CanvasPainter {
     private void paintKerningPair(KerningPair pair) {
         ValueRecord left = pair.leftValue();
         ValueRecord right = pair.rightValue();
-        paintDisplacement(pair.left(), left.xPlacement(), left);
-        paintDisplacement(pair.right(), left.xAdvance() + right.xPlacement(), right);
+        paintDisplacement(pair.left(), 0, left);
+        paintDisplacement(pair.right(), left.xAdvance(), right);
 
         // The marks stay on the canvas when the ascender is above it.
         double y = Math.max(viewport.toScreenY(logical.top()) - PAIR_GAP, 34);
         PlacedGlyph glyph = render.glyphs().get(pair.right());
-        double scale = TextRender.scaleOf(glyph); // Both glyphs come from the same font.
-        paintAdvanceShift(glyph.x(), scale * left.xAdvance(), y);
-        paintAdvanceShift(glyph.x() + glyph.advance(), scale * right.xAdvance(), y);
+        // Both glyphs come from the same font.
+        paintAdvanceShift(glyph.x(), glyph.glyph().toPixels(left.xAdvance()), y);
+        paintAdvanceShift(glyph.x() + glyph.advance(), glyph.glyph().toPixels(right.xAdvance()), y);
         paintLabel(KerningText.summary(render, pair), viewport.toScreenX(glyph.x()), y - PAIR_GAP);
     }
 
@@ -539,35 +539,36 @@ final class TextPainter extends CanvasPainter {
      * Paints the glyph again where it would be without the pair. An arrow shows its placement. An attached mark is left
      * out, because it depends on its base glyph instead, and usually does not move by the values of the pair.
      *
-     * @param dx distance in font units that the pair moves the glyph to the right, including the advance before it
+     * @param advance adjustment by the pair of the advance before the glyph, in font units
+     * @param value   of the glyph itself, whose placement also moves it
      */
-    private void paintDisplacement(int index, int dx, ValueRecord value) {
+    private void paintDisplacement(int index, int advance, ValueRecord value) {
         PlacedGlyph glyph = render.glyphs().get(index);
         if (glyph.glyph().attachment().isPresent()) {
             return;
         }
-        double pixelsPerUnit = TextRender.scaleOf(glyph);
+        int dx = advance + value.xPlacement();
         // Like the advance arrows, placement arrows show the change before snapping.
         if (value.xPlacement() != 0 || value.yPlacement() != 0) {
-            paintArrow(viewport.toScreenX(glyph.originX() - pixelsPerUnit * value.xPlacement()),
-                    viewport.toScreenY(glyph.originY() + pixelsPerUnit * value.yPlacement()),
+            paintArrow(viewport.toScreenX(glyph.originX() - glyph.glyph().toPixels(value.xPlacement())),
+                    viewport.toScreenY(glyph.originY() + glyph.glyph().toPixels(value.yPlacement())),
                     viewport.toScreenX(glyph.originX()), viewport.toScreenY(glyph.originY()));
         }
         if (dx == 0 && value.yPlacement() == 0 || !render.shapes().get(index).isPaintable()) {
             return;
         }
-        // Remove the pair in font units before resolving the origin, just as in PlacedTextLine.
-        double originX = render.settings().originX()
-                + (glyph.glyph().run().x() + pixelsPerUnit * (glyph.glyph().originX() - dx));
-        double originY = glyph.baselineY() - pixelsPerUnit * (glyph.glyph().yPlacement() - value.yPlacement());
-        if (Math.abs(originX) > Rasterizer.MAX_DISTANCE || Math.abs(originY) > Rasterizer.MAX_DISTANCE) {
-            return;
+        GlyphPosition position;
+        try {
+            position = render.line().line().positionWithout(
+                    glyph.glyph(), advance, value, render.settings().originX(), glyph.baselineY(),
+                    render.settings().positioning());
+        } catch (IllegalArgumentException _) {
+            return; // out of range
         }
-        GlyphPosition position = render.settings().positioning().resolve(originX, originY);
         if (position.equals(glyph.position())) {
             return;
         }
-        double scale = pixelsPerUnit * viewport.zoom();
+        double scale = render.shapes().get(index).scale() * viewport.zoom();
         double x = viewport.toScreenX(position.x() + position.fractionX());
         double y = viewport.toScreenY(position.baselineY() + position.fractionY());
         AffineTransform transform = new AffineTransform(scale, 0, 0, -scale, x, y);

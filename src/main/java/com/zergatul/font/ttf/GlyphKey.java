@@ -16,7 +16,8 @@ import java.util.Objects;
  * @param scale       pixels per font unit
  * @param fractionX   resolved position of the glyph origin within its pixel, see {@link GlyphPosition#fractionX()}
  * @param fractionY   the same for the baseline
- * @param rasterizer  configuration of the rasterizer, see {@link Rasterizer#cacheKey()}
+ * @param rasterizer  configuration of the rasterizer, see {@link Rasterizer#cacheKey()}, and for a hinted glyph
+ *                    {@link Rasterizer#hintedCacheKey()}
  */
 record GlyphKey(
         FontFace.Key face, NormalizedCoordinates coordinates, int glyphId, double scale, double fractionX,
@@ -41,5 +42,16 @@ record GlyphKey(
             FontInstance instance, int glyphId, double scale, GlyphPosition position, Rasterizer rasterizer) {
         return new GlyphKey(instance.face().key(), instance.coordinates(), glyphId, scale,
                 position.fractionX(), position.fractionY(), rasterizer.cacheKey());
+    }
+
+    /**
+     * Returns the key of a glyph that is rendered from {@link HintedSize#glyph}, whose origin is always at a whole
+     * pixel.
+     *
+     * @param scale pixels per font unit, which stand for the size that the glyph was hinted for
+     */
+    static GlyphKey ofHinted(FontInstance instance, int glyphId, double scale, Rasterizer rasterizer) {
+        return new GlyphKey(
+                instance.face().key(), instance.coordinates(), glyphId, scale, 0, 0, rasterizer.hintedCacheKey());
     }
 }

@@ -89,7 +89,8 @@ final class KerningText {
         double scale = TextRender.scaleOf(render.glyphs().get(index));
         List<PlacedGlyph> kerned = render.glyphs().subList(0, index).stream()
                 .filter(glyph -> glyph.kerning() != 0).toList();
-        if (kerned.stream().allMatch(glyph -> TextRender.scaleOf(glyph) == scale)) {
+        // Hinting rounds each adjustment, so the pixels do not follow from the sum of the units.
+        if (kerned.stream().allMatch(glyph -> TextRender.scaleOf(glyph) == scale && glyph.glyph().fit().isEmpty())) {
             return distance(render, index, kerned.stream().mapToLong(glyph -> glyph.glyph().kerning()).sum());
         }
         // Units of fonts with different units per em cannot be added up.
@@ -128,7 +129,7 @@ final class KerningText {
     private static String distance(TextRender render, int index, long units) {
         return units == 0 ? "0 units" : String.format(Locale.US, "%+,d %s (%+.2f px)",
                 units, Math.abs(units) == 1 ? "unit" : "units",
-                units * TextRender.scaleOf(render.glyphs().get(index)));
+                render.glyphs().get(index).glyph().toPixels(units));
     }
 
     private static String signed(int value) {
