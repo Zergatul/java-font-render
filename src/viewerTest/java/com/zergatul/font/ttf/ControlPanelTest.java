@@ -411,6 +411,53 @@ class ControlPanelTest {
     }
 
     @Test
+    void segmentsOfALineHaveTheirOwnColors() {
+        List<Integer> defaults = SegmentColorPanel.DEFAULT_COLORS.stream().map(Color::getRGB).toList();
+        AbstractButton second = described("Color of segment 2");
+        panel.setMode(ViewMode.TEXT);
+        assertFalse(isShown(second));
+        assertEquals(List.of(), panel.settings().coloring().segments());
+        events.clear();
+        panel.showSegmentColors(true);
+        assertTrue(isShown(second));
+        assertFalse(isShown(described("Foreground color")));
+        assertEquals(defaults, panel.settings().coloring().segments());
+        assertEquals(List.of(), events);
+
+        second.doClick();
+        panel.setSegmentColor(1, Color.RED);
+        assertEquals(List.of("segment color 1", "settings"), events);
+        assertEquals(Color.RED, panel.segmentColor(1));
+        described("Shift segment colors").doClick();
+        assertEquals(List.of("segment color 1", "settings", "settings"), events);
+        assertEquals(Color.RED, panel.segmentColor(0));
+        assertEquals(SegmentColorPanel.DEFAULT_COLORS.getFirst(), panel.segmentColor(defaults.size() - 1));
+
+        panel.setMode(ViewMode.GLYPH);
+        assertFalse(isShown(second));
+        assertTrue(isShown(described("Foreground color")));
+        assertTrue(panel.settings().coloring().segments().isEmpty());
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(second));
+        events.clear();
+        panel.reset();
+        assertEquals(List.of("settings", "overlays"), events);
+        assertEquals(defaults, panel.settings().coloring().segments());
+        panel.showSegmentColors(false);
+        assertEquals(new Coloring(true, Theme.INK.getRGB(), 0, 0), panel.settings().coloring());
+    }
+
+    @Test
+    void showsTheSegmentOfAGlyph() throws FontFormatException {
+        ViewerFont font = TextRenderTest.font(600);
+        TextRender render = new RenderCache().line(FontDesign.ofDefault(font), Optional.empty(),
+                new SegmentedText(List.of("p", "pp")), new RenderSettings(10, 4, 4, 1, 0, 0));
+        panel.showLineGlyph(render, OptionalInt.of(2));
+        assertNotNull(findComponent(panel, component -> component instanceof JTextArea area
+                && area.getText().endsWith("\nSegment 2 of 2.")));
+    }
+
+    @Test
     void offersPalettesOnlyIfThereIsAChoice() {
         JSpinner palette = spinner("Palette");
         JSpinner fallback = spinner("Fallback palette");
@@ -548,6 +595,11 @@ class ControlPanelTest {
         @Override
         public void foregroundRequested() {
             events.add("foreground");
+        }
+
+        @Override
+        public void segmentColorRequested(int index) {
+            events.add("segment color " + index);
         }
 
         @Override

@@ -14,8 +14,10 @@ import java.util.OptionalInt;
 
 /**
  * Line of text laid out, measured and drawn by the library, with all masks combined into one. If any glyph
- * is drawn from color layers, there is an image instead. It does not change, so it can be created in the background.
+ * is drawn from color layers, or if segments have their own colors, there is an image instead. It does not change, so
+ * it can be created in the background.
  *
+ * @param text     segments of the text, only one if it is not divided
  * @param fallback font for characters that the primary one does not have, whether the line uses it or not
  * @param runs     resolved glyphs of each of {@link TextLine#runs()}, which tell what the substitutions did
  * @param pairs    pairs of glyphs that the kerning lists, from left to right, including those with zero values. Empty
@@ -28,13 +30,13 @@ import java.util.OptionalInt;
  *                 that they fill.
  * @param placed   combined masks, empty if there is an image, nothing to draw or a problem
  * @param image    all glyphs in their colors on a transparent background, only present if any of them has layers that
- *                 are drawn. Without pixels if there is nothing to draw or a problem.
+ *                 are drawn or the color of a segment. Without pixels if there is nothing to draw or a problem.
  * @param problem  reason why the line is not drawn although it can be measured
  */
 record TextRender(
-        RenderSettings settings, PlacedTextLine line, Optional<ViewerFont> fallback, List<ResolvedRun> runs,
-        List<KerningPair> pairs, boolean hasTooManyPairs, List<GlyphShape> shapes, Optional<PixelBounds> ink,
-        PlacedMask placed, Optional<ColorImage> image, Optional<String> problem) {
+        RenderSettings settings, SegmentedText text, PlacedTextLine line, Optional<ViewerFont> fallback,
+        List<ResolvedRun> runs, List<KerningPair> pairs, boolean hasTooManyPairs, List<GlyphShape> shapes,
+        Optional<PixelBounds> ink, PlacedMask placed, Optional<ColorImage> image, Optional<String> problem) {
 
     /**
      * Number of UTF-16 code units, which limits the layout and the number of overlays. Substitutions can add glyphs,
@@ -72,6 +74,14 @@ record TextRender(
         return create(primary, fallback, text, settings, masks, outlines, plans, new HintCache(0, 0));
     }
 
+    /** Lays out and draws a line of a single segment. */
+    static TextRender create(
+            FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
+            GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans, HintCache hints)
+            throws FontFormatException {
+        return create(primary, fallback, SegmentedText.of(text), settings, masks, outlines, plans, hints);
+    }
+
     /**
      * Lays out and draws a line. If drawing it would take too much time or memory, only the measurements are
      * available.
@@ -90,10 +100,10 @@ record TextRender(
      *                                  needed is malformed
      */
     static TextRender create(
-            FontDesign primary, Optional<FontDesign> fallback, String text, RenderSettings settings,
+            FontDesign primary, Optional<FontDesign> fallback, SegmentedText text, RenderSettings settings,
             GlyphCache<CoverageMask> masks, OutlineCache outlines, LayoutPlanCache plans, HintCache hints)
             throws FontFormatException {
-        if (text.length() > MAX_LENGTH) {
+        if (text.text().length() > MAX_LENGTH) {
             throw new IllegalArgumentException("The text is longer than " + MAX_LENGTH + " characters");
         }
         FontInstance instance = primary.instance();
@@ -121,7 +131,7 @@ record TextRender(
 
         Map<ColorGlyph, GlyphShape> shapesByGlyph = new IdentityHashMap<>();
         List<GlyphShape> shapes = new ArrayList<>();
-        boolean hasColors = false;
+        boolean hasColors = !settings.coloring().segments().isEmpty() && !line.glyphs().isEmpty();
         long complexity = 0;
         for (PlacedGlyph placed : line.glyphs()) {
             LineGlyph glyph = placed.glyph();
@@ -152,9 +162,8 @@ record TextRender(
         PlacedMask placed = new PlacedMask(0, 0, CoverageMask.EMPTY);
         Optional<ColorImage> image = hasColors ? Optional.of(new ColorImage(0, 0, 0, 0)) : Optional.empty();
         Optional<String> problem = checkWorkload(ink, shapes);
-        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
+        Rasterizer rasterizer = rasterizer(settings);
         if (settings.hinting() == TextHinting.MONOCHROME && problem.isEmpty()) {
-            rasterizer = new HintedMonochromeRasterizer(rasterizer);
             try {
                 masks = usePixels(line, shapes, rasterizer, masks);
                 ink = inkOf(line, shapes);
@@ -167,8 +176,7 @@ record TextRender(
         if (ink.isPresent() && problem.isEmpty()) {
             try {
                 if (hasColors) {
-                    image = Optional.of(draw(
-                            line, ink.get(), rasterizer, settings.coloring().colors(instance.face()), masks));
+                    image = Optional.of(draw(line, ink.get(), rasterizer, settings.coloring(), masks));
                 } else {
                     placed = draw(line, ink.get(), rasterizer, masks);
                 }
@@ -177,8 +185,35 @@ record TextRender(
             }
         }
         return new TextRender(
-                settings, line, fallback.map(FontDesign::font), List.copyOf(runs), pairs, hasTooManyPairs,
+                settings, text, line, fallback.map(FontDesign::font), List.copyOf(runs), pairs, hasTooManyPairs,
                 List.copyOf(shapes), ink, placed, image, problem);
+    }
+
+    private static Rasterizer rasterizer(RenderSettings settings) {
+        Rasterizer rasterizer = new ReferenceSupersamplingRasterizer(settings.samplesPerAxis());
+        return settings.hinting() == TextHinting.MONOCHROME ? new HintedMonochromeRasterizer(rasterizer) : rasterizer;
+    }
+
+    /**
+     * Returns the same line in other colors. It keeps the layout, the shapes and the measurements, and only fills the
+     * masks again. A combined mask has no colors, so not even this is necessary for it.
+     *
+     * @param masks has the masks of this line, unless they were evicted
+     * @throws IllegalArgumentException if more than colors would change, see {@link Coloring#differsOnlyInColors}
+     */
+    TextRender recolored(Coloring coloring, GlyphCache<CoverageMask> masks) throws FontFormatException {
+        if (!coloring.differsOnlyInColors(settings.coloring())) {
+            throw new IllegalArgumentException("The line has to be created again");
+        }
+        Optional<ColorImage> recolored = image;
+        if (image.isPresent() && ink.isPresent() && problem.isEmpty()) {
+            Rasterizer rasterizer = rasterizer(settings);
+            GlyphCache<CoverageMask> cache = settings.hinting() == TextHinting.MONOCHROME
+                    ? usePixels(line, new ArrayList<>(shapes), rasterizer, masks) : masks;
+            recolored = Optional.of(draw(line, ink.get(), rasterizer, coloring, cache));
+        }
+        return new TextRender(settings.withColoring(coloring), text, line, fallback, runs, pairs, hasTooManyPairs,
+                shapes, ink, placed, recolored, problem);
     }
 
     /** Combines the shapes needed for overlays instead of reading the color layers again for measurement. */
@@ -208,8 +243,9 @@ record TextRender(
             // Color layers are never hinted, even if the outline that they replace is.
             if (shape.isHinted()) {
                 GlyphKey key = GlyphKey.ofHinted(glyph.font().instance(), glyph.glyphId(), glyph.font().scale(), rasterizer);
-                shapes.set(i, known.computeIfAbsent(key, _ -> shape.withPixels(masks.getOrCreate(
-                        key, () -> rasterizer.rasterizeHinted(glyph.hinted().orElseThrow())))));
+                shapes.set(i, known.computeIfAbsent(key, _ -> shape.pixels().isPresent() ? shape
+                        : shape.withPixels(masks.getOrCreate(
+                                key, () -> rasterizer.rasterizeHinted(glyph.hinted().orElseThrow())))));
             }
         }
         return (key, rasterize) -> {
@@ -281,13 +317,21 @@ record TextRender(
         return Optional.empty();
     }
 
-    /** Draws all glyphs in their colors, one after another. */
+    /** Draws all glyphs in their colors, one after another. The library does not know the colors of the segments. */
     private static ColorImage draw(
-            PlacedTextLine line, PixelBounds ink, Rasterizer rasterizer, GlyphColors colors,
+            PlacedTextLine line, PixelBounds ink, Rasterizer rasterizer, Coloring coloring,
             GlyphCache<CoverageMask> cache) throws FontFormatException {
         ColorImage image = ColorImage.covering(withMargin(ink));
-        line.draw(rasterizer, colors, cache,
-                (glyph, layer) -> image.draw(glyph.position().place(layer.mask().entry()), layer.color()));
+        if (!coloring.usesLayers()) {
+            line.draw(rasterizer, cache, (glyph, mask) -> image.draw(
+                    glyph.position().place(mask.entry()), coloring.foreground(glyph.glyph().segmentIndex())));
+            return image;
+        }
+        line.draw(rasterizer, coloring.colors(line.line().font().face()), cache, (glyph, layer) -> {
+            int color = layer.layer().usesForeground()
+                    ? coloring.foreground(glyph.glyph().segmentIndex()) : layer.color();
+            image.draw(glyph.position().place(layer.mask().entry()), color);
+        });
         return image;
     }
 
@@ -342,9 +386,11 @@ record TextRender(
         return line.glyphs();
     }
 
-    /** Returns the colors that the line is drawn with. */
-    GlyphColors colors() {
-        return settings.coloring().colors(line.line().font().face());
+    /** Returns the colors that a glyph is drawn with, which depend on its segment. */
+    GlyphColors colorsOf(PlacedGlyph glyph) {
+        Coloring coloring = settings.coloring();
+        return new GlyphColors(coloring.foreground(glyph.glyph().segmentIndex()),
+                coloring.colors(line.line().font().face()).palettes());
     }
 
     PixelBounds logical() {

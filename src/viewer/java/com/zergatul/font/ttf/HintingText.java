@@ -39,7 +39,8 @@ final class HintingText {
                 lines.add(name(isFallback) + " turns off the instructions of glyphs at this size.");
             }
         }
-        if (render.image().isPresent()) {
+        if (render.settings().coloring().usesLayers()
+                && render.glyphs().stream().anyMatch(glyph -> glyph.glyph().colorGlyph().isColored())) {
             lines.add("Color layers are never hinted.");
         }
         lines.addAll(problems(render));

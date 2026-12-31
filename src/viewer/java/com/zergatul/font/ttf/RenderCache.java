@@ -1,5 +1,6 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -7,6 +8,8 @@ import java.util.Set;
  * colors or the overlays does not rasterize the same glyphs again, and changing the size does not read them again.
  * Single glyphs and lines share the masks and outlines. All caches have their own limit and do not depend on each
  * other. Only the rendering thread uses this object, so nothing is synchronized.
+ *
+ * <p>The last line is kept as a whole, because other colors do not even need another layout.
  */
 final class RenderCache {
 
@@ -30,6 +33,19 @@ final class RenderCache {
     private final LayoutPlanCache plans = new LayoutPlanCache(MAX_PLANS);
     private final HintCache hints = new HintCache(MAX_HINTED_SIZES, MAX_HINTED_BYTES);
     private Set<FontFace.Key> fonts = Set.of();
+    private Line last; // null if there is none
+
+    /** Line together with everything that it was created from, apart from its settings. */
+    private record Line(FontDesign primary, Optional<FontDesign> fallback, TextRender render) {
+
+        boolean differsOnlyInColors(
+                FontDesign primary, Optional<FontDesign> fallback, SegmentedText text, RenderSettings settings) {
+            RenderSettings own = render.settings();
+            return this.primary.equals(primary) && this.fallback.equals(fallback) && render.text().equals(text)
+                    && own.coloring().differsOnlyInColors(settings.coloring())
+                    && own.equals(settings.withColoring(own.coloring()));
+        }
+    }
 
     /**
      * Returns this object for the next render, and drops everything of fonts that are no longer open. The masks of
@@ -44,9 +60,26 @@ final class RenderCache {
             outlines.removeIf(face -> !fonts.contains(face));
             plans.removeIf(face -> !fonts.contains(face));
             hints.removeIf(face -> !fonts.contains(face));
+            last = null;
             this.fonts = fonts;
         }
         return this;
+    }
+
+    /**
+     * Returns the same as {@link TextRender#create}. If only colors have changed since the last line, this one is drawn
+     * again without another layout.
+     */
+    TextRender line(
+            FontDesign primary, Optional<FontDesign> fallback, SegmentedText text, RenderSettings settings)
+            throws FontFormatException {
+        Line previous = last;
+        last = null; // also if this fails, so that nothing keeps an earlier line
+        TextRender render = previous != null && previous.differsOnlyInColors(primary, fallback, text, settings)
+                ? previous.render.recolored(settings.coloring(), masks)
+                : TextRender.create(primary, fallback, text, settings, masks, outlines, plans, hints);
+        last = new Line(primary, fallback, render);
+        return render;
     }
 
     CoverageMaskCache masks() {

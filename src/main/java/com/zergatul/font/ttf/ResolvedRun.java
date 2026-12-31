@@ -27,7 +27,7 @@ record ResolvedRun(
     /**
      * Selects the fonts and glyphs for a line of text, see {@link ResolvedGlyph#resolve}, and applies substitutions to
      * the glyphs of each run, which can change their number. They never combine glyphs of different runs, even
-     * if these have the same font.
+     * if these have the same font, nor those of different segments within a run.
      *
      * @param script   see {@link LayoutTable#languageSystem}
      * @param language see {@link LayoutTable#languageSystem}
@@ -44,15 +44,26 @@ record ResolvedRun(
     }
 
     /**
-     * Returns the same as {@link #resolve(FontInstance, FontFallback, String, Substitutions, String, String)}.
+     * Resolves a single string, see {@link #resolve(FontInstance, FontFallback, SegmentedText, LayoutSettings,
+     * LayoutPlanCache)}.
+     */
+    static List<ResolvedRun> resolve(
+            FontInstance primary, FontFallback fallback, String text, LayoutSettings settings, LayoutPlanCache plans)
+            throws FontFormatException {
+        return resolve(primary, fallback, SegmentedText.of(text), settings, plans);
+    }
+
+    /**
+     * Returns the same as {@link #resolve(FontInstance, FontFallback, String, Substitutions, String, String)}, also for
+     * a text of several segments.
      *
      * @param settings only the substitutions, script and language affect the result. The others select the plans, so
      *                 use the same for {@link TextLine#layOutResolved}.
      * @param plans    has lookups of earlier lines, and receives those that are missing
      */
     static List<ResolvedRun> resolve(
-            FontInstance primary, FontFallback fallback, String text, LayoutSettings settings, LayoutPlanCache plans)
-            throws FontFormatException {
+            FontInstance primary, FontFallback fallback, SegmentedText text, LayoutSettings settings,
+            LayoutPlanCache plans) throws FontFormatException {
         Substitutions requested = settings.substitutions();
         List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary.face(), fallback, text);
         // Instances and lookups are requested only once for each face, no matter how many runs it has, whether the

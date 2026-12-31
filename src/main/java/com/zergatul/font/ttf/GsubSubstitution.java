@@ -35,6 +35,11 @@ import java.util.function.Consumer;
  * cannot fail afterwards, but is given up as a whole if it takes too many steps or too many levels of nested lookups,
  * or if it creates too many glyphs.
  *
+ * <p>Within a run, lookups only see the glyphs of one {@linkplain SubstitutedGlyph#segmentIndex() segment} at a time,
+ * as if the text started and ended there. This applies to ligatures and to contexts, including the glyphs around their
+ * input, because fonts also build ligatures by replacing each glyph depending on its neighbors. The limits are still
+ * those of the whole run.
+ *
  * <p>Applying the lookups does not change them, and each run has its own buffer, cursors and limits. The result can thus
  * be used for any number of runs. It refers to the data of the font through {@link GdefTable}.
  */

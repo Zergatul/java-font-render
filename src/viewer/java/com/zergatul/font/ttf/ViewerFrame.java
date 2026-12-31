@@ -685,6 +685,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
     // Rendering
 
     private void textChanged() {
+        controls.showSegmentColors(textInput.isSplit());
         if (mode == ViewMode.TEXT) {
             requestRender();
         }
@@ -702,6 +703,15 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         Color chosen = JColorChooser.showDialog(this, "Foreground color", controls.inkColor(), false);
         if (chosen != null) {
             controls.setInkColor(chosen);
+        }
+    }
+
+    @Override
+    public void segmentColorRequested(int index) {
+        Color chosen = JColorChooser.showDialog(
+                this, "Color of segment " + (index + 1), controls.segmentColor(index), false);
+        if (chosen != null) {
+            controls.setSegmentColor(index, chosen);
         }
     }
 
@@ -750,7 +760,7 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
 
     private void requestText(RenderSettings settings) {
         ViewerFont font = this.font;
-        String text = textInput.text();
+        List<String> segments = textInput.segments();
         ViewerFont fallback = this.fallback;
         FontDesign design = new FontDesign(font, controls.axisValues(font));
         Optional<FontDesign> fallbackDesign = Optional.ofNullable(fallback)
@@ -758,12 +768,9 @@ final class ViewerFrame extends JFrame implements ControlPanel.Listener, GlyphCa
         Set<FontFace.Key> openFonts = openFonts();
         submitRender(
                 () -> this.font == font && this.fallback == fallback,
-                () -> {
-                    RenderCache cache = renderCache.forFonts(openFonts);
-                    return TextRender.create(
-                            design, fallbackDesign, text, settings, cache.masks(), cache.outlines(),
-                            cache.plans(), cache.hints());
-                },
+                // A boundary within a character is reported like any other text that cannot be shown.
+                () -> renderCache.forFonts(openFonts).line(
+                        design, fallbackDesign, new SegmentedText(segments), settings),
                 this::showText, this::showTextError);
     }
 

@@ -36,6 +36,9 @@ import java.util.function.Consumer;
  * is not attached to a glyph of another font either. {@link FallbackStrategy#COMBINING_SEQUENCE} avoids this if
  * possible.
  *
+ * <p>A text can also consist of several segments, see {@link SegmentedText}. They share the line with its fonts, runs,
+ * kerning and positions, and only substitutions are limited to one segment at a time.
+ *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
  * rounding errors nor positioning on the pixel grid accumulate along it.
  *
@@ -148,6 +151,14 @@ final class TextLine {
         /** Returns the index of the first UTF-16 code unit of the first code point in the text. */
         int textIndex() {
             return characters.getFirst().textIndex();
+        }
+
+        /**
+         * Returns the index of the segment in {@link SegmentedText#segments()} that all characters of the glyph belong
+         * to, or 0 if the text is a single string. It has no effect on the outline, the metrics or any key of a cache.
+         */
+        int segmentIndex() {
+            return characters.getFirst().segmentIndex();
         }
 
         /**
@@ -523,6 +534,31 @@ final class TextLine {
      */
     static TextLine layOut(
             ScaledFont font, FontFallback fallback, String text, LayoutSettings settings,
+            Consumer<PairAdjustment> trace, LayoutPlanCache plans, Optional<OutlineCache> outlines)
+            throws FontFormatException {
+        return layOut(font, fallback, SegmentedText.of(text), settings, trace, plans, outlines);
+    }
+
+    /**
+     * Lays out a text of several segments without fallback fonts and caches, see {@link #layOut(ScaledFont,
+     * FontFallback, SegmentedText, LayoutSettings, Consumer, LayoutPlanCache, Optional)}.
+     */
+    static TextLine layOut(ScaledFont font, SegmentedText text, LayoutSettings settings) throws FontFormatException {
+        return layOut(font, FontFallback.NONE, text, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0),
+                Optional.empty());
+    }
+
+    /**
+     * Lays out a text of several segments as one line. Every glyph has the {@linkplain LineGlyph#segmentIndex() index}
+     * of its segment, and text indices are those of the {@linkplain SegmentedText#text() joined text}.
+     *
+     * <p>Boundaries only affect substitutions, which are applied as if every segment was alone, see
+     * {@link GsubSubstitution}. If the font has nothing to combine or replace there, the line is the same as that of
+     * the joined text. Fonts are selected for the joined text, and segments do not start a new {@link Run}. Kerning,
+     * other positioning and marks do not take segments into account, so there is also kerning between two of them.
+     */
+    static TextLine layOut(
+            ScaledFont font, FontFallback fallback, SegmentedText text, LayoutSettings settings,
             Consumer<PairAdjustment> trace, LayoutPlanCache plans, Optional<OutlineCache> outlines)
             throws FontFormatException {
         Objects.requireNonNull(fallback, "fallback");

@@ -11,8 +11,16 @@ import java.util.Optional;
  * @param variation selector after the character, or empty if there is none
  * @param textIndex index of the first UTF-16 code unit of the character in the text
  * @param glyphId   glyph in the face, which already takes the variation into account
+ * @param segmentIndex index of the segment that contains the character in {@link SegmentedText#segments()}, or 0 if the
+ *                  text is a single string
  */
-record ResolvedGlyph(int codePoint, Optional<Variation> variation, int textIndex, FontFace face, int glyphId) {
+record ResolvedGlyph(
+        int codePoint, Optional<Variation> variation, int textIndex, FontFace face, int glyphId, int segmentIndex) {
+
+    /** Creates a character of a text that is a single string. */
+    ResolvedGlyph(int codePoint, Optional<Variation> variation, int textIndex, FontFace face, int glyphId) {
+        this(codePoint, variation, textIndex, face, glyphId, 0);
+    }
 
     /**
      * Returns the index after the last UTF-16 code unit of the character in the text, including its selector. Further
@@ -36,7 +44,15 @@ record ResolvedGlyph(int codePoint, Optional<Variation> variation, int textIndex
      *                                  is checked before the fallback is used.
      */
     static List<ResolvedGlyph> resolve(FontFace primary, FontFallback fallback, String text) {
-        checkCharacters(text);
+        return resolve(primary, fallback, SegmentedText.of(text));
+    }
+
+    /**
+     * Selects the same fonts and glyphs as for the joined text, and adds the segment of each character. The boundaries
+     * have no effect on the selection.
+     */
+    static List<ResolvedGlyph> resolve(FontFace primary, FontFallback fallback, SegmentedText text) {
+        checkCharacters(text.text());
         return new CharacterResolver(primary, fallback).resolve(text);
     }
 

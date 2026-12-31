@@ -39,10 +39,13 @@ record ColorText(String summary, List<Layer> layers, int remaining) {
         if (glyphs.isEmpty()) {
             return EMPTY;
         }
+        boolean hasSegments = !render.settings().coloring().segments().isEmpty();
+        String foreground = hasSegments ? "the color of their segment" : "the foreground color";
         long count = glyphs.stream().filter(glyph -> glyph.glyph().colorGlyph().isColored()).count();
         if (count == 0) {
-            return new ColorText(glyphs.size() == 1 ? "This glyph takes the foreground color."
-                    : "All glyphs take the foreground color.");
+            return new ColorText(glyphs.size() == 1
+                    ? "This glyph takes the " + (hasSegments ? "color of its segment." : "foreground color.")
+                    : "All glyphs take " + foreground + ".");
         }
         String numbers = glyphs.size() == 1 ? "This glyph"
                 : String.format(Locale.US, "%,d of %,d glyphs", count, glyphs.size());
@@ -51,12 +54,14 @@ record ColorText(String summary, List<Layer> layers, int remaining) {
         }
         String text = numbers + (count == 1 ? " uses" : " use") + " color layers.";
         if (selected.isEmpty()) {
-            return new ColorText(text + (count == glyphs.size() ? "" : " The rest take the foreground color."));
+            return new ColorText(text + (count == glyphs.size() ? "" : " The rest take " + foreground + "."));
         }
-        ColorGlyph glyph = glyphs.get(selected.getAsInt()).glyph().colorGlyph();
+        PlacedGlyph placed = glyphs.get(selected.getAsInt());
+        ColorGlyph glyph = placed.glyph().colorGlyph();
         return glyph.isColored()
-                ? list(text + "\n", glyph, render.colors())
-                : new ColorText(text + "\nThe selected glyph takes the foreground color.");
+                ? list(text + "\n", glyph, render.colorsOf(placed))
+                : new ColorText(text + "\nThe selected glyph takes the "
+                        + (hasSegments ? "color of its segment." : "foreground color."));
     }
 
     private static ColorText list(String intro, ColorGlyph glyph, GlyphColors colors) {

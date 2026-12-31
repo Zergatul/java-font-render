@@ -68,6 +68,7 @@ final class CharacterResolver {
     private final FontFace primary;
     private final FontFallback fallback;
     private final boolean keepsMarks;
+    private int segmentIndex;
     private final Map<Sequence, Choice> choices = new HashMap<>(); // without most characters of the primary font
 
     // Only used if marks are kept with their base characters
@@ -102,11 +103,16 @@ final class CharacterResolver {
         };
     }
 
-    /** @param text does not contain any control characters */
-    List<ResolvedGlyph> resolve(String text) {
+    /** @param input does not contain any control characters */
+    List<ResolvedGlyph> resolve(SegmentedText input) {
+        String text = input.text();
         List<ResolvedGlyph> glyphs = new ArrayList<>(text.length());
         int next;
         for (int index = 0; index < text.length(); index = next) {
+            // A base, its selectors and its marks always belong to the same segment. Skip empty segments too.
+            while (index >= input.end(segmentIndex)) {
+                segmentIndex++;
+            }
             int codePoint = text.codePointAt(index);
             int selector = Sequence.selectorAfter(text, index, codePoint);
             next = index + Sequence.length(codePoint, selector);
@@ -133,7 +139,7 @@ final class CharacterResolver {
         if (selector == NO_SELECTOR && (fallback == FontFallback.NONE || keepsMarks)) {
             int glyphId = primary.glyphId(codePoint);
             if (glyphId != 0) {
-                return new ResolvedGlyph(codePoint, Optional.empty(), index, primary, glyphId);
+                return new ResolvedGlyph(codePoint, Optional.empty(), index, primary, glyphId, segmentIndex);
             }
         }
         Sequence sequence = new Sequence(codePoint, selector);
@@ -230,9 +236,9 @@ final class CharacterResolver {
                 : fallback.select(primary, sequence.codePoint(), sequence.selector()), sequence));
     }
 
-    private static ResolvedGlyph glyph(Sequence sequence, int index, Choice choice) {
+    private ResolvedGlyph glyph(Sequence sequence, int index, Choice choice) {
         return new ResolvedGlyph(
-                sequence.codePoint(), choice.variation(), index, choice.face(), choice.glyphId());
+                sequence.codePoint(), choice.variation(), index, choice.face(), choice.glyphId(), segmentIndex);
     }
 
     /**

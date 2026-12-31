@@ -721,7 +721,33 @@ The following applies to all substitutions.
 - A result can be glyph 0, and `.notdef` can be replaced. To find missing characters, check `character.glyphId() == 0` for each character instead of the glyph ID of the result.
 - The script and language are the same as for `GPOS`, with Latin as the default. The longest `layOut` accepts others.
 - Each layout reads the substitution and positioning lookups again, unless you pass a [`LayoutPlanCache`](#caching-lookups). If the font supports only one of these operations, the library still applies it. Layout also works when the font supports neither.
-- To prevent a single ligature, lay out its parts separately. A zero-width non-joiner (U+200C) also separates them, but it is looked up like any other character and can appear as `.notdef`.
+- To prevent a single ligature, put its parts into different [segments](#text-segments). A zero-width non-joiner (U+200C) also separates them, but it is looked up like any other character and can appear as `.notdef`.
+
+### Text segments
+
+A line can have parts that you want to tell apart, for example to color the words of a chat message or of source code. Pass them as a `SegmentedText`, an immutable list of strings that are joined without anything between them. They are laid out together as one line, and every glyph belongs to exactly one segment.
+
+```java
+SegmentedText text = new SegmentedText(List.of("of", "fice ", "A", "V"));
+int[] segmentColors = { 0xFFC62828, 0xFF1D66D6, 0xFF1E7E34, 0xFF7A3FD1 }; // yours, unknown to the library
+
+TextLine line = TextLine.layOut(font, text,
+        new LayoutSettings(Kerning.AUTO, Substitutions.STANDARD, MarkPositioning.GPOS));
+line.place(x, baselineY, positioning).draw(rasterizer, new GlyphColors(0xFF000000), cache, (glyph, layer) -> {
+    int segment = glyph.glyph().segmentIndex();
+    // Letters and some layers of color glyphs take your color. Other layers have one from the palette.
+    int color = layer.layer().usesForeground() ? segmentColors[segment] : layer.color();
+    blend(layer.mask(), color);
+    int indexInSegment = glyph.glyph().textIndex() - text.start(segment); // in UTF-16 code units
+});
+```
+
+- The library knows only where the boundaries are. Colors and other styles stay in your application. To change a color, draw the same line again. Segments are not a part of any key of a cache, so lines with different segments share their masks, outlines and lookups.
+- [Substitutions](#substitutions) are applied to each segment as if it was alone. No ligature crosses a boundary, whether it is nested in a context or skips marks. Glyphs of other segments are not the context of a lookup either, because fonts also build ligatures by replacing each glyph depending on its neighbors. The effect is the same if both segments look alike, so leave out boundaries that you do not need.
+- Everything else sees the whole line. Kerning and other positions apply between segments, and boundaries affect neither the choice of [fallback fonts](#fallback-fonts) nor the runs. Limits for substitutions apply to the whole run.
+- Text indices refer to the joined `text()`. `start` and `end` return the range of a segment, and `segmentAt` finds the segment of an index. Segments can be empty. They have an index, but no glyphs.
+- A boundary must not divide characters that belong together. This includes surrogate pairs, a letter and its combining marks, a character and its variation selector, and all other extended grapheme clusters of Unicode as defined by the Java version, such as flags, emoji with skin tones or joiners, and syllables in Hangul. Otherwise, the constructor throws an `IllegalArgumentException` with the index in the joined text. A segment can only start with a mark or a variation selector if there is no text before it.
+- All segments have the same font and size. A text with a single segment, such as `SegmentedText.of(string)`, is laid out exactly like the string.
 
 ### Combining marks
 
@@ -1165,7 +1191,7 @@ A `GlyphKey` has everything that affects the pixels of a mask, and compares by v
 | `fractionX()`, `fractionY()` | Exact resolved position of the origin within its pixel, no matter which `GlyphPositioning` it comes from |
 | `rasterizer()` | Configuration of the rasterizer, see `Rasterizer.cacheKey()`. For `ReferenceSupersamplingRasterizer`, this is the number of samples. For [hinted glyphs](#hinted-lines), it is `Rasterizer.hintedCacheKey()`, which is never equal to the other one. |
 
-- Whole pixels, characters, colors and palettes are not in the key. Lines, single glyphs and layers share a mask if the rest is equal.
+- Whole pixels, characters, [segments](#text-segments), colors and palettes are not in the key. Lines, single glyphs and layers share a mask if the rest is equal.
 - The face token and coordinates do not keep the font in memory. If you supply a custom rasterizer key or cache entry, avoid putting a reference to the font in it.
 - A rasterizer of your own is its own key by default. Without `equals`, no other instance shares its masks. Override `cacheKey()` if it holds large resources. Rasterizers with equal keys have to render the same masks.
 - `GlyphKey.of(instance, glyphId, scale, position, rasterizer)` returns the key for a glyph that you render on your own, for example to fill a cache in advance. `GlyphKey.ofHinted` does the same for a hinted one, whose fractions are always 0.
@@ -1187,7 +1213,7 @@ For [variable fonts](#variable-fonts-in-lines), line metrics (`MVAR`) and the ch
 
 [Hinted lines](#hinted-lines) are limited to TrueType outlines at the default coordinates of the font, and to whole numbers of pixels per em. They follow interpreter version 35 with a monochrome target, also with antialiasing. Advance widths in `hdmx`, control value variations in `cvar` and device tables in `GPOS` are not used. Lines are never spread or compressed to match the width without hinting.
 
-There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Without an [`OutlineCache`](#caching-outlines-and-metrics), outlines are only shared within a line and read again for the next one, even if a [`GlyphCache`](#caching-rendered-glyphs) has the masks. The same applies to lookups without a [`LayoutPlanCache`](#caching-lookups). The length of the text is not limited.
+There is no general shaping, bidirectional reordering or line wrapping. Reverse chained substitutions and the formats 1 and 2 of contextual ones are not supported, nor are contextual positions and cursive attachment in `GPOS`. The only optional features are those for [ligatures, digits and small capitals](#substitutions) and for [combining marks](#combining-marks). They apply to the whole line, also if it has several [segments](#text-segments), and there is no choice between several alternates. Scripts that need them, such as Arabic, are not displayed properly. Combining marks are placed only by their own metrics unless you turn on their attachment and the font has anchors for them. They are never combined with their letter into one character. Invisible format characters, such as the zero-width joiner and the Mongolian variation selectors, are looked up like any others, so they can appear as `.notdef`. They also separate a mark from its letter unless the font classifies them as marks. Without an [`OutlineCache`](#caching-outlines-and-metrics), outlines are only shared within a line and read again for the next one, even if a [`GlyphCache`](#caching-rendered-glyphs) has the masks. The same applies to lookups without a [`LayoutPlanCache`](#caching-lookups). The length of the text is not limited.
 
 ## Glyph viewer
 
@@ -1237,6 +1263,7 @@ The viewer checks the format of each face inside the file. The library reads Tru
 - `Palette` and `Fallback` appear if a font with color layers has several palettes. They start with 0, the default. Opening another font resets them.
 - For a glyph in color, the outline, computed bounds and ink bounds are those of its layers. The points, point indices and declared bounds describe the outline of the glyph itself, so they are only shown in monochrome.
 - The line below the canvas shows the color of a pixel, with its alpha before it is painted on the paper.
+- In a line that is [split into segments](#segments-in-the-viewer), the colors of the segments replace the foreground.
 - The limits on size and work include every layer. If a layer is malformed, the status line suggests to use `Monochrome`. If the layers are very complex, their outlines are not drawn on top.
 
 ### Variations in the viewer
@@ -1280,6 +1307,17 @@ The controls also work when only horizontal metrics or positions vary. If a font
 - Missing characters and glyphs from the fallback font are highlighted on the canvas in different colors. The status line lists up to six distinct characters that are in neither font and reports how many more there are.
 - Overlapping masks are combined as if the glyphs were painted one after another, either in the same color or in [their own](#colors-in-the-viewer).
 - The viewer keeps up to 64 MiB of masks in a [`CoverageMaskCache`](#caching-rendered-glyphs), which single glyphs and lines share. Typing or changing colors therefore only rasterizes glyphs that are new at this size, position within a pixel, number of samples and axis values. An [`OutlineCache`](#caching-outlines-and-metrics) of up to 16 MiB keeps outlines and metrics in the same way, also for other sizes. Color layers are still read for every render. A [`LayoutPlanCache`](#caching-lookups) keeps the lookups for up to four combinations of a font and its features, so typing, resizing and moving an axis do not read them again. A [`HintCache`](#hinted-lines) keeps up to 16 sizes and 16 MiB of hinted glyphs. Closing a font drops all of this with the next render. The limits on size and work count every glyph, whether it is cached or not, so they do not depend on what you looked at before.
+
+#### Segments in the viewer
+
+Turn on `Split at |` next to the text to divide the line into [segments](#text-segments) at each vertical bar. The bars are not a part of the text then. The initial text changes to a sample that has the same words with and without boundaries. Turn on `Standard` ligatures and `Auto` kerning, for example with Calibri: "f|i" has no ligature, while "A|V" keeps its kerning.
+
+- `Segments` in the side panel has six colors, which apply to the segments in turn. Click one to change it, or `Shift colors` to give every segment the color of the next one. `Reset` restores them.
+- The colors replace `Foreground` for letters, and also for layers of [color glyphs](#colors-in-the-viewer) that ask for it. Other layers keep the colors of their palette. With `Monochrome`, every glyph takes the color of its segment.
+- If only colors or palettes change, the viewer keeps the layout and only draws the line again. The advances and all other measurements therefore stay the same.
+- The side panel shows the segment of the selected glyph, such as "Segment 2 of 4". Empty segments count as well.
+- If a bar is within characters that belong together, such as between "e" and U+0301, the status line tells where. The index does not count the bars.
+- Turn off `Split at |` to show bars as characters.
 
 #### Hinting lines in the viewer
 

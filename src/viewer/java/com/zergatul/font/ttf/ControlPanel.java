@@ -100,6 +100,9 @@ final class ControlPanel extends JPanel implements Scrollable {
         /** Called when the user wants to choose the foreground color. */
         void foregroundRequested();
 
+        /** Called when the user wants to choose one of the colors for segments of the line. */
+        void segmentColorRequested(int index);
+
         void settingsChanged();
 
         void overlaysChanged();
@@ -156,6 +159,11 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JToggleButton monochrome = new JToggleButton("Monochrome");
     private final JButton foregroundButton = new JButton();
     private Color ink = DEFAULT_INK; // the foreground of glyphs, not of the panel
+    private final SegmentColorPanel segmentColors;
+    private JComponent foregroundRow;
+    private JComponent segmentColorRow;
+    private boolean split;
+    private ViewMode mode;
     private final PaletteSpinner palette = new PaletteSpinner("Palette", "Palette of the font for its color layers");
     private final PaletteSpinner fallbackPalette = new PaletteSpinner(
             "Fallback palette", "Palette of the fallback font for its color layers");
@@ -201,6 +209,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         super(new GridBagLayout());
         this.listener = listener;
         kerningPair = new KerningPairPanel(listener);
+        segmentColors = new SegmentColorPanel(listener::segmentColorRequested, this::settingsChanged);
         setBackground(Theme.PANEL);
         setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
 
@@ -238,6 +247,8 @@ final class ControlPanel extends JPanel implements Scrollable {
 
     /** Shows the controls of a mode. For a line, the background and the overlays come before the position. */
     void setMode(ViewMode mode) {
+        this.mode = mode;
+        updateColorRows();
         modeRows.forEach((rowMode, rows) -> rows.forEach(row -> row.setVisible(rowMode == mode)));
         GridBagLayout layout = (GridBagLayout) getLayout();
         for (int i = 0; i < getComponentCount(); i++) {
@@ -260,7 +271,9 @@ final class ControlPanel extends JPanel implements Scrollable {
                 (Integer) stepsX.getSelectedItem(), (Integer) stepsY.getSelectedItem(),
                 offsetX.value(), offsetY.value(),
                 kerning(), substitutions(), marks(),
-                new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value()),
+                new Coloring(color.isSelected(), ink.getRGB(), palette.value(), fallbackPalette.value(),
+                        segmentColorRow.isVisible()
+                                ? segmentColors.colors().stream().map(Color::getRGB).toList() : List.of()),
                 fallbackStrategies.get(FallbackStrategy.COMBINING_SEQUENCE).isSelected()
                         ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER, textHinting());
     }
@@ -312,6 +325,27 @@ final class ControlPanel extends JPanel implements Scrollable {
         foregroundButton.setText(ColorText.format(ink.getRGB()));
         foregroundButton.setIcon(new Swatch(ink));
         settingsChanged();
+    }
+
+    /** Shows and uses the colors of segments, or only the foreground color. This is not reported as user input. */
+    void showSegmentColors(boolean isSplit) {
+        split = isSplit;
+        updateColorRows();
+        revalidate();
+    }
+
+    private void updateColorRows() {
+        boolean showSegments = mode == ViewMode.TEXT && split;
+        segmentColorRow.setVisible(showSegments);
+        foregroundRow.setVisible(!showSegments);
+    }
+
+    Color segmentColor(int index) {
+        return segmentColors.colors().get(index);
+    }
+
+    void setSegmentColor(int index, Color color) {
+        segmentColors.setColor(index, color);
     }
 
     /**
@@ -432,6 +466,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         backgrounds.get(LineBackground.OFF).setSelected(true);
         color.setSelected(true);
         setInkColor(DEFAULT_INK);
+        segmentColors.reset();
         palette.reset();
         fallbackPalette.reset();
         axisSelection.reset();
@@ -534,6 +569,11 @@ final class ControlPanel extends JPanel implements Scrollable {
             character += "\nExpanded from glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
         } else if (placed.glyph().isSubstituted()) {
             character += "\nSubstituted for glyph " + placed.glyph().characters().getFirst().glyphId() + ".";
+        }
+        int segments = render.text().segments().size();
+        if (segments > 1) {
+            character += String.format(Locale.US, "\nSegment %,d of %,d.",
+                    placed.glyph().segmentIndex() + 1, segments);
         }
         lineNote.setText(character + render.part(index.getAsInt())
                 .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse("")
@@ -960,7 +1000,8 @@ final class ControlPanel extends JPanel implements Scrollable {
         foregroundButton.setMargin(new Insets(2, 8, 2, 8));
         foregroundButton.setHorizontalAlignment(SwingConstants.LEADING);
         foregroundButton.addActionListener(_ -> listener.foregroundRequested());
-        addRow("Foreground", foregroundButton, 6);
+        foregroundRow = addRow("Foreground", foregroundButton, 6);
+        segmentColorRow = addRow("Segments", segmentColors, 6);
         for (PaletteSpinner spinner : List.of(palette, fallbackPalette)) {
             spinner.addChangeListener(_ -> settingsChanged());
             addRow(spinner == palette ? "Palette" : "Fallback", spinner, 6);
@@ -1079,7 +1120,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         return header;
     }
 
-    private void addRow(String text, JComponent component, int gap) {
+    private JPanel addRow(String text, JComponent component, int gap) {
         JLabel label = Theme.label(text, Theme.TEXT);
         label.setPreferredSize(new Dimension(LABEL_WIDTH, label.getPreferredSize().height));
         JPanel row = new JPanel(new BorderLayout(8, 0));
@@ -1087,6 +1128,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         row.add(label, BorderLayout.LINE_START);
         row.add(component);
         addWide(row, gap);
+        return row;
     }
 
     private void addWide(JComponent component, int gap) {
@@ -1221,7 +1263,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         }
     }
 
-    private record Swatch(Color color) implements Icon {
+    record Swatch(Color color) implements Icon {
 
         @Override
         public void paintIcon(Component component, Graphics graphics, int x, int y) {

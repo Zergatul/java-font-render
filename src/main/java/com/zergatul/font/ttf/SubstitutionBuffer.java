@@ -16,6 +16,9 @@ import java.util.Set;
  * position, and the others are linked behind it at new positions, which are never used again. The numbers of positions
  * are therefore not in the order of the glyphs. Contextual lookups can remember the positions of their input while
  * nested lookups change it, and no change moves the rest of the run.
+ *
+ * <p>Glyphs of different segments of the text do not see each other, so that all characters of a glyph always belong to
+ * the same one.
  */
 final class SubstitutionBuffer {
 
@@ -81,6 +84,9 @@ final class SubstitutionBuffer {
 
     // The following arrays are only allocated when something needs them, since most runs hardly change.
 
+    /** Segment that each glyph belongs to by position, or null if it is the same for all of them. */
+    private int[] segments;
+
     /** Position that a glyph was expanded from, only for new positions. */
     private int[] parents = {};
 
@@ -123,6 +129,19 @@ final class SubstitutionBuffer {
             sources[i] = i;
         }
         previous[0] = end;
+        segments = segments(glyphs, positionCount);
+    }
+
+    private static int[] segments(List<SubstitutedGlyph> glyphs, int length) {
+        // They are in the order of the text, so the first and the last one are enough to find out.
+        if (glyphs.isEmpty() || glyphs.getFirst().segmentIndex() == glyphs.getLast().segmentIndex()) {
+            return null;
+        }
+        int[] segments = new int[length];
+        for (int i = 0; i < glyphs.size(); i++) {
+            segments[i] = glyphs.get(i).segmentIndex();
+        }
+        return segments;
     }
 
     /**
@@ -369,6 +388,7 @@ final class SubstitutionBuffer {
             previous = Arrays.copyOf(previous, capacity);
             parents = Arrays.copyOf(parents, capacity);
             sources = Arrays.copyOf(sources, capacity);
+            segments = segments == null ? null : Arrays.copyOf(segments, capacity);
         }
     }
 
@@ -384,8 +404,9 @@ final class SubstitutionBuffer {
     }
 
     /**
-     * Glyphs around a position as one lookup sees them, without those that it skips. They are searched only as far as
-     * necessary, and only once for all subtables. The cursor has to be moved again after any change.
+     * Glyphs around a position as one lookup sees them, without those that it skips and those of other segments. They
+     * are searched only as far as necessary, and only once for all subtables. The cursor has to be moved again after
+     * any change.
      */
     final class Cursor {
 
@@ -484,6 +505,9 @@ final class SubstitutionBuffer {
                 glyphIds[current] = sequence[i];
                 parents[current] = position;
                 sources[current] = sources[position];
+                if (segments != null) {
+                    segments[current] = segments[position];
+                }
                 next[last] = current;
                 previous[current] = last;
                 last = current;
@@ -575,7 +599,10 @@ final class SubstitutionBuffer {
                 count = 0;
             }
 
-            /** Returns the end if there are not as many glyphs, or if it takes too many steps to find out. */
+            /**
+             * Returns the end if there are not as many glyphs in the segment, or if it takes too many steps to find
+             * out.
+             */
             int find(int distance) {
                 int[] links = isForward ? next : previous;
                 while (count < distance) {
@@ -583,9 +610,9 @@ final class SubstitutionBuffer {
                     if (last == end) {
                         return end;
                     }
-                    int candidate = links[last];
+                    int candidate = neighbor(links, last);
                     while (candidate != end && filter.skips(glyphIds[candidate])) {
-                        candidate = useStep() ? links[candidate] : end;
+                        candidate = useStep() ? neighbor(links, candidate) : end;
                     }
                     if (count == found.length) {
                         found = Arrays.copyOf(found, Math.max(4, 2 * count));
@@ -593,6 +620,11 @@ final class SubstitutionBuffer {
                     found[count++] = candidate;
                 }
                 return found[distance - 1];
+            }
+
+            private int neighbor(int[] links, int from) {
+                int to = links[from];
+                return segments == null || to == end || segments[to] == segments[from] ? to : end;
             }
         }
     }
