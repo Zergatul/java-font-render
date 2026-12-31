@@ -1,8 +1,6 @@
 package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.PlacedTextLine.PlacedGlyph;
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;

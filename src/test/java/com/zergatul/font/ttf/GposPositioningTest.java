@@ -2,7 +2,6 @@ package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.GlyfTableTest.Data;
 import com.zergatul.font.ttf.GposPositioning.Adjustments;
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;

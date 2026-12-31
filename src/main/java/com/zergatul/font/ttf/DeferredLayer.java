@@ -61,7 +61,7 @@ public final class DeferredLayer {
 
     /**
      * Selects the color to fill the layer with. Most layers have the color of the text, while those of color glyphs can
-     * have a fixed one from the first palette of the font.
+     * have a fixed one from the {@linkplain TextOptions#withPalette palette} of the font.
      *
      * @param textColor color of the text as {@code 0xAARRGGBB}, not multiplied by alpha
      * @return the same color, or that of the font in the same format if the layer has its own

@@ -1,6 +1,5 @@
 package com.zergatul.font.ttf;
 
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
 import com.zergatul.font.ttf.TextLine.LineGlyph;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

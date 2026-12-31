@@ -14,9 +14,9 @@ import java.util.Optional;
  *
  * <p>For other settings of a variable font, create it from a {@link FontInstance} instead of a face.
  *
- * <p>Measurements are in pixels and never rounded. Fonts are equal if they have the same {@link #instance()} object and
- * size. They are immutable, and several threads can use one at the same time, as long as each has its own
- * {@link LayoutCache}, if any.
+ * <p>Measurements of a font are in pixels and never rounded, also if its lines are hinted. Fonts are equal if they have
+ * the same {@link #instance()} object and size. They are immutable, and several threads can use one at the same time,
+ * as long as each has its own {@link LayoutCache}, if any.
  */
 public final class ScaledFont {
 
@@ -180,7 +180,7 @@ public final class ScaledFont {
      *                                  or if a glyph is malformed
      */
     public TextLine layout(SegmentedText text, TextOptions options) throws FontFormatException {
-        return layout(text, options, new LayoutPlanCache(0), Optional.empty());
+        return layout(text, options, new LayoutPlanCache(0), Optional.empty(), new HintCache(0, 0));
     }
 
     /**
@@ -198,14 +198,15 @@ public final class ScaledFont {
      *                                  or if a glyph is malformed
      */
     public TextLine layout(SegmentedText text, TextOptions options, LayoutCache cache) throws FontFormatException {
-        return layout(text, options, cache.plans(), Optional.of(cache.outlines()));
+        return layout(text, options, cache.plans(), Optional.of(cache.outlines()), cache.hints());
     }
 
     private TextLine layout(
-            SegmentedText text, TextOptions options, LayoutPlanCache plans, Optional<OutlineCache> outlines)
-            throws FontFormatException {
-        return TextLine.layOut(this, options.fallback(), text, options.settings(), PairAdjustment.NO_TRACE,
-                plans, outlines).with(options.rendering());
+            SegmentedText text, TextOptions options, LayoutPlanCache plans, Optional<OutlineCache> outlines,
+            HintCache hints) throws FontFormatException {
+        TextLine line = TextLine.layOut(this, options.fallback(), text, options.settings(), PairAdjustment.NO_TRACE,
+                plans, outlines);
+        return (options.hinting() == Hinting.NONE ? line : line.hinted(hints)).with(options.rendering());
     }
 
     /** Returns the number of pixels per font unit. */

@@ -115,7 +115,7 @@ public final class PlacedTextLine {
      * can miss all samples. Glyphs whose own bounds have no area are ignored.
      *
      * <p>Hinted glyphs count with their hinted outline. With {@link HintedMonochromeRasterizer}, pixels can be up to
-     * one pixel outside, and there can be some even if the outline has no area.
+     * one pixel outside, and there can be some even if the outline has no area. {@link #colorInkBounds} includes them.
      *
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
@@ -134,6 +134,9 @@ public final class PlacedTextLine {
      * <p>These bounds describe unrounded geometry. Antialiasing extends it to whole pixels. The colors do not matter,
      * so transparent layers of color glyphs count as well.
      *
+     * <p>Glyphs with {@link Hinting#MONOCHROME} count with whole pixels instead, which include all that are filled
+     * outside of their outline. The box can be up to a pixel larger on some sides, because nothing is drawn to find out.
+     *
      * <p>If this succeeds, none of the color glyphs is malformed.
      *
      * @return the ink bounds, or empty for a line without ink
@@ -144,12 +147,13 @@ public final class PlacedTextLine {
         // Layers can extend beyond the outline of their glyph, or be the only thing that it draws. The layers of every
         // different glyph are read once.
         PixelBounds ink = null;
+        Rasterizer rasterizer = line.rendering().rasterizer();
         Map<ColorGlyph, Optional<OutlineBounds>> known = new IdentityHashMap<>();
         for (PlacedGlyph placed : glyphs) {
             ColorGlyph glyph = line.colorGlyph(placed.glyph());
             Optional<OutlineBounds> bounds = known.get(glyph);
             if (bounds == null) {
-                bounds = glyph.isColored() ? glyph.bounds() : placed.glyph().outlineBounds();
+                bounds = glyph.isColored() ? glyph.bounds() : placed.glyph().drawnBounds(rasterizer);
                 known.put(glyph, bounds);
             }
             ink = addInk(ink, placed, bounds,
@@ -202,7 +206,7 @@ public final class PlacedTextLine {
     public void drawTo(ColorImage image, IntUnaryOperator colorOfSegment) throws FontFormatException {
         Objects.requireNonNull(image, "image"); // also for a line without glyphs
         Objects.requireNonNull(colorOfSegment, "colorOfSegment");
-        draw(line.rendering().rasterizer(), new GlyphColors(0), (glyph, layer) -> image.draw(
+        draw(line.rendering().rasterizer(), line.rendering().colors(), (glyph, layer) -> image.draw(
                 layer.placed(), layer.layer().usesForeground()
                         ? colorOfSegment.applyAsInt(glyph.glyph().segmentIndex()) : layer.color()));
     }

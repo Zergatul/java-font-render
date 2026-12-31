@@ -2,8 +2,6 @@ package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.GlyfTableTest.Data;
 import com.zergatul.font.ttf.LayoutTable.Lookup;
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;

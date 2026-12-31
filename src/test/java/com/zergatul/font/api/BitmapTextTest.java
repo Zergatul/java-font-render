@@ -6,6 +6,8 @@ import com.zergatul.font.ttf.DeferredGlyph;
 import com.zergatul.font.ttf.DeferredLayer;
 import com.zergatul.font.ttf.FallbackProvider;
 import com.zergatul.font.ttf.FallbackStrategy;
+import com.zergatul.font.ttf.FigureSpacing;
+import com.zergatul.font.ttf.FigureStyle;
 import com.zergatul.font.ttf.FontData;
 import com.zergatul.font.ttf.FontFace;
 import com.zergatul.font.ttf.FontFile;
@@ -13,12 +15,14 @@ import com.zergatul.font.ttf.FontFormatException;
 import com.zergatul.font.ttf.FontInstance;
 import com.zergatul.font.ttf.GlyphKey;
 import com.zergatul.font.ttf.GlyphRequest;
+import com.zergatul.font.ttf.Hinting;
 import com.zergatul.font.ttf.LayoutCache;
 import com.zergatul.font.ttf.NamedInstance;
 import com.zergatul.font.ttf.PixelBounds;
 import com.zergatul.font.ttf.PlacedTextLine;
 import com.zergatul.font.ttf.ScaledFont;
 import com.zergatul.font.ttf.SegmentedText;
+import com.zergatul.font.ttf.SmallCaps;
 import com.zergatul.font.ttf.TextLine;
 import com.zergatul.font.ttf.TextOptions;
 import com.zergatul.font.ttf.VariationAxis;
@@ -436,10 +440,11 @@ class BitmapTextTest {
     @Test
     void publicMethodsOnlyUsePublicTypes() {
         for (Class<?> type : List.of(ColorImage.class, CoverageMask.class, DeferredGlyph.class, DeferredLayer.class,
-                FallbackProvider.class, FallbackStrategy.class, FontFace.class, FontFile.class,
-                FontFormatException.class, FontInstance.class, GlyphKey.class, GlyphRequest.class, LayoutCache.class,
-                NamedInstance.class, PixelBounds.class, PlacedTextLine.class, ScaledFont.class, SegmentedText.class,
-                TextLine.class, TextOptions.class, VariationAxis.class, VariationSettings.class)) {
+                FallbackProvider.class, FallbackStrategy.class, FigureSpacing.class, FigureStyle.class, FontFace.class,
+                FontFile.class, FontFormatException.class, FontInstance.class, GlyphKey.class, GlyphRequest.class,
+                Hinting.class, LayoutCache.class, NamedInstance.class, PixelBounds.class, PlacedTextLine.class,
+                ScaledFont.class, SegmentedText.class, SmallCaps.class, TextLine.class, TextOptions.class,
+                VariationAxis.class, VariationSettings.class)) {
             assertTrue(Modifier.isPublic(type.getModifiers()), type.getName());
             for (Method method : type.getMethods()) {
                 assertTrue(Modifier.isPublic(method.getReturnType().getModifiers()), method.toString());
@@ -454,18 +459,24 @@ class BitmapTextTest {
     /** Nothing internal is public by accident, such as normalized coordinates or IDs of the font. */
     @Test
     void fontTypesOnlyHaveTheIntendedMethods() {
-        assertMethods(FontFace.class, 0, "axes", "fullName", "instance", "namedInstance", "namedInstances");
+        assertMethods(FontFace.class, 0, "axes", "fullName", "instance", "namedInstance", "namedInstances",
+                "paletteCount");
         assertMethods(FontInstance.class, 0, "face");
         assertMethods(NamedInstance.class, 0, "equals", "hashCode", "name", "postScriptName", "toString", "values");
         assertMethods(VariationAxis.class, 0, "defaultValue", "equals", "hashCode", "hidden", "maxValue", "minValue",
                 "name", "tag", "toString");
         assertMethods(VariationSettings.class, 1, "equals", "hashCode", "toString", "values", "with");
         assertMethods(FallbackProvider.class, 0, "candidates", "instance");
-        assertMethods(FallbackStrategy.class, 0, "valueOf", "values");
+        for (Class<?> type : List.of(FallbackStrategy.class, FigureSpacing.class, FigureStyle.class, Hinting.class,
+                SmallCaps.class)) {
+            assertMethods(type, 0, "valueOf", "values");
+        }
+        assertMethods(LayoutCache.class, 3, "clear", "remove");
         assertMethods(ScaledFont.class, 2, "ascender", "descender", "equals", "face", "hashCode", "instance", "layout",
                 "layout", "layout", "layout", "layout", "lineHeight", "pixelsPerEm", "toString");
         assertMethods(TextOptions.class, 0, "withFallback", "withFallbackProvider", "withFallbackStrategy",
-                "withKerning", "withLetterSpacing", "withLigatures", "withSamples", "withSubpixelSteps");
+                "withFigureSpacing", "withFigureStyle", "withHinting", "withKerning", "withLetterSpacing", "withLigatures",
+                "withPalette", "withSamples", "withScript", "withScript", "withSmallCaps", "withSubpixelSteps");
     }
 
     private static void assertMethods(Class<?> type, int constructors, String... names) {

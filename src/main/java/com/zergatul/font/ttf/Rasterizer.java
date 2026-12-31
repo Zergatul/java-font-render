@@ -1,5 +1,7 @@
 package com.zergatul.font.ttf;
 
+import java.util.Optional;
+
 /**
  * Renders outlines into coverage masks. By default, hinted glyphs are drawn like all others.
  *
@@ -53,6 +55,16 @@ interface Rasterizer {
      */
     default CoverageMask rasterizeHinted(HintedGlyph glyph) {
         return rasterize(glyph, 1, 0, 0);
+    }
+
+    /**
+     * Returns a box around everything that {@link #rasterizeHinted} can draw, without rendering the glyph. It is empty
+     * if there is nothing. The box is in pixels, relative to the origin of the glyph and with y pointing up.
+     *
+     * <p>By default, these are the bounds of the outline, which do not have to be whole pixels.
+     */
+    default Optional<OutlineBounds> hintedBounds(HintedGlyph glyph) {
+        return glyph.bounds().filter(OutlineBounds::hasArea);
     }
 
     /** Returns the counterpart of {@link #cacheKey} for {@link #rasterizeHinted}, which must never be equal to it. */

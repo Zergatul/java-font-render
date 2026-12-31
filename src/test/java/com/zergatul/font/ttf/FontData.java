@@ -7,6 +7,8 @@ import com.zergatul.font.ttf.VariationSequencesTest.Selector;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -15,6 +17,7 @@ import static com.zergatul.font.ttf.ColorLayer.FOREGROUND;
 import static com.zergatul.font.ttf.CoverageTableTest.words;
 import static com.zergatul.font.ttf.GsubSubstitutionTest.gsub;
 import static com.zergatul.font.ttf.GsubSubstitutionTest.ligatures;
+import static com.zergatul.font.ttf.GsubSubstitutionTest.singles;
 import static com.zergatul.font.ttf.LayoutTableTest.*;
 import static com.zergatul.font.ttf.MarkAttachmentTest.simple;
 
@@ -156,6 +159,82 @@ public final class FontData {
     /** Creates a collection of the fonts from {@link #text()}, without its features, and {@link #characters}. */
     public static byte[] collection(String characters, int unitsPerEm) {
         return FontFaceTest.collection(TextLineTest.tables(), characterTables(characters, unitsPerEm));
+    }
+
+    /**
+     * Creates a TrueType font with instructions and all optional features. It has 1000 units per em, an ascender of 800,
+     * a descender of -200 and no line gap. All glyphs are boxes on the baseline or lines, and most have different
+     * advance widths.
+     *
+     * <pre>
+     * a      600, box from 110,0 to 510,690, whose sides are moved to whole pixels by its instructions
+     * b      600, box from 50,0 to 350,500
+     * |      600, vertical line at 625 up to 500
+     * !      600, vertical line at 600 up to 500, with drop-out control
+     * =      600, horizontal line at 800 from 100 to 500, with drop-out control
+     * space  600
+     * x      600, with instructions that fail
+     * emoji  600, the shape of "a" in the first color of the palette, "b" in the color of the text and a box from 20,0
+     *        to 160,300 in the second color. The palettes are red and green, blue and translucent white, and green and
+     *        blue.
+     * 0, 1   500 and 300. Two "1" are 40 closer together.
+     *        510 and 310 with {@code pnum}, 520 and 320 with {@code lnum}, 480 and 280 with {@code onum},
+     *        both 550 with {@code tnum}, or 530 if combined with {@code onum}
+     * f, i   400 and 200, or 700 with {@code liga}. This is 710 for {@code cyrl} and missing for Turkish.
+     * r      350, or 360 because the font requires it for Latin text
+     * m, M   650 and 800, or 620 with {@code smcp} and {@code c2sc}
+     * </pre>
+     *
+     * @param emoji character for the color glyph
+     */
+    public static byte[] styled(char emoji) {
+        String thin = "PUSHW 511 SCANCTRL PUSHB 0 SCANTYPE";
+        HintFontBuilder builder = new HintFontBuilder()
+                .box(0, 500, 700)
+                .polygon(new int[] { 110, 0, 510, 0, 510, 690, 110, 690 }, HintAssembler.bytes(
+                        "SVTCA[0] PUSHB 0 MDAP[1] PUSHB 2 MDAP[1] IUP[0] "
+                                + "SVTCA[1] PUSHB 0 MDAP[1] PUSHB 1 MDAP[1] IUP[1]"))
+                .box(50, 300, 500)
+                .polygon(new int[] { 625, 0, 625, 0, 625, 500, 625, 500 })
+                .polygon(new int[] { 600, 0, 600, 0, 600, 500, 600, 500 }, HintAssembler.bytes(thin))
+                .polygon(new int[] { 100, 800, 500, 800, 500, 800, 100, 800 }, HintAssembler.bytes(thin))
+                .glyph(new byte[0])
+                .polygon(new int[] { 100, 0, 500, 0, 500, 700, 100, 700 }, HintAssembler.bytes("POP"))
+                .box(0, 500, 500);
+        int[] sides = { 0, 110, 50, 625, 600, 100, 0, 100, 0 };
+        int[] widths = { 500, 300, 510, 310, 520, 320, 480, 280, 550, 550, 530, 530, // digits from 9
+                400, 200, 700, 710, 350, 360, 650, 800, 620 }; // letters from 21
+        Data hmtx = new Data();
+        for (int side : sides) {
+            hmtx.int16(600).int16(side);
+        }
+        for (int width : widths) {
+            builder.box(20, width - 40, 300);
+            hmtx.int16(width).int16(20);
+        }
+        int[][] characters = { { ' ', 6 }, { '!', 4 }, { '0', 9 }, { '1', 10 }, { '=', 5 }, { 'M', 28 }, { 'a', 1 },
+                { 'b', 2 }, { 'f', 21 }, { 'i', 22 }, { 'm', 27 }, { 'r', 25 }, { 'x', 7 }, { '|', 3 }, { emoji, 8 } };
+        Arrays.sort(characters, Comparator.comparingInt(mapping -> mapping[0]));
+        builder.tables.put("hmtx", hmtx.toArray());
+        builder.tables.put("cmap", TextLineTest.cmap(characters));
+        builder.tables.put("GSUB", table(
+                list(script("cyrl", langSys(NONE, 1)),
+                        script("latn", langSys(7, 0, 2, 3, 4, 5, 6, 8), tagged("TRK ", langSys(7, 2, 3, 4, 5, 6, 8)))),
+                list(tagged("liga", feature(6)), tagged("liga", feature(7)), tagged("lnum", feature(1)),
+                        tagged("onum", feature(2)), tagged("pnum", feature(0)), tagged("smcp", feature(4)),
+                        tagged("tnum", feature(3)), tagged("ccmp", feature(8)), tagged("c2sc", feature(5))),
+                offsets(lookup(1, 0, singles(9, 11, 10, 12)), lookup(1, 0, singles(9, 13, 10, 14)),
+                        lookup(1, 0, singles(9, 15, 10, 16)),
+                        lookup(1, 0, singles(9, 17, 10, 18, 13, 17, 14, 18, 15, 19, 16, 20)),
+                        lookup(1, 0, singles(27, 29)), lookup(1, 0, singles(28, 29)),
+                        lookup(4, 0, ligatures(new int[] { 23, 21, 22 })),
+                        lookup(4, 0, ligatures(new int[] { 24, 21, 22 })), lookup(1, 0, singles(25, 26)))));
+        builder.tables.put("GPOS", GposKerningTest.gpos(lookup(2, 0, GposKerningTest.pairs(10, 10, -40))));
+        builder.tables.put("COLR", ColrTableTest.table(
+                0, new int[][] { { 8, 0, 3 } }, new int[][] { { 1, 0 }, { 2, FOREGROUND }, { 22, 1 } }));
+        builder.tables.put("CPAL", CpalTableTest.table(0, 2, new int[] { 0, 2, 1 },
+                0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x80FFFFFF));
+        return builder.build();
     }
 
     private static byte[] names(Map<Integer, String> names) {

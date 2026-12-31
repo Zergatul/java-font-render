@@ -1,6 +1,7 @@
 package com.zergatul.font.ttf;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Draws hinted glyphs with one bit per pixel and the drop-out control of their font, see {@link MonochromeRasterizer}.
@@ -27,6 +28,12 @@ record HintedMonochromeRasterizer(Rasterizer unhinted) implements Rasterizer {
     @Override
     public CoverageMask rasterizeHinted(HintedGlyph glyph) {
         return MonochromeRasterizer.rasterizeWithDropOutControl(glyph);
+    }
+
+    /** Drop-out control can fill pixels outside of the outline, also if this has no area. */
+    @Override
+    public Optional<OutlineBounds> hintedBounds(HintedGlyph glyph) {
+        return MonochromeRasterizer.boundsWithDropOutControl(glyph);
     }
 
     /** The other rasterizer does not matter for hinted glyphs. */

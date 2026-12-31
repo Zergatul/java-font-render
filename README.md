@@ -16,7 +16,7 @@ ColorImage image = font.layout("jumping fjord").toImage(0xFF202020); // opaque, 
 
 `image.pixels()` has the layout of `BufferedImage.TYPE_INT_ARGB`. To place the image, draw it at `(x + image.left(), baselineY + image.top())`. `top()` is usually negative, because it is relative to the baseline. So is `left()` if a glyph reaches beyond the start of the text, since the image never cuts anything off.
 
-`TextOptions` select fallback fonts, kerning, ligatures, letter spacing and quality. To give parts of a line their own colors, lay out a `SegmentedText`, `place` the line and draw it into a `ColorImage` that covers its `bounds()`.
+`TextOptions` select fallback fonts, kerning, ligatures, letter spacing, quality, [hinting, digits, small capitals, script and palettes](docs/public-api.md#hinting-features-and-colors). To give parts of a line their own colors, lay out a `SegmentedText`, `place` the line and draw it into a `ColorImage` that covers its `bounds()`.
 
 ```java
 TextOptions options = TextOptions.DEFAULT.withFallback(List.of(symbols, emoji)).withLetterSpacing(0.5);
@@ -736,9 +736,6 @@ Try the same line in Cambria. Both "f" characters start with the same glyph. The
 | `withUppercaseSmallCaps` | On (`c2sc`) or off, for small capitals in place of capital letters |
 
 ```java
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
-
 // Request equal advances and capital-height digits for a changing number.
 Substitutions digits = Substitutions.NONE.with(FigureSpacing.TABULAR).with(FigureStyle.LINING);
 TextLine health = TextLine.layOut(font, "HP 1,234", Kerning.NONE, digits);
@@ -1062,7 +1059,7 @@ Some glyphs have the color of the text and others their own, even within the sam
 
 ### Hinted lines
 
-`line.hinted(hints)` returns the same line with TrueType instructions applied, for sharp text at small sizes. Lines are not hinted unless you ask for it.
+`line.hinted(hints)` returns the same line with TrueType instructions applied, for sharp text at small sizes. Lines are not hinted unless you ask for it. The public `TextOptions.withHinting` does the same with the `HintCache` of a `LayoutCache`.
 
 ```java
 HintCache hints = new HintCache(16, 16L << 20); // sizes, and bytes for glyphs
@@ -1079,7 +1076,7 @@ Hinting reuses the original line's characters, fallback fonts, substitutions, ke
 - The pen moves by whole pixels, apart from any [letter spacing](#letter-spacing). This is added up with its fraction before each glyph moves to a whole pixel. Kerning, the advance and the placement of other features are each rounded on their own, so small adjustments can disappear. A mark keeps the rounded distance to the glyph that it is attached to, and marks without a width still have none.
 - Hinted glyphs are always drawn at whole pixels, and the `GlyphPositioning` does not apply to them. The start of a run is rounded only once, so the distances between its glyphs do not depend on where the line is.
 - `advanceWidth()`, `logicalBounds()`, `inkBounds()` and all ways to draw the line use the hinted glyphs. `glyph.fit()` has the values in pixels, while the other values of a `LineGlyph` are still those of the font in font units.
-- `ReferenceSupersamplingRasterizer` draws hinted outlines with antialiasing. `HintedMonochromeRasterizer` draws them with one bit per pixel and the [drop-out control](#drop-out-control) of the font. This can fill pixels up to one pixel outside of `inkBounds()`, even for an outline without any area.
+- `ReferenceSupersamplingRasterizer` draws hinted outlines with antialiasing. `HintedMonochromeRasterizer` draws them with one bit per pixel and the [drop-out control](#drop-out-control) of the font. This can fill pixels up to one pixel outside of `inkBounds()`, even for an outline without any area. `colorInkBounds()` and `bounds()` include them if the line itself has this rasterizer, as with the public `Hinting.MONOCHROME`.
 
 Whatever cannot be hinted is drawn as usual, so the line stays readable.
 

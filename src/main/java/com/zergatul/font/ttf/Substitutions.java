@@ -36,36 +36,14 @@ record Substitutions(
         boolean standardLigatures, boolean discretionaryLigatures, FigureSpacing figureSpacing,
         FigureStyle figureStyle, boolean lowercaseSmallCaps, boolean uppercaseSmallCaps, boolean requiredOnly) {
 
-    /**
-     * Widths of the digits. The font decides which glyphs change. If it does not have the feature, its digits can
-     * already be like this, or there is no such design.
-     */
-    enum FigureSpacing {
-
-        /** The glyphs from the character map, which can be either. */
-        DEFAULT,
-        /** Digits with individual widths ({@code pnum}). */
-        PROPORTIONAL,
-        /** Digits that are meant to have the same width ({@code tnum}). */
-        TABULAR
-    }
-
-    /** Heights of the digits, see {@link FigureSpacing} for fonts without the feature. */
-    enum FigureStyle {
-
-        /** The glyphs from the character map, which can be either. */
-        DEFAULT,
-        /** Digits that are about as tall as capital letters ({@code lnum}). */
-        LINING,
-        /** Digits of different heights, some of which descend below the baseline ({@code onum}). */
-        OLD_STYLE
-    }
-
     /** Every character has the glyph from the character map, and only kerning can move it. */
     static final Substitutions NONE = new Substitutions(false, false, FigureSpacing.DEFAULT, FigureStyle.DEFAULT);
 
     /** Standard ligatures ({@code liga}) and required substitutions. */
     static final Substitutions STANDARD = NONE.withStandardLigatures(true);
+
+    /** Required substitutions without any choice, which is what is left of {@link #STANDARD} without ligatures. */
+    static final Substitutions REQUIRED = STANDARD.withoutOptionalLigatures();
 
     Substitutions {
         Objects.requireNonNull(figureSpacing, "figureSpacing");

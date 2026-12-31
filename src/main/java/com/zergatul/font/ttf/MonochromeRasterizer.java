@@ -59,6 +59,17 @@ final class MonochromeRasterizer {
         return renderWithStatistics(glyph).mask();
     }
 
+    /**
+     * Returns the area of the mask from {@link #rasterizeWithDropOutControl} without rendering it, or empty if there is
+     * none. It has whole pixels with y pointing up. Not all of its sides necessarily have a filled pixel.
+     */
+    static Optional<OutlineBounds> boundsWithDropOutControl(HintedGlyph glyph) {
+        return glyph.bounds().map(bounds -> {
+            PixelBox plain = PixelBox.covering(bounds);
+            return DropOutFiller.isNeeded(glyph) ? plain.union(PixelBox.allowed(glyph, plain)) : plain;
+        }).filter(PixelBox::hasArea).map(box -> new OutlineBounds(box.left, -box.bottom, box.right, -box.top));
+    }
+
     record Result(CoverageMask mask, int addedPixels) {}
 
     /** Counts the pixels added by drop-out control during rendering, so the viewer needs only one mask. */
@@ -71,8 +82,7 @@ final class MonochromeRasterizer {
         if (!DropOutFiller.isNeeded(glyph)) {
             return new Result(rasterize(glyph, plain), 0);
         }
-        // An added pixel is at most one away from the outline.
-        PixelBox allowed = PixelBox.ofCenters(glyph).intersection(plain.extended());
+        PixelBox allowed = PixelBox.allowed(glyph, plain);
         PixelBox box = plain.union(allowed);
         CoverageMask mask = rasterize(glyph, box);
         int added = DropOutFiller.fill(glyph, mask, allowed);
@@ -113,6 +123,19 @@ final class MonochromeRasterizer {
             // does not matter, since the centers of pixels are not close to their sides.
             return new PixelBox((int) Math.floor(bounds.xMin()), (int) Math.floor(-bounds.yMax()),
                     (int) Math.ceil(bounds.xMax()), (int) Math.ceil(-bounds.yMin()));
+        }
+
+        /**
+         * Returns the pixels that drop-out control can fill. They are at most one away from the outline.
+         *
+         * @param plain pixels that the outline touches
+         */
+        private static PixelBox allowed(HintedGlyph glyph, PixelBox plain) {
+            return ofCenters(glyph).intersection(plain.extended());
+        }
+
+        private boolean hasArea() {
+            return left < right && top < bottom;
         }
 
         /**

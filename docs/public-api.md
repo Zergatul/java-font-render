@@ -1,12 +1,13 @@
 # Public API
 
-**The API for bitmaps and deferred rendering is available**, with everything up to stage 77 of the [plan](#stages). This includes fonts, variable font instances, options, explicit and lazy fallback, layout of single lines, segments, images, glyph masks for an atlas and layout caches. Parts marked as **proposed** do not compile yet. The [README](../README.md) describes the internals behind the API.
+**The API for bitmaps and deferred rendering is available**, with everything up to stage 78 of the [plan](#stages). This includes fonts, variable font instances, options, explicit and lazy fallback, hinting, typographic features, palettes, layout of single lines, segments, images, glyph masks for an atlas and layout caches. The [README](../README.md) describes the internals behind the API.
 
 The same layout should drive a one-line bitmap and a GPU renderer. Both need the advance for alignment, the ink for backgrounds, and the baseline for placement. Only the second needs to see individual masks.
 
 - [From a font file to a bitmap](#from-a-font-file-to-a-bitmap)
 - [Variable fonts](#variable-fonts)
 - [Fallback fonts on demand](#fallback-fonts-on-demand)
+- [Hinting, features and colors](#hinting-features-and-colors)
 - [Styled text with a glyph atlas](#styled-text-with-a-glyph-atlas)
 - [Types and methods](#types-and-methods)
 - [Backing it with the current code](#backing-it-with-the-current-code)
@@ -205,6 +206,47 @@ If all fonts are loaded and none needs settings, `withFallback(List.of(emoji, sy
 - **Strategy.** Letters use the same font as their combining marks if there is one for all of them. This is `FallbackStrategy.COMBINING_SEQUENCE`. `withFallbackStrategy(FallbackStrategy.CHARACTER)` resolves every character separately. Both strategies apply to lists as well as providers.
 
 `FallbackProviderTest` runs the same class with temporary font files, and `VariableFontTest` the examples for variable fonts.
+
+## Hinting, features and colors
+
+Everything here is optional and off by default. Each method of `TextOptions` replaces only its own choice, so the order does not matter.
+
+```java
+TextOptions counter = TextOptions.DEFAULT
+        .withHinting(Hinting.ANTIALIASED) // sharper at small sizes
+        .withFigureSpacing(FigureSpacing.TABULAR) // changing digits keep their width
+        .withFigureStyle(FigureStyle.LINING)
+        .withKerning(false);
+TextOptions heading = TextOptions.DEFAULT
+        .withSmallCaps(SmallCaps.LOWERCASE)
+        .withScript("latn", "TRK "); // OpenType tags, always four characters
+
+LayoutCache layouts = new LayoutCache(); // keep it, so that instructions do not run again for every layout
+TextLine line = new ScaledFont(face, 13).layout("HP 86/100", counter, layouts);
+```
+
+A color font can offer several palettes. This draws a text with each of them.
+
+```java
+static List<ColorImage> palettes(FontFace emoji, String text) throws FontFormatException {
+    List<ColorImage> images = new ArrayList<>();
+    for (int i = 0; i < emoji.paletteCount(); i++) { // 0 if the font has no usable color glyphs
+        TextOptions options = TextOptions.DEFAULT.withPalette(emoji, i);
+        images.add(new ScaledFont(emoji, 32).layout(text, options).toImage(0xFF202020));
+    }
+    return images;
+}
+```
+
+- **Hinting** changes advance widths, so it belongs to the layout. Glyphs, kerning and the baseline are at whole pixels, whatever `withSubpixelSteps` selects. Letter spacing keeps its fraction on average. `MONOCHROME` fills pixels completely or not at all. The library uses the TrueType instructions of the font and has no automatic hinting.
+- **What cannot be hinted** is drawn as usual: fonts with CFF outlines, variable fonts at other than their default settings, and sizes that are not a whole number of pixels per em up to 8191. A single glyph whose instructions fail keeps its shape. Color layers are never hinted. All of these are still antialiased with `MONOCHROME`, unless you also select `withSamples(1)`. There is no error, and the API does not report which glyphs were hinted.
+- **Bounds** include every pixel of `MONOCHROME`, also those that drop-out control fills outside of the outline, or for a line without any area. They are calculated from the outline and not from its pixels, so they can be up to a pixel larger on some sides.
+- **Digits and small capitals** come from the font. If it does not have the feature, nothing changes, and small capitals are never made up. The widths of tabular digits are not checked.
+- **Script and language** apply to the whole text and all fonts of the line. They select among the features that the library supports, but do not add complex shaping. A font without the script uses its features for any script, and one without the language the default ones of the script.
+- **Letter spacing** still turns off standard ligatures, together with any other choice. What the font requires always applies, also with `withLigatures(false)`.
+- **Palettes** belong to one face, because their indices mean nothing in another font. An index that does not exist causes an `IllegalArgumentException`, while every face accepts 0. Lines with other palettes share all of their masks, since only `DeferredLayer.color` differs.
+
+`RenderingOptionsTest` covers these options and their combinations, also with a padded image to find clipped pixels.
 
 ## Styled text with a glyph atlas
 
@@ -485,6 +527,7 @@ public final class FontFace {
     public Optional<String> fullName();
     public List<VariationAxis> axes(); // empty if the font is not variable
     public List<NamedInstance> namedInstances();
+    public int paletteCount(); // for color glyphs, 0 if there are none
     public FontInstance instance(VariationSettings settings) throws FontFormatException;
     public FontInstance namedInstance(int index) throws FontFormatException;
 }
@@ -534,6 +577,13 @@ public final class TextOptions { // immutable
     public TextOptions withKerning(boolean kerning);
     public TextOptions withLigatures(boolean ligatures); // optional ones only
     public TextOptions withLetterSpacing(double pixels);
+    public TextOptions withFigureSpacing(FigureSpacing spacing);
+    public TextOptions withFigureStyle(FigureStyle style);
+    public TextOptions withSmallCaps(SmallCaps smallCaps);
+    public TextOptions withScript(String script); // with its default language
+    public TextOptions withScript(String script, String language); // OpenType tags
+    public TextOptions withHinting(Hinting hinting);
+    public TextOptions withPalette(FontFace face, int palette); // for this face only
     public TextOptions withSubpixelSteps(int stepsPerPixel); // horizontal, from 1 to 64
     public TextOptions withSamples(int samplesPerAxis); // antialiasing, from 1 to 64
 }
@@ -542,6 +592,10 @@ public interface FallbackProvider {
     default FontInstance instance(FontFace face) throws FontFormatException; // default settings unless overridden
 }
 public enum FallbackStrategy { CHARACTER, COMBINING_SEQUENCE }
+public enum FigureSpacing { DEFAULT, PROPORTIONAL, TABULAR }
+public enum FigureStyle { DEFAULT, LINING, OLD_STYLE }
+public enum SmallCaps { NONE, LOWERCASE, UPPERCASE, ALL } // which letters are replaced
+public enum Hinting { NONE, ANTIALIASED, MONOCHROME }
 public final class SegmentedText {
     public SegmentedText(List<String> segments);
     public static SegmentedText of(String text);
@@ -551,7 +605,8 @@ public final class SegmentedText {
 }
 public final class LayoutCache { // for one thread at a time
     public LayoutCache();
-    public LayoutCache(int maxPlans, long maxOutlineBytes);
+    public LayoutCache(int maxPlans, long maxOutlineBytes); // default limits for hinting
+    public LayoutCache(int maxPlans, long maxOutlineBytes, int maxHintedSizes, long maxHintedBytes);
     public void remove(FontFace face);
     public void clear();
 }
@@ -609,38 +664,16 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 }
 ```
 
-There are 22 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
+There are 26 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
 - **Threads.** Threads can share files, faces, instances, scaled fonts, lines, placed lines, keys and requests. Sharing options requires a thread-safe provider if one is configured. Treat mask coverage as read-only. Use each `LayoutCache` and `ColorImage` on one thread at a time. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback and pass the result of `request()` to workers.
-- **Memory.** Library objects require no explicit close. Options retain their fallback faces or their provider. Each instance retains its face, and each face keeps its default instance. Lines and layout caches can retain fonts. Lines release the provider, options and unused fallback fonts after layout. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
+- **Memory.** Library objects require no explicit close. Options retain their fallback faces or their provider. A selected palette does not retain its face. Each instance retains its face, and each face keeps its default instance. Lines and layout caches can retain fonts. Lines release the provider, options and unused fallback fonts after layout. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
 - **Errors.** `FontFormatException` means that the font is damaged or not supported. `IllegalArgumentException` means that the text or a value cannot be used.
 
-### Features for later
+### Internal types and features
 
-The API includes font collections, variable instances and fallback. Later steps can add hinting and more typographic features.
-
-**Proposed for later**
-
-```java
-// Collections already work.
-FontFile collection = FontFile.open(path);
-for (int i = 0; i < collection.faceCount(); i++) {
-    System.out.println(i + ": " + collection.face(i).fullName().orElse("?"));
-}
-
-// Fallback fonts are already available. Hinting is proposed for a later stage.
-TextOptions options = TextOptions.DEFAULT
-        .withFallback(List.of(symbols, emoji))
-        .withHinting(Hinting.ANTIALIASED);
-```
-
-| Feature | Public form | Notes |
-| --- | --- | --- |
-| Hinting | `enum Hinting { NONE, ANTIALIASED, MONOCHROME }` | Changes advance widths, so it is an option of the layout. Needs TrueType outlines and a whole number of pixels per em. Otherwise the text is drawn unhinted. Replaces the subpixel steps. |
-| Other features | `withTabularFigures`, `withSmallCaps`, `withScript(script, language)`, `withPalette` | Already supported internally. Tabular figures would keep changing numbers in an overlay from moving. |
-
-The following types and features stay internal. They include all table parsers, `FontReader`, `FontFallback`, normalized coordinates, name IDs, outlines and path sinks, the TrueType interpreter, `LayoutPlan`, glyph IDs, lookups, kerning traces and custom rasterizers. The synchronous `GlyphCache` does too, because `prepare` can call `request().rasterize()` directly for the same effect.
+The following types and features stay internal. They include all table parsers, `FontReader`, `FontFallback`, normalized coordinates, name IDs, outlines and path sinks, the TrueType interpreter, `LayoutPlan`, glyph IDs, lookups, tags of single features, kerning traces and custom rasterizers. The synchronous `GlyphCache` does too, because `prepare` can call `request().rasterize()` directly for the same effect.
 
 ## Backing it with the current code
 
@@ -650,15 +683,18 @@ The facades mostly fill in arguments of internal methods.
 | --- | --- |
 | `FontFile.open(path)`, `parse(data)` | `new FontFile(FontReader.open(path))`, `new FontFile(new FontReader(data.clone()))` |
 | `ScaledFont.ascender()` and others | Delegate to `lineMetrics()` and keep the metrics source internal |
-| `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning and the rasterizer |
-| `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `with(rendering)`. The fallback is `FontFallback.NONE`, or `FontFallback.of(faces)` or `FontFallback.of(provider)` followed by `with(strategy)`. |
+| `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning, the rasterizer and the palettes |
+| `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `hinted(hints)` if this is selected, and by `with(rendering)`. The fallback is `FontFallback.NONE`, or `FontFallback.of(faces)` or `FontFallback.of(provider)` followed by `with(strategy)`. |
+| `withFigureSpacing`, `withFigureStyle`, `withSmallCaps`, `withLigatures` | `Substitutions`, but never `NONE`, so that required features stay |
+| `withHinting(MONOCHROME)` | `HintedMonochromeRasterizer` around the one for the samples |
+| `withPalette(face, index)` | `FacePalettes`, a `PaletteSelection` that refers to `face.key()` |
 | `FontFace.axes()`, `namedInstances()` | Those of `variations()`, or empty lists |
 | `FontFace.instance(settings)` | The same method, which normalizes the settings |
 | `FontFace.namedInstance(index)` | `instance(variations.normalizeInstance(index))` |
 | `FallbackProvider` | Adapted to a `FontFallback`, whose `select` methods and strategy stay internal |
 | `TextLine.place(x, y)` | `place(x, y, positioning)` with that of the line |
-| `PlacedTextLine.colorInkBounds()` | The same method. `inkBounds()` stays internal for the viewer’s monochrome mode. |
-| `font.layout(text, options, cache)` | The same with the `LayoutPlanCache` and the `OutlineCache` of the `LayoutCache`, later also a `HintCache` |
+| `PlacedTextLine.colorInkBounds()` | The same method. Hinted glyphs count with `Rasterizer.hintedBounds`, which includes drop-out control for monochrome ones. `inkBounds()` stays internal for the viewer’s monochrome mode. |
+| `font.layout(text, options, cache)` | The same with the `LayoutPlanCache` and the `OutlineCache` of the `LayoutCache`, and its `HintCache` for hinting |
 | `GlyphKey.isFrom(face)` | `this.face() == face.key()` |
 | `DeferredGlyph` | Segment and text index of the `LineGlyph`, with its `List<DeferredLayer>` |
 | `DeferredLayer.x()`, `y()`, `key()`, `request()` | The same methods of `DeferredLayer.mask()` |
@@ -667,7 +703,7 @@ The facades mostly fill in arguments of internal methods.
 
 ```java
 // TextLine.drawDeferred(x, baselineY, target)
-drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), new GlyphColors(0),
+drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), rendering.colors(),
         (glyph, layers) -> target.accept(new DeferredGlyph(glyph, layers)));
 
 // DeferredLayer.color(textColor)
@@ -683,7 +719,7 @@ Nothing is missing for either example. These limitations can be addressed separa
 - **Checked exceptions while drawing.** `drawDeferred` can throw a `FontFormatException` for a malformed color layer. After a successful `colorInkBounds()` this does not happen, but the compiler does not know it.
 - **Line metrics of variable fonts.** They are always those of the default settings, because `MVAR` is not read. Variations of the choice of ligatures and other lookups are ignored too, and version 2 of `avar` is not supported.
 - **Loading fallback fonts.** A provider loads fonts on the thread of the layout. There is no asynchronous form that draws the text without the font until it is there.
-- **Monochrome hinting.** Drop-out control can fill pixels outside of the ink bounds, even for an outline without area. `bounds()` has to cover the actual pixels before `Hinting.MONOCHROME` is public, or `toImage` can cut them off.
+- **Hinting.** Only the default settings of TrueType fonts are supported, and an application cannot find out which fonts or glyphs were hinted.
 - **Text.** There is no wrapping, bidirectional text or complex shaping, see [Limitations](../README.md#limitations).
 
 ## Defaults
@@ -697,13 +733,14 @@ These defaults are provisional and may change as we integrate CheatUtils. Use `T
 | Ligatures turned off | `NONE`, without required ones | `STANDARD.withoutOptionalLigatures()` | Keeps what the script requires, as with letter spacing |
 | Combining marks | `NONE` | Always attached and stacked (`GPOS_STACKED`) | Otherwise accents are next to their letter |
 | Script and language | `latn`, `dflt` | The same | |
+| Digits and small capitals | None | Digits by default of the font, no small capitals | |
 | Subpixel steps | No default, 4 by 1 in the viewer | 4 by 1 | Better spacing for images. An atlas needs up to 4 masks per glyph, so the atlas example uses 1. |
 | Samples per axis | No default, 8 in the viewer | 8 | 64 samples per pixel give 65 coverage levels including both endpoints. |
-| Color layers | Separate calls | Always on, palette 0 | U+FE0E still requests text for a character |
+| Color layers | Separate calls | Always on, palette 0 unless selected for a face | U+FE0E still requests text for a character |
 | Fallback | No candidates, `CHARACTER` | No candidates unless supplied, `COMBINING_SEQUENCE` | Discovery stays with the application. A shared face keeps marks attached to their letter. |
 | Settings of variable fonts | Default instance | The same, also for fallback fonts | Independent of the primary font. A provider can select others. |
-| Hinting | Off | Off, without an option | Later, opt in at layout time. |
-| `LayoutCache` | No default | 8 plans and 8 MiB of outlines | Values from the README, not measured for this purpose |
+| Hinting | Off | Off (`NONE`) | It changes the shapes and widths of the design, so opt in at layout time. |
+| `LayoutCache` | No default | 8 plans, 8 MiB of outlines, and 8 sizes with 4 MiB of hinted glyphs | Values from the README, not measured for this purpose |
 
 ## Stages
 
@@ -716,14 +753,14 @@ Review each stage independently. Keep existing internal behavior and tests intac
 | 75 | Fonts, options, layout, explicit fallback and `ColorImage` | The bitmap example runs from another package, with tests for overhangs, blank lines, empty text and fallback | Done |
 | 76 | `DeferredGlyph`, `DeferredLayer`, `GlyphKey`, `GlyphRequest`, `CoverageMask`, `LayoutCache` | The atlas example runs from another package with a fake texture and controlled workers, and matches `toImage` pixel by pixel | Done |
 | 77 | Lazy fallback and variations | Their examples run from another package | Done |
-| 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text | |
+| 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text | Done |
 | Any time | Faster rasterizer | It matches the reference within an agreed tolerance | |
 
 An artifact for other projects and changes to CheatUtils are separate steps after stage 76.
 
 ## Decisions
 
-The API follows these. The parts about later stages are still open.
+The API follows these.
 
 1. **One options type.** Keep `TextOptions` immutable and use it for both layout and rendering. Hinting affects both. A later draw-only override could change the sampling rate without changing advances.
 2. **Entry point.** Use `font.layout(text)` for the common case. Keep the existing type names and package. Keep the low-level static overloads private to the package.
@@ -732,3 +769,6 @@ The API follows these. The parts about later stages are still open.
 5. **Variations.** Settings belong to no font and instances to one face. A line has only one instance of each face. Axes and named instances are final classes, because their name IDs stay internal.
 6. **Color layers.** They are always enabled. A separate monochrome option would need matching bounds, bitmap and deferred paths.
 7. **Standard ligatures.** Enable them by default. Allow the application to disable them, and retain the existing suppression for nonzero letter spacing.
+8. **Features.** Choices that exclude each other are enums instead of tags for arbitrary features, so that only supported ones can be selected. Discretionary ligatures stay internal for now.
+9. **Hinting without support.** Draw the text without hinting instead of failing, so that the same options work for all fonts and sizes.
+10. **Palettes.** Select them by face with an index that is checked immediately. The options only keep the key of the face.

@@ -7,7 +7,7 @@
  * ColorImage image = font.layout("Hello").toImage(0xFF202020); // opaque, as 0xAARRGGBB
  * }
  *
- * <p>{@link com.zergatul.font.ttf.TextOptions} select fallback fonts and other settings of the layout, and
+ * <p>{@link com.zergatul.font.ttf.TextOptions} select fallback fonts, hinting and other settings of the layout, and
  * {@link com.zergatul.font.ttf.SegmentedText} allows several colors in one line. Use
  * {@link com.zergatul.font.ttf.TextLine#place} to measure a line, or to draw several of them into one image.
  *

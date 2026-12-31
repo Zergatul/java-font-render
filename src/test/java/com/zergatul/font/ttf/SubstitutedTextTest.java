@@ -1,7 +1,5 @@
 package com.zergatul.font.ttf;
 
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import com.zergatul.font.ttf.TextLine.LineGlyph;
 import com.zergatul.font.ttf.Variation.Support;
 import com.zergatul.font.ttf.VariationSequencesTest.Selector;

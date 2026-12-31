@@ -41,6 +41,18 @@ record LayoutSettings(
         this(kerning, substitutions, marks, TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
     }
 
+    LayoutSettings with(Kerning kerning) {
+        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+    }
+
+    LayoutSettings with(Substitutions substitutions) {
+        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+    }
+
+    LayoutSettings withScript(String script, String language) {
+        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+    }
+
     LayoutSettings withLetterSpacing(double letterSpacing) {
         return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
     }

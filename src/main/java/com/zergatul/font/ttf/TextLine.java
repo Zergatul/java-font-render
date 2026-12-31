@@ -249,6 +249,11 @@ public final class TextLine {
             return hinted().isPresent() ? hinted().get().bounds() : outline.bounds();
         }
 
+        /** Returns a box around all pixels that a rasterizer draws without colors, in the same units. */
+        Optional<OutlineBounds> drawnBounds(Rasterizer rasterizer) {
+            return hinted().isPresent() ? rasterizer.hintedBounds(hinted().get()) : outline.bounds();
+        }
+
         /** Returns the pixels per unit of the outline that is drawn without colors. A hinted one is in pixels. */
         double outlineScale() {
             return hinted().isPresent() ? 1 : font().scale();
@@ -938,7 +943,8 @@ public final class TextLine {
     /**
      * {@return the width in pixels for layout, which is the distance from the start of the line to where text after it
      * would start} This is the sum of all advance widths, kerning, other adjustments and letter spacing, not rounded.
-     * Combining marks that are attached to letters take up no space.
+     * Combining marks that are attached to letters take up no space. Everything but the letter spacing is in whole
+     * pixels for fonts that are {@linkplain TextOptions#withHinting hinted}.
      *
      * <p>It does not depend on where the line is placed. Glyphs can extend beyond it on both sides, see
      * {@link PlacedTextLine#bounds()}. Extreme adjustments can make it negative.
@@ -949,7 +955,8 @@ public final class TextLine {
 
     /**
      * Places the line on a canvas with y pointing down. Glyphs are drawn at the nearest positions that
-     * {@link TextOptions#withSubpixelSteps} allows, and always at a whole-pixel baseline.
+     * {@link TextOptions#withSubpixelSteps} allows, or at whole pixels if their font is hinted, and always at a
+     * whole-pixel baseline.
      *
      * @param x         horizontal position of the start of the line in pixels, not necessarily whole
      * @param baselineY vertical position of the baseline in pixels, not necessarily whole
@@ -1012,7 +1019,7 @@ public final class TextLine {
      */
     public void drawDeferred(double x, double baselineY, Consumer<DeferredGlyph> target) throws FontFormatException {
         Objects.requireNonNull(target, "target"); // also for a line without glyphs
-        drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), new GlyphColors(0),
+        drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), rendering.colors(),
                 (glyph, layers) -> target.accept(new DeferredGlyph(glyph, layers)));
     }
 

@@ -90,6 +90,46 @@ class LayoutCacheTest {
         assertEquals(0, tiny.plans().size());
     }
 
+    @Test
+    void keepsHintedGlyphsOnlyIfTheyAreNeeded() throws FontFormatException {
+        FontFace face = face(FontData.styled('e'));
+        FontFace other = face(FontData.styled('h'));
+        TextOptions hinted = OPTIONS.withHinting(Hinting.ANTIALIASED).withFallback(List.of(other));
+        ScaledFont font = new ScaledFont(face, 20);
+        font.layout("ab", OPTIONS, cache);
+        assertEquals(0, cache.hints().faceCount());
+
+        TextLine first = font.layout("aba", hinted, cache);
+        TextLine second = font.layout("ba", hinted.withHinting(Hinting.MONOCHROME), cache); // the same outlines
+        assertSame(first.glyphs().getFirst().hinted().orElseThrow(), second.glyphs().getLast().hinted().orElseThrow());
+        assertEquals(List.of(1, 1, 2), counts(cache));
+        new ScaledFont(face, 21).layout("ah", hinted, cache); // "h" comes from the other face
+        new ScaledFont(face, 21.5).layout("ah", hinted, cache); // not hinted
+        assertEquals(List.of(2, 3, 4), counts(cache));
+        cache.remove(face);
+        assertEquals(List.of(1, 1, 1), counts(cache));
+        cache.clear();
+        assertEquals(List.of(0, 0, 0), counts(cache));
+
+        LayoutCache tiny = new LayoutCache(8, 1 << 20, 2, 1000);
+        LayoutCache none = new LayoutCache(8, 1 << 20, 0, 0);
+        for (int size = 10; size < 30; size++) {
+            for (LayoutCache each : List.of(cache, tiny, none)) {
+                new ScaledFont(face, size).layout("ab!=| x", hinted, each);
+            }
+            assertTrue(tiny.hints().glyphBytes() <= 1000);
+        }
+        assertEquals(List.of(1, 8), counts(cache).subList(0, 2));
+        assertEquals(List.of(1, 2), counts(tiny).subList(0, 2));
+        assertEquals(List.of(0, 0, 0), counts(none));
+    }
+
+    /** Returns the numbers of faces, sizes and glyphs. */
+    private static List<Integer> counts(LayoutCache cache) {
+        HintCache hints = cache.hints();
+        return List.of(hints.faceCount(), hints.sizeCount(), hints.glyphCount());
+    }
+
     private static FontFace face(byte[] data) throws FontFormatException {
         return FontFile.parse(data).face(0);
     }

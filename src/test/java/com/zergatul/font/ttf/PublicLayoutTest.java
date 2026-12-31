@@ -65,6 +65,9 @@ class PublicLayoutTest {
         Substitutions disabled = TextOptions.DEFAULT.withLigatures(false).settings().substitutions();
         assertEquals(Substitutions.STANDARD.withoutOptionalLigatures(), disabled);
         assertNotEquals(Substitutions.NONE, disabled);
+        // Other choices do not bring back the internal one without required substitutions.
+        assertEquals(disabled, TextOptions.DEFAULT.withSmallCaps(SmallCaps.ALL).withLigatures(false)
+                .withSmallCaps(SmallCaps.NONE).settings().substitutions());
     }
 
     private static FontFace face(byte[] data) throws FontFormatException {

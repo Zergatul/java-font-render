@@ -1,8 +1,6 @@
 package com.zergatul.font.ttf;
 
 import com.zergatul.font.ttf.RandomFont.ContextPart;
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;

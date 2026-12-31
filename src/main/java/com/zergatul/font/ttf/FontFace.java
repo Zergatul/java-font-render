@@ -293,6 +293,14 @@ public final class FontFace {
     }
 
     /**
+     * {@return the number of palettes to choose from with {@link TextOptions#withPalette}, or 0 if the font has no
+     * color glyphs that can be drawn} The first one is the default, and most fonts have no other.
+     */
+    public int paletteCount() {
+        return hasColorGlyphs() ? cpal.orElseThrow().paletteCount() : 0;
+    }
+
+    /**
      * Returns the axes and named instances of a variable font, or empty if the font is not variable or has no usable
      * {@code fvar} table. The face itself always uses the default instance, see {@link #instance(VariationSettings)}
      * for others.

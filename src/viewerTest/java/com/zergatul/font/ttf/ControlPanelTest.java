@@ -1,7 +1,5 @@
 package com.zergatul.font.ttf;
 
-import com.zergatul.font.ttf.Substitutions.FigureSpacing;
-import com.zergatul.font.ttf.Substitutions.FigureStyle;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.AbstractButton;
