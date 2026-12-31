@@ -91,6 +91,18 @@ class LayoutCacheTest {
     }
 
     @Test
+    void explicitPlanAndOutlineLimitsDoNotAddAHintCacheBudget() throws FontFormatException {
+        FontFace face = face(FontData.styled('e'));
+        ScaledFont font = new ScaledFont(face, 20);
+        TextOptions options = OPTIONS.withHinting(Hinting.MONOCHROME);
+        for (LayoutCache limited : List.of(new LayoutCache(0, 0), new LayoutCache(1, 2048))) {
+            TextLine line = font.layout("a", options, limited);
+            assertTrue(line.glyphs().getFirst().hinted().isPresent());
+            assertEquals(List.of(0, 0, 0), counts(limited));
+        }
+    }
+
+    @Test
     void keepsHintedGlyphsOnlyIfTheyAreNeeded() throws FontFormatException {
         FontFace face = face(FontData.styled('e'));
         FontFace other = face(FontData.styled('h'));

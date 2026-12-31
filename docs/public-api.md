@@ -209,7 +209,7 @@ If all fonts are loaded and none needs settings, `withFallback(List.of(emoji, sy
 
 ## Hinting, features and colors
 
-Everything here is optional and off by default. Each method of `TextOptions` replaces only its own choice, so the order does not matter.
+Hinting and small capitals are off by default. The library uses the font's default digits and first palette. You can combine these settings in any order.
 
 ```java
 TextOptions counter = TextOptions.DEFAULT
@@ -238,12 +238,13 @@ static List<ColorImage> palettes(FontFace emoji, String text) throws FontFormatE
 }
 ```
 
-- **Hinting** changes advance widths, so it belongs to the layout. Glyphs, kerning and the baseline are at whole pixels, whatever `withSubpixelSteps` selects. Letter spacing keeps its fraction on average. `MONOCHROME` fills pixels completely or not at all. The library uses the TrueType instructions of the font and has no automatic hinting.
-- **What cannot be hinted** is drawn as usual: fonts with CFF outlines, variable fonts at other than their default settings, and sizes that are not a whole number of pixels per em up to 8191. A single glyph whose instructions fail keeps its shape. Color layers are never hinted. All of these are still antialiased with `MONOCHROME`, unless you also select `withSamples(1)`. There is no error, and the API does not report which glyphs were hinted.
-- **Bounds** include every pixel of `MONOCHROME`, also those that drop-out control fills outside of the outline, or for a line without any area. They are calculated from the outline and not from its pixels, so they can be up to a pixel larger on some sides.
+- **Hinting** uses the font's TrueType instructions and can change advance widths. Hinted runs use whole-pixel positions and kerning regardless of `withSubpixelSteps`. Letter spacing keeps its fraction on average. `ANTIALIASED` smooths the adjusted outlines. `MONOCHROME` gives each hinted pixel either full or zero coverage.
+- **Fallback.** Hinting requires TrueType outlines at the default variation settings and a whole number of pixels per em from 1 to 8191. Unsupported runs, glyphs whose instructions fail and color layers use the regular rasterizer. To disable antialiasing for these too, combine `withHinting(Hinting.MONOCHROME)` with `withSamples(1)`. The API does not report which glyphs were hinted.
+- **Bounds** include pixels that monochrome drop-out control can fill outside the outline, even for a stroke with zero area. Measuring requires no rasterization, so the box may include some empty pixels.
+- **Caching.** `new LayoutCache()` reuses hinting results across lines. The two-argument constructor caches only plans and outlines. Use the four-argument constructor to set limits for all three caches.
 - **Digits and small capitals** come from the font. If it does not have the feature, nothing changes, and small capitals are never made up. The widths of tabular digits are not checked.
 - **Script and language** apply to the whole text and all fonts of the line. They select among the features that the library supports, but do not add complex shaping. A font without the script uses its features for any script, and one without the language the default ones of the script.
-- **Letter spacing** still turns off standard ligatures, together with any other choice. What the font requires always applies, also with `withLigatures(false)`.
+- **Letter spacing.** Nonzero spacing suppresses standard ligatures and preserves the other selected features. Required substitutions still apply, even with `withLigatures(false)`.
 - **Palettes** belong to one face, because their indices mean nothing in another font. An index that does not exist causes an `IllegalArgumentException`, while every face accepts 0. Lines with other palettes share all of their masks, since only `DeferredLayer.color` differs.
 
 `RenderingOptionsTest` covers these options and their combinations, also with a padded image to find clipped pixels.
@@ -605,7 +606,7 @@ public final class SegmentedText {
 }
 public final class LayoutCache { // for one thread at a time
     public LayoutCache();
-    public LayoutCache(int maxPlans, long maxOutlineBytes); // default limits for hinting
+    public LayoutCache(int maxPlans, long maxOutlineBytes); // only plans and outlines
     public LayoutCache(int maxPlans, long maxOutlineBytes, int maxHintedSizes, long maxHintedBytes);
     public void remove(FontFace face);
     public void clear();

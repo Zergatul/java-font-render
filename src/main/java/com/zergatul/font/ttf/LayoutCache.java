@@ -46,12 +46,12 @@ public final class LayoutCache {
      * change in later versions.
      */
     public LayoutCache() {
-        this(DEFAULT_PLANS, DEFAULT_OUTLINE_BYTES);
+        this(DEFAULT_PLANS, DEFAULT_OUTLINE_BYTES, DEFAULT_HINTED_SIZES, DEFAULT_HINTED_BYTES);
     }
 
     /**
-     * Creates an empty cache with other limits for plans and outlines, and the default ones for hinting. With 0, nothing
-     * of this kind is kept between layouts.
+     * Caches only plans and outlines. A limit of 0 disables that part of the cache. To also keep hinting results
+     * between layouts, use {@link #LayoutCache()} or {@link #LayoutCache(int, long, int, long)}.
      *
      * @param maxPlans        largest number of plans. Allow one for every face and combination of options that is in
      *                        regular use. The size of a plan depends on the font.
@@ -60,7 +60,7 @@ public final class LayoutCache {
      * @throws IllegalArgumentException if a limit is negative
      */
     public LayoutCache(int maxPlans, long maxOutlineBytes) {
-        this(maxPlans, maxOutlineBytes, DEFAULT_HINTED_SIZES, DEFAULT_HINTED_BYTES);
+        this(maxPlans, maxOutlineBytes, 0, 0);
     }
 
     /**

@@ -180,7 +180,7 @@ public final class ScaledFont {
      *                                  or if a glyph is malformed
      */
     public TextLine layout(SegmentedText text, TextOptions options) throws FontFormatException {
-        return layout(text, options, new LayoutPlanCache(0), Optional.empty(), new HintCache(0, 0));
+        return layout(text, options, Optional.empty());
     }
 
     /**
@@ -198,15 +198,18 @@ public final class ScaledFont {
      *                                  or if a glyph is malformed
      */
     public TextLine layout(SegmentedText text, TextOptions options, LayoutCache cache) throws FontFormatException {
-        return layout(text, options, cache.plans(), Optional.of(cache.outlines()), cache.hints());
+        return layout(text, options, Optional.of(cache));
     }
 
-    private TextLine layout(
-            SegmentedText text, TextOptions options, LayoutPlanCache plans, Optional<OutlineCache> outlines,
-            HintCache hints) throws FontFormatException {
+    private TextLine layout(SegmentedText text, TextOptions options, Optional<LayoutCache> cache)
+            throws FontFormatException {
+        LayoutPlanCache plans = cache.map(LayoutCache::plans).orElseGet(() -> new LayoutPlanCache(0));
         TextLine line = TextLine.layOut(this, options.fallback(), text, options.settings(), PairAdjustment.NO_TRACE,
-                plans, outlines);
-        return (options.hinting() == Hinting.NONE ? line : line.hinted(hints)).with(options.rendering());
+                plans, cache.map(LayoutCache::outlines));
+        if (options.hinting() != Hinting.NONE) {
+            line = line.hinted(cache.map(LayoutCache::hints).orElseGet(() -> new HintCache(0, 0)));
+        }
+        return line.with(options.rendering());
     }
 
     /** Returns the number of pixels per font unit. */
