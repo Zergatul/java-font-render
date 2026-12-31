@@ -369,7 +369,7 @@ class GlyphCacheTest {
         assertEquals(0, FontFace.Key.class.getDeclaredFields().length);
         assertEquals(List.of(FontFace.Key.class, NormalizedCoordinates.class, int.class, double.class, double.class,
                         double.class, Object.class),
-                Arrays.stream(GlyphKey.class.getRecordComponents()).map(component -> component.getType()).toList());
+                Arrays.stream(GlyphKey.class.getDeclaredFields()).map(field -> field.getType()).toList());
         assertEquals(new ReferenceSupersamplingRasterizer(3), new ReferenceSupersamplingRasterizer(3).cacheKey());
     }
 

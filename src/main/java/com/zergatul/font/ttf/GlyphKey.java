@@ -8,28 +8,29 @@ import java.util.Objects;
  *
  * <p>A key does not refer to the font, so a cache does not keep the font in memory. It only has an object that stands
  * for the face, which is the same for all of its instances and sizes. Reading a font again results in another one.
- *
- * @param face        stands for the face, see {@link FontFace#key()}
- * @param coordinates position in the design space, equal for all instances of the face with the same one
- * @param glyphId     glyph that provides the outline, after all substitutions. For a color layer, this is the glyph of
- *                    the layer, which has the same mask when it is drawn on its own.
- * @param scale       pixels per font unit
- * @param fractionX   resolved position of the glyph origin within its pixel, see {@link GlyphPosition#fractionX()}
- * @param fractionY   the same for the baseline
- * @param rasterizer  configuration of the rasterizer, see {@link Rasterizer#cacheKey()}, and for a hinted glyph
- *                    {@link Rasterizer#hintedCacheKey()}
  */
-record GlyphKey(
-        FontFace.Key face, NormalizedCoordinates coordinates, int glyphId, double scale, double fractionX,
-        double fractionY, Object rasterizer) {
+final class GlyphKey {
 
-    GlyphKey {
-        Objects.requireNonNull(face, "face");
-        Objects.requireNonNull(coordinates, "coordinates");
-        Objects.requireNonNull(rasterizer, "rasterizer");
-        // Records distinguish both zeros, although they are the same position.
-        fractionX += 0.0;
-        fractionY += 0.0;
+    private final FontFace.Key face;
+    private final NormalizedCoordinates coordinates;
+    private final int glyphId;
+    private final double scale;
+    private final double fractionX;
+    private final double fractionY;
+    private final Object rasterizer;
+
+    /** The accessors describe the parameters. */
+    GlyphKey(
+            FontFace.Key face, NormalizedCoordinates coordinates, int glyphId, double scale, double fractionX,
+            double fractionY, Object rasterizer) {
+        this.face = Objects.requireNonNull(face, "face");
+        this.coordinates = Objects.requireNonNull(coordinates, "coordinates");
+        this.glyphId = glyphId;
+        this.scale = scale;
+        // Comparing distinguishes both zeros, although they are the same position.
+        this.fractionX = fractionX + 0.0;
+        this.fractionY = fractionY + 0.0;
+        this.rasterizer = Objects.requireNonNull(rasterizer, "rasterizer");
     }
 
     /**
@@ -53,5 +54,75 @@ record GlyphKey(
     static GlyphKey ofHinted(FontInstance instance, int glyphId, double scale, Rasterizer rasterizer) {
         return new GlyphKey(
                 instance.face().key(), instance.coordinates(), glyphId, scale, 0, 0, rasterizer.hintedCacheKey());
+    }
+
+    /** Returns the object that stands for the face, see {@link FontFace#key()}. */
+    FontFace.Key face() {
+        return face;
+    }
+
+    /** Returns the position in the design space, equal for all instances of the face with the same one. */
+    NormalizedCoordinates coordinates() {
+        return coordinates;
+    }
+
+    /**
+     * Returns the glyph that provides the outline, after all substitutions. For a color layer, this is the glyph of the
+     * layer, which has the same mask when it is drawn on its own.
+     */
+    int glyphId() {
+        return glyphId;
+    }
+
+    /** Returns the pixels per font unit. */
+    double scale() {
+        return scale;
+    }
+
+    /** Returns the resolved position of the glyph origin within its pixel, see {@link GlyphPosition#fractionX()}. */
+    double fractionX() {
+        return fractionX;
+    }
+
+    /** Returns the same as {@link #fractionX()} for the baseline. */
+    double fractionY() {
+        return fractionY;
+    }
+
+    /**
+     * Returns the configuration of the rasterizer, see {@link Rasterizer#cacheKey()}, and for a hinted glyph
+     * {@link Rasterizer#hintedCacheKey()}.
+     */
+    Object rasterizer() {
+        return rasterizer;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof GlyphKey that
+                && glyphId == that.glyphId
+                && Double.compare(scale, that.scale) == 0
+                && Double.compare(fractionX, that.fractionX) == 0
+                && Double.compare(fractionY, that.fractionY) == 0
+                && face.equals(that.face)
+                && coordinates.equals(that.coordinates)
+                && rasterizer.equals(that.rasterizer);
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = face.hashCode();
+        hash = 31 * hash + coordinates.hashCode();
+        hash = 31 * hash + glyphId;
+        hash = 31 * hash + Double.hashCode(scale);
+        hash = 31 * hash + Double.hashCode(fractionX);
+        hash = 31 * hash + Double.hashCode(fractionY);
+        return 31 * hash + rasterizer.hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return "GlyphKey[face=" + face + ", coordinates=" + coordinates + ", glyphId=" + glyphId + ", scale=" + scale
+                + ", fractionX=" + fractionX + ", fractionY=" + fractionY + ", rasterizer=" + rasterizer + "]";
     }
 }
