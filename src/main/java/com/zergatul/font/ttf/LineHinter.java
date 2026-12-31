@@ -77,7 +77,7 @@ final class LineHinter {
             }
         }
         return new TextLine(line.font(), line.kerning(), List.copyOf(runs), List.copyOf(glyphs),
-                x + LetterSpacing.total(glyphs));
+                x + LetterSpacing.total(glyphs), line.rendering());
     }
 
     private HintCache.Attempt<HintedSize> prepare(ScaledFont font) {

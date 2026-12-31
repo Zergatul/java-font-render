@@ -6,14 +6,16 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
+import java.util.function.IntUnaryOperator;
 
 /**
- * A line of text at a certain place on the canvas. It can be measured without rendering it. All positions and
- * measurements are in canvas pixels, with y pointing down.
+ * A line of text at a certain place on the canvas, from {@link TextLine#place(double, double)}. It can be measured
+ * without rendering it. All measurements are in canvas pixels, with y pointing down.
  */
-final class PlacedTextLine {
+public final class PlacedTextLine {
 
     /**
      * One glyph on the canvas.
@@ -90,13 +92,13 @@ final class PlacedTextLine {
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
      * If adjustments make the advance width negative, the area is to the left of the start.
      *
-     * <p>The ascender and descender are always those of the primary font, at its default settings. The height
-     * of the area therefore does not depend on the text, and taller glyphs from other fonts can extend beyond it.
+     * <p>The ascender and descender are always those of the primary font. The height of the area therefore does
+     * not depend on the text, and taller glyphs from other fonts can extend beyond it.
      *
      * <p>The area is based on the requested position, so rounding of glyph origins does not affect it. It has zero
      * width but the usual height if the text is empty.
      */
-    PixelBounds logicalBounds() {
+    public PixelBounds logicalBounds() {
         var metrics = line.font().lineMetrics();
         double end = x + line.advanceWidth();
         return new PixelBounds(
@@ -124,15 +126,20 @@ final class PlacedTextLine {
     }
 
     /**
-     * Calculates the same as {@link #inkBounds()} for the line in color. Layers can extend beyond the outline of their
-     * glyph, or be the only thing that it draws. Their colors do not matter, so transparent layers count as well.
+     * Calculates the smallest box around everything that the glyphs draw, whether they have colors of their own or not.
+     * The result is empty if there is nothing to draw, as in a blank line.
      *
-     * <p>This reads the layers of every different glyph once. If it succeeds, none of them is malformed.
+     * <p>These bounds describe unrounded geometry. Antialiasing extends it to whole pixels. The colors do not matter,
+     * so transparent layers of color glyphs count as well.
      *
-     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * <p>If this succeeds, none of the color glyphs is malformed.
+     *
+     * @throws FontFormatException      if a color glyph is malformed or too complex
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
-    Optional<PixelBounds> colorInkBounds() throws FontFormatException {
+    public Optional<PixelBounds> colorInkBounds() throws FontFormatException {
+        // Layers can extend beyond the outline of their glyph, or be the only thing that it draws. The layers of every
+        // different glyph are read once.
         PixelBounds ink = null;
         Map<ColorGlyph, Optional<OutlineBounds>> known = new IdentityHashMap<>();
         for (PlacedGlyph placed : glyphs) {
@@ -146,6 +153,52 @@ final class PlacedTextLine {
                     glyph.isColored() ? placed.glyph().font().scale() : placed.glyph().outlineScale());
         }
         return Optional.ofNullable(ink);
+    }
+
+    /**
+     * Calculates the smallest box around both the {@linkplain #logicalBounds() area for layout} and
+     * {@linkplain #colorInkBounds() everything that is drawn}. Extended to whole pixels, this is suitable for a
+     * background or an image that does not cut off any overhangs.
+     *
+     * @throws FontFormatException      if a color glyph is malformed or too complex
+     * @throws IllegalArgumentException if the scaled bounds overflow
+     */
+    public PixelBounds bounds() throws FontFormatException {
+        PixelBounds logical = logicalBounds();
+        return colorInkBounds().map(logical::union).orElse(logical);
+    }
+
+    /**
+     * Draws the line in a single color over the current pixels of an image, see
+     * {@link #drawTo(ColorImage, IntUnaryOperator)}.
+     *
+     * @param argb color of the text as {@code 0xAARRGGBB}, not multiplied by alpha
+     * @throws FontFormatException      if a color glyph is malformed or too complex
+     * @throws IllegalArgumentException if a glyph is larger than 8192 pixels on either axis
+     */
+    public void drawTo(ColorImage image, int argb) throws FontFormatException {
+        drawTo(image, _ -> argb);
+    }
+
+    /**
+     * Draws the line over the current pixels of an image, with a color for each segment. Parts outside of the image are
+     * ignored.
+     *
+     * <p>Glyphs are drawn one after the other in the order of the text. If one of them fails, everything before
+     * it is already in the image. Call {@link #bounds()} first to find malformed color glyphs in advance.
+     *
+     * @param colorOfSegment receives the index of a segment in {@link SegmentedText#segments()}, which is always 0 for
+     *                       a single string, and returns its color as {@code 0xAARRGGBB}, not multiplied by alpha. It
+     *                       can be called any number of times, and has no effect on glyphs with colors of their own.
+     * @throws FontFormatException      if a color glyph is malformed or too complex
+     * @throws IllegalArgumentException if a glyph is larger than 8192 pixels on either axis
+     */
+    public void drawTo(ColorImage image, IntUnaryOperator colorOfSegment) throws FontFormatException {
+        Objects.requireNonNull(image, "image"); // also for a line without glyphs
+        Objects.requireNonNull(colorOfSegment, "colorOfSegment");
+        draw(line.rendering().rasterizer(), new GlyphColors(0), (glyph, layer) -> image.draw(
+                layer.placed(), layer.layer().usesForeground()
+                        ? colorOfSegment.applyAsInt(glyph.glyph().segmentIndex()) : layer.color()));
     }
 
     /** Extends the ink of the line, which is null if there is none yet, by the shape of a glyph. */

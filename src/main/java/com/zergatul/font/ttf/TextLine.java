@@ -13,39 +13,42 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * A single line of text laid out from left to right, not yet placed on a canvas.
+ * A single line of text laid out from left to right, not yet placed on a canvas. {@link ScaledFont#layout(String)}
+ * creates it.
  *
- * <p>Every character becomes one glyph at first, in the order of the text. A variation selector after it can only
- * change which glyph this is, see {@link ResolvedGlyph}. If {@link Substitutions} are enabled, the font can then
- * replace glyphs, combine several of them into a ligature, or expand one into several. Each glyph starts where the
- * advance width of the previous one ends, moved by kerning if it is enabled. The features selected with
- * {@link Substitutions} can also position glyphs, whether they replace any or not. There is no complete shaping or
- * bidirectional reordering, so scripts that need them are not displayed properly. Combining marks and invisible format
- * characters are treated like any others. They also separate the glyphs around them for substitutions and kerning,
- * except where a lookup of the font skips them.
- *
- * <p>If {@link MarkPositioning} is enabled, combining marks are attached to the glyph or the component of a ligature
- * that they belong to, or also to each other, and do not take up any space. The text is never normalized, so a letter
- * and its accent stay two characters with a glyph each, even if the font also has a single one for both.
- *
- * <p>Characters that the primary font does not have can come from other fonts, see {@link FontFallback}. These have the
- * same size in pixels per em and share the baseline, while the {@linkplain ScaledFont#instance() instance} of each
- * variable font is selected on its own. It affects outlines, advances, kerning, marks and other positions, but neither
- * the choice of fonts and glyphs nor the line metrics. Consecutive glyphs of the same font form a {@link Run}. Every
- * run is substituted and kerned on its own, so there are neither ligatures nor kerning between different fonts. A mark
- * is not attached to a glyph of another font either. {@link FallbackStrategy#COMBINING_SEQUENCE} avoids this if
- * possible.
- *
- * <p>A text can also consist of several segments, see {@link SegmentedText}. They share the line with its fonts, runs,
- * kerning and positions, and only substitutions are limited to one segment at a time.
- *
- * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
- * rounding errors nor positioning on the pixel grid accumulate along it. {@link LetterSpacing} is in pixels instead,
- * and added to the scaled positions.
- *
- * <p>A line is not hinted at first. {@link #hinted} returns one with hinted glyphs at whole pixels.
+ * <p>For an image of the line alone, call {@link #toImage}. To measure it or to draw it together with others, use
+ * {@link #place} first. A line is immutable, and can be placed and drawn any number of times.
  */
-final class TextLine {
+public final class TextLine {
+
+    // Every character becomes one glyph at first, in the order of the text. A variation selector after it can only
+    // change which glyph this is, see ResolvedGlyph. If Substitutions are enabled, the font can then replace glyphs,
+    // combine several of them into a ligature, or expand one into several. Each glyph starts where the advance width of
+    // the previous one ends, moved by kerning if it is enabled. The features selected with Substitutions can also
+    // position glyphs, whether they replace any or not. There is no complete shaping or bidirectional reordering, so
+    // scripts that need them are not displayed properly. Combining marks and invisible format characters are treated
+    // like any others. They also separate the glyphs around them for substitutions and kerning, except where a lookup
+    // of the font skips them.
+    //
+    // If MarkPositioning is enabled, combining marks are attached to the glyph or the component of a ligature that they
+    // belong to, or also to each other, and do not take up any space. The text is never normalized, so a letter and its
+    // accent stay two characters with a glyph each, even if the font also has a single one for both.
+    //
+    // Characters that the primary font does not have can come from other fonts, see FontFallback. These have the same
+    // size in pixels per em and share the baseline, while the instance of each variable font is selected on its own. It
+    // affects outlines, advances, kerning, marks and other positions, but neither the choice of fonts and glyphs nor
+    // the line metrics. Consecutive glyphs of the same font form a Run. Every run is substituted and kerned on its own,
+    // so there are neither ligatures nor kerning between different fonts. A mark is not attached to a glyph of another
+    // font either. FallbackStrategy.COMBINING_SEQUENCE avoids this if possible.
+    //
+    // A text can also consist of several segments, see SegmentedText. They share the line with its fonts, runs, kerning
+    // and positions, and only substitutions are limited to one segment at a time.
+    //
+    // Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
+    // rounding errors nor positioning on the pixel grid accumulate along it. LetterSpacing is in pixels instead, and
+    // added to the scaled positions.
+    //
+    // A line is not hinted at first. The method "hinted" returns one with hinted glyphs at whole pixels.
 
     /**
      * Consecutive glyphs of the same font. A line in a single font has one run, or none if it is empty.
@@ -318,6 +321,7 @@ final class TextLine {
     private final List<Run> runs;
     private final List<LineGlyph> glyphs;
     private final double advanceWidth;
+    private final LineRendering rendering;
     private final boolean isHinted;
     // Filled on request, possibly by several threads that draw the same line.
     private final Map<ColorKey, ColorGlyph> colorGlyphs = new ConcurrentHashMap<>();
@@ -326,12 +330,14 @@ final class TextLine {
     private record ColorKey(FontInstance instance, int glyphId, boolean isText) {}
 
     TextLine(
-            ScaledFont font, Kerning kerning, List<Run> runs, List<LineGlyph> glyphs, double advanceWidth) {
+            ScaledFont font, Kerning kerning, List<Run> runs, List<LineGlyph> glyphs, double advanceWidth,
+            LineRendering rendering) {
         this.font = font;
         this.kerning = kerning;
         this.runs = runs;
         this.glyphs = glyphs;
         this.advanceWidth = advanceWidth;
+        this.rendering = rendering;
         isHinted = runs.stream().anyMatch(run -> run.hinting().filter(RunHinting::isHinted).isPresent());
     }
 
@@ -684,7 +690,7 @@ final class TextLine {
         if (!Double.isFinite(width)) {
             throw new IllegalArgumentException("Cannot represent the width of the line");
         }
-        return new TextLine(font, primary.kerning(), List.of(runs), spaced, width);
+        return new TextLine(font, primary.kerning(), List.of(runs), spaced, width, LineRendering.DEFAULT);
     }
 
     /** Converts the indices of a run to those of the line. */
@@ -828,6 +834,17 @@ final class TextLine {
         return new LineHinter(this, cache).hint();
     }
 
+    /** Returns the same line, but the methods without a positioning and a rasterizer use these ones. */
+    TextLine with(LineRendering rendering) {
+        return rendering.equals(this.rendering) ? this
+                : new TextLine(font, kerning, runs, glyphs, advanceWidth, rendering);
+    }
+
+    /** Returns what {@link #place(double, double)} and {@link #toImage} use. A {@link #hinted} line has the same. */
+    LineRendering rendering() {
+        return rendering;
+    }
+
     /** Tells whether at least one run is hinted, so that all runs share a baseline at a whole pixel. */
     boolean isHinted() {
         return isHinted;
@@ -878,8 +895,8 @@ final class TextLine {
         return resolve(original, x, drawnBaseline(baselineY), positioning);
     }
 
-    /** Returns the primary font. Glyphs can come from others, see {@link LineGlyph#font()}. */
-    ScaledFont font() {
+    /** Returns the primary font, which the line was created with. Glyphs can also come from fallback fonts. */
+    public ScaledFont font() {
         return font;
     }
 
@@ -914,17 +931,51 @@ final class TextLine {
     }
 
     /**
-     * Returns the sum of all advance widths and their adjustments in pixels, except for those of marks without a width.
-     * It includes the {@linkplain LetterSpacing letter spacing}, of which there is none before the first and after the
-     * last character. It does not depend on where the line is placed. Glyphs can extend beyond it on both sides.
-     * Extreme adjustments can make it negative.
+     * Returns the width in pixels for layout, which is the distance from the start of the line to where text after it
+     * would start. This is the sum of all advance widths, kerning, other adjustments and letter spacing, not rounded.
+     * Combining marks that are attached to letters take up no space.
+     *
+     * <p>It does not depend on where the line is placed. Glyphs can extend beyond it on both sides, see
+     * {@link PlacedTextLine#bounds()}. Extreme adjustments can make it negative.
      */
-    double advanceWidth() {
+    public double advanceWidth() {
         return advanceWidth;
     }
 
     /**
-     * Places the line on a canvas. The same line can be placed any number of times.
+     * Places the line on a canvas with y pointing down. Glyphs are drawn at the nearest positions that
+     * {@link TextOptions#withSubpixelSteps} allows, and always at a whole-pixel baseline.
+     *
+     * @param x         horizontal position of the start of the line in pixels, not necessarily whole
+     * @param baselineY vertical position of the baseline in pixels, not necessarily whole
+     * @throws IllegalArgumentException if the start of the line or any glyph is more than 2<sup>30</sup> pixels away
+     *                                  from 0 on either axis
+     */
+    public PlacedTextLine place(double x, double baselineY) {
+        return place(x, baselineY, rendering.positioning());
+    }
+
+    /**
+     * Draws the line into a new transparent image, with the start of the text at x = 0 and its baseline at y = 0. The
+     * image covers {@link PlacedTextLine#bounds()} extended to whole pixels, so nothing is cut off.
+     *
+     * <p>An empty line has an image without width, but with the height of a line. Spaces give a transparent image.
+     *
+     * @param argb color of the text as {@code 0xAARRGGBB}, so an opaque one needs {@code 0xFF} in the highest byte.
+     *             Glyphs with colors of their own keep them.
+     * @throws FontFormatException      if a color glyph is malformed or too complex
+     * @throws IllegalArgumentException if a glyph is larger than 8192 pixels on either axis, or if the image would have
+     *                                  more than 2<sup>26</sup> pixels
+     */
+    public ColorImage toImage(int argb) throws FontFormatException {
+        PlacedTextLine placed = place(0, 0);
+        ColorImage image = ColorImage.covering(placed.bounds());
+        placed.drawTo(image, argb);
+        return image;
+    }
+
+    /**
+     * Places the line on a canvas with another positioning than {@link #place(double, double)}.
      *
      * @param x         horizontal position of the start of the line in pixels, not necessarily whole
      * @param baselineY vertical position of the baseline in pixels, pointing down and not necessarily whole

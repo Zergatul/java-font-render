@@ -4,15 +4,21 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * An instance of a face at a certain size. Measurements are in pixels and never rounded, so they can be added up along
- * a line. They keep the direction they have in the font, with y pointing up from the baseline.
+ * A font at a certain size, for laying out text.
  *
- * <p>Outlines stay in font units and are available from the instance. Pass them to a {@link Rasterizer} together with
- * {@link #scale()}.
+ * {@snippet :
+ * FontFace face = FontFile.open(path).face(0);
+ * ScaledFont font = new ScaledFont(face, 32);
+ * ColorImage image = font.layout("Hello").toImage(0xFF202020);
+ * }
  *
- * <p>Fonts are immutable, and equal if they have the same instance and size.
+ * <p>Measurements are in pixels and never rounded. Fonts are immutable, and equal if they have the same face and size.
  */
-final class ScaledFont {
+public final class ScaledFont {
+
+    // An instance is a position in the design space of the face, which only matters for variable fonts. Measurements
+    // keep the direction they have in the font, with y pointing up from the baseline. Outlines stay in font units and
+    // are available from the instance. Pass them to a Rasterizer together with scale().
 
     /** Horizontal metrics of one glyph in pixels. */
     record ScaledGlyphMetrics(double advanceWidth, double leftSideBearing) {}
@@ -56,8 +62,14 @@ final class ScaledFont {
         this.pixelsPerEm = pixelsPerEm;
     }
 
-    /** Selects the default instance of a face, which is the only one of a font that is not variable. */
-    ScaledFont(FontFace face, double pixelsPerEm) {
+    /**
+     * Selects a size for a face. A variable font has its default settings.
+     *
+     * @param pixelsPerEm size of the em square in pixels, which does not have to be whole. This is the usual font size,
+     *                    while the height of a line and of the letters depends on the font.
+     * @throws IllegalArgumentException if the size is not positive and finite, or too extreme to represent measurements
+     */
+    public ScaledFont(FontFace face, double pixelsPerEm) {
         this(face.defaultInstance(), pixelsPerEm);
     }
 
@@ -65,12 +77,75 @@ final class ScaledFont {
         return instance;
     }
 
-    FontFace face() {
+    /** Returns the face that the font was created with. */
+    public FontFace face() {
         return instance.face();
     }
 
-    double pixelsPerEm() {
+    /** Returns the size of the em square in pixels. */
+    public double pixelsPerEm() {
         return pixelsPerEm;
+    }
+
+    /** Returns the distance in pixels from the baseline up to the top of a line, which is at least 0. */
+    public double ascender() {
+        return lineMetrics().ascender();
+    }
+
+    /**
+     * Returns the position in pixels of the bottom of a line relative to the baseline. It is at most 0, because it is
+     * below the baseline.
+     */
+    public double descender() {
+        return lineMetrics().descender();
+    }
+
+    /**
+     * Returns the distance in pixels between the baselines of consecutive lines. This is the distance from the ascender
+     * to the descender and any gap that the font asks for. Add it to a baseline to get the next one, and keep its
+     * fraction so that rounding errors do not add up.
+     */
+    public double lineHeight() {
+        return lineMetrics().lineHeight();
+    }
+
+    /**
+     * Lays out a line of text with {@link TextOptions#DEFAULT}, see {@link #layout(SegmentedText, TextOptions)}.
+     *
+     * @throws IllegalArgumentException if the text contains a line break, a tab or another control character
+     * @throws FontFormatException      if the font cannot be used for lines, or if a glyph is malformed
+     */
+    public TextLine layout(String text) throws FontFormatException {
+        return layout(text, TextOptions.DEFAULT);
+    }
+
+    /**
+     * Lays out a line of text, see {@link #layout(SegmentedText, TextOptions)}.
+     *
+     * @throws IllegalArgumentException if the text contains a line break, a tab or another control character, or if the
+     *                                  line is too wide to be measured
+     * @throws FontFormatException      if a font cannot be used for lines, or if a glyph is malformed
+     */
+    public TextLine layout(String text, TextOptions options) throws FontFormatException {
+        return layout(SegmentedText.of(text), options);
+    }
+
+    /**
+     * Lays out a text of several segments as one line. Boundaries between segments only prevent ligatures and other
+     * substitutions across them. Kerning applies as if the text was a single string.
+     *
+     * <p>The text can be empty. Characters that no font has appear as the glyph of this font for missing characters.
+     * There is no support for scripts with complex shaping, or for text from right to left.
+     *
+     * @throws IllegalArgumentException if the text contains a control character, such as a tab, or a line or paragraph
+     *                                  separator, or if the line is too wide to be measured. Split the text and replace
+     *                                  such characters first.
+     * @throws FontFormatException      if the text is not empty and the font has no usable advance widths or outlines,
+     *                                  or if a glyph is malformed
+     */
+    public TextLine layout(SegmentedText text, TextOptions options) throws FontFormatException {
+        return TextLine.layOut(this, options.fallback(), text, options.settings(), PairAdjustment.NO_TRACE,
+                new LayoutPlanCache(0), Optional.empty()).with(options.rendering());
     }
 
     /** Returns the number of pixels per font unit. */

@@ -6,21 +6,24 @@ import java.util.Optional;
 import java.util.function.ObjIntConsumer;
 
 /**
- * A single face of a standalone font or a collection, independent of size. All measurements are in font units.
+ * A single face of a font file, such as the bold one of a family. It does not depend on a size. Create a
+ * {@link ScaledFont} to use it for text.
  *
- * <p>{@code head}, {@code maxp} and the tables with outlines are required. Other tables that are missing or malformed
- * only make their own data unavailable. Glyphs are parsed on every request, so a malformed one does not affect the
- * others.
- *
- * <p>Outlines come from {@code glyf}, {@code CFF} or {@code CFF2}. If one of the latter two is malformed or not
- * supported, the face still provides everything else, see {@link #checkOutlines}. An application that can read the
- * outlines in another way can supply them, see {@link #withOutlines}.
- *
- * <p>The face itself uses the default settings of a variable font. {@link #variations} describes the others, and
- * {@link #instance(VariationSettings)} provides outlines, horizontal metrics and positioning at the selected settings,
- * also for lines of text.
+ * <p>Faces come from {@link FontFile#face} and compare by identity. A variable font is used at its default settings.
  */
-final class FontFace {
+public final class FontFace {
+
+    // All measurements are in font units.
+    //
+    // "head", "maxp" and the tables with outlines are required. Other tables that are missing or malformed only make
+    // their own data unavailable. Glyphs are parsed on every request, so a malformed one does not affect the others.
+    //
+    // Outlines come from "glyf", "CFF" or "CFF2". If one of the latter two is malformed or not supported, the face
+    // still provides everything else, see checkOutlines. An application that can read the outlines in another way can
+    // supply them, see withOutlines.
+    //
+    // The face itself uses the default settings of a variable font. The method "variations" describes the others, and
+    // "instance" provides outlines, horizontal metrics and positioning at the selected settings, also for lines.
 
     enum OutlineFormat { TRUETYPE, CFF, CFF2 }
 
@@ -263,7 +266,7 @@ final class FontFace {
     }
 
     /** Returns the preferred full name, or empty if the font has no usable one. */
-    Optional<String> fullName() {
+    public Optional<String> fullName() {
         return fullName;
     }
 

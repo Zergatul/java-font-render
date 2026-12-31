@@ -3,13 +3,19 @@ package com.zergatul.font.ttf;
 import java.util.Arrays;
 
 /**
- * Pixels in color at a place on the canvas, onto which masks can be drawn. It is transparent at first.
+ * Pixels in color at a place on the canvas, onto which lines can be drawn. It is transparent at first.
  *
  * <p>Pixels are {@code 0xAARRGGBB} in sRGB, with components that are not multiplied by alpha. This is the layout
  * of {@code BufferedImage.TYPE_INT_ARGB}. Rows go from top to bottom without padding. Blending is done directly on
  * these values, without converting them to linear light.
+ *
+ * <p>The canvas has y pointing down, and the image can be anywhere on it, also at negative coordinates. For an image of
+ * a line from {@link TextLine#toImage}, the text starts at x = 0 with its baseline at y = 0. To put it somewhere else,
+ * copy the first pixel to {@code (x + left(), baselineY + top())}.
+ *
+ * <p>An image must not be used by several threads at the same time.
  */
-final class ColorImage {
+public final class ColorImage {
 
     /** Largest number of pixels, which take 256 MiB. */
     static final int MAX_PIXELS = 1 << 26;
@@ -43,11 +49,11 @@ final class ColorImage {
     }
 
     /**
-     * Creates a transparent image for an area extended to whole pixels, such as the ink bounds of a line.
+     * Creates a transparent image for an area extended to whole pixels, such as {@link PlacedTextLine#bounds()}.
      *
-     * @throws IllegalArgumentException if the area is too large or too far away
+     * @throws IllegalArgumentException if the area has more than 2<sup>26</sup> pixels or is too far away
      */
-    static ColorImage covering(PixelBounds area) {
+    public static ColorImage covering(PixelBounds area) {
         double left = Math.floor(area.left());
         double top = Math.floor(area.top());
         double width = Math.ceil(area.right()) - left;
@@ -58,24 +64,28 @@ final class ColorImage {
         return new ColorImage((int) left, (int) top, (int) width, (int) height);
     }
 
-    int left() {
+    /** Returns the canvas column of the first pixel. */
+    public int left() {
         return left;
     }
 
-    int top() {
+    /** Returns the canvas row of the first pixel. */
+    public int top() {
         return top;
     }
 
-    int width() {
+    /** Returns the number of columns, which can be 0. */
+    public int width() {
         return width;
     }
 
-    int height() {
+    /** Returns the number of rows, which can be 0. */
+    public int height() {
         return height;
     }
 
-    /** Returns the pixels without copying them. */
-    int[] pixels() {
+    /** Returns the pixels without copying them. Changes of the array and of the image affect each other. */
+    public int[] pixels() {
         return pixels;
     }
 
@@ -89,7 +99,7 @@ final class ColorImage {
     }
 
     /** Replaces all pixels, for example by an opaque background before anything is drawn. */
-    void fill(int color) {
+    public void fill(int color) {
         Arrays.fill(pixels, color);
     }
 

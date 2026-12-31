@@ -9,16 +9,15 @@ import java.util.regex.Pattern;
 /**
  * Text of a line that consists of consecutive segments, for example to give each of them its own color. The line is
  * laid out as a whole, but no ligature combines characters of different segments, so that every glyph belongs to
- * exactly one of them, see {@link TextLine.LineGlyph#segmentIndex()}.
+ * exactly one of them.
  *
  * <p>This only has the positions of the boundaries. What a segment stands for is up to the application, and a boundary
  * has the same effect whether the segments next to it look different or not. It is not possible within characters that
  * belong together, see {@link #SegmentedText(List)}.
  *
- * <p>All indices of a layout are those of the {@linkplain #text() joined text}. Subtract the {@link #start} of a
- * segment to get those in the segment. Instances do not change and compare by their segments.
+ * <p>Instances do not change and compare by their segments.
  */
-final class SegmentedText {
+public final class SegmentedText {
 
     /** An extended grapheme cluster of Unicode, as far as this Java version knows its characters. */
     static final Pattern GRAPHEME = Pattern.compile("\\X");
@@ -39,7 +38,7 @@ final class SegmentedText {
      * @throws IllegalArgumentException if a boundary is within characters that belong together. The message has its
      *                                  index in the joined text.
      */
-    SegmentedText(List<String> segments) {
+    public SegmentedText(List<String> segments) {
         this.segments = List.copyOf(segments);
         text = this.segments.size() == 1 ? this.segments.getFirst() : String.join("", this.segments);
         starts = new int[this.segments.size()];
@@ -54,7 +53,7 @@ final class SegmentedText {
     }
 
     /** Creates a text with a single segment, which is laid out like the string alone. */
-    static SegmentedText of(String text) {
+    public static SegmentedText of(String text) {
         return new SegmentedText(List.of(text));
     }
 
@@ -94,17 +93,21 @@ final class SegmentedText {
     }
 
     /** Returns the segments in the order of the text. The list is unmodifiable. */
-    List<String> segments() {
+    public List<String> segments() {
         return segments;
     }
 
     /** Returns all segments together, which is the text that is laid out. */
-    String text() {
+    public String text() {
         return text;
     }
 
-    /** Returns the index of the first UTF-16 code unit of a segment in the text. */
-    int start(int segmentIndex) {
+    /**
+     * Returns the index of the first UTF-16 code unit of a segment in the {@linkplain #text() joined text}.
+     *
+     * @throws IndexOutOfBoundsException if there is no such segment
+     */
+    public int start(int segmentIndex) {
         return starts[segmentIndex];
     }
 

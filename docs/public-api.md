@@ -1,21 +1,21 @@
-# Public API proposal
+# Public API
 
-**Draft for review.** The examples use a proposed Java API. At `e46b249` the library types are package-private. The [README](../README.md) describes that implementation.
+**The API for bitmaps is available**, with everything up to stage 75 of the [plan](#stages). This includes fonts, options, explicit fallback, layout of single lines, segments and images. What only deferred rendering needs is still a proposal, and parts marked as **proposed** do not compile yet. The [README](../README.md) describes the internals behind the API.
 
 The same layout should drive a one-line bitmap and a GPU renderer. Both need the advance for alignment, the ink for backgrounds, and the baseline for placement. Only the second needs to see individual masks.
 
 - [From a font file to a bitmap](#from-a-font-file-to-a-bitmap)
 - [Styled text with a glyph atlas](#styled-text-with-a-glyph-atlas)
-- [Proposed API](#proposed-api)
+- [Types and methods](#types-and-methods)
 - [Backing it with the current code](#backing-it-with-the-current-code)
 - [Gaps](#gaps)
-- [Defaults to review](#defaults-to-review)
+- [Defaults](#defaults)
 - [Stages](#stages)
-- [Open decisions](#open-decisions)
+- [Decisions](#decisions)
 
 ## From a font file to a bitmap
 
-**Proposed.** This program writes one line of text to a transparent PNG file.
+This program writes one line of text to a transparent PNG file.
 
 ```java
 import com.zergatul.font.ttf.ColorImage;
@@ -62,7 +62,7 @@ public final class RenderText {
 
 ### Fallback for titles
 
-**Proposed.** Supply the faces in the order to try. For the original HP prefix, the application can load Segoe Print Bold, Segoe UI Symbol and Segoe UI Emoji once and reuse them across titles.
+Supply the faces in the order to try. For the original HP prefix, the application can load Segoe Print Bold, Segoe UI Symbol and Segoe UI Emoji once and reuse them across titles.
 
 ```java
 static ColorImage title(FontFace primary, FontFace symbols, FontFace emoji) throws FontFormatException {
@@ -76,7 +76,7 @@ The options take a snapshot of the ordered list. The primary face sets the line 
 
 ### Several lines
 
-**Proposed.** The library does not wrap or split text. An application can stack lines and draw them into one image. Blank lines keep their height.
+The library does not wrap or split text. An application can stack lines and draw them into one image. Blank lines keep their height.
 
 ```java
 static ColorImage paragraph(ScaledFont font, String text, int color) throws FontFormatException {
@@ -101,7 +101,7 @@ The baseline of the first line is still at y = 0, so the image is placed in the 
 
 ## Styled text with a glyph atlas
 
-This adapter illustrates how CheatUtils could use the API. It measures and draws text whose parts have their own colors, while workers rasterize new glyphs. The application keeps `StylizedText`, the choice of fonts, the worker pool, the atlas and all GPU resources. The library knows nothing about them. To keep the example independent of a graphics API, two small interfaces of the application stand for the GPU.
+**Proposed for stage 76.** This adapter illustrates how CheatUtils could use the API. It measures and draws text whose parts have their own colors, while workers rasterize new glyphs. The application keeps `StylizedText`, the choice of fonts, the worker pool, the atlas and all GPU resources. The library knows nothing about them. To keep the example independent of a graphics API, two small interfaces of the application stand for the GPU.
 
 ```java
 /** Texture with one 8-bit coverage value per texel. Only used on the render thread. */
@@ -358,11 +358,13 @@ To avoid gaps when a text first appears, call `drawDeferred` once in advance wit
 - **Width.** `GlyphFontRenderer` adds the left side bearing to the advance width, but STB already includes it in the position of the bitmap. At equal scales, removing that extra term changes the width by the sum of those bearings before kerning, substitutions and rounding.
 - **Characters.** It handles one `char` at a time without kerning. The new path handles supplementary code points, including many emoji, and applies supported ligatures and mark positioning.
 
-## Proposed API
+## Types and methods
 
 Everything stays in `com.zergatul.font.ttf`. Facades can then use the internals without making them public, and no code has to move. A separate package would need public bridges into this one, which is the leak that we want to avoid. Internal types stay package-private, so users only see those below.
 
 The approach is a hybrid of selective promotion and small facades. Classes are promoted one method at a time, since their other members stay package-private. A public record exposes its components and canonical constructor. A public interface exposes its abstract methods. They are only promoted if nothing in them is internal, and otherwise become final classes or stay behind a facade.
+
+Members marked with 76 are proposed for that stage. Everything else is available.
 
 ```java
 // Fonts
@@ -384,9 +386,9 @@ public final class ScaledFont {
     public double lineHeight(); // distance between baselines
     public TextLine layout(String text) throws FontFormatException;
     public TextLine layout(String text, TextOptions options) throws FontFormatException;
-    public TextLine layout(String text, TextOptions options, LayoutCache cache) throws FontFormatException;
+    public TextLine layout(String text, TextOptions options, LayoutCache cache) throws FontFormatException; // 76
     public TextLine layout(SegmentedText text, TextOptions options) throws FontFormatException;
-    public TextLine layout(SegmentedText text, TextOptions options, LayoutCache cache) throws FontFormatException;
+    public TextLine layout(SegmentedText text, TextOptions options, LayoutCache cache) throws FontFormatException; // 76
 }
 public class FontFormatException extends IOException {}
 
@@ -407,7 +409,7 @@ public final class SegmentedText {
     public String text();
     public int start(int segmentIndex);
 }
-public final class LayoutCache { // for one thread at a time
+public final class LayoutCache { // 76, for one thread at a time
     public LayoutCache();
     public LayoutCache(int maxPlans, long maxOutlineBytes);
     public void remove(FontFace face);
@@ -418,7 +420,7 @@ public final class TextLine { // immutable
     public double advanceWidth();
     public PlacedTextLine place(double x, double baselineY);
     public ColorImage toImage(int argb) throws FontFormatException;
-    public void drawDeferred(double x, double baselineY, Consumer<DeferredGlyph> target) throws FontFormatException;
+    public void drawDeferred(double x, double baselineY, Consumer<DeferredGlyph> target) throws FontFormatException; // 76
 }
 public final class PlacedTextLine {
     public PixelBounds logicalBounds();
@@ -441,6 +443,8 @@ public final class ColorImage {
     public int[] pixels(); // not a copy
     public void fill(int argb);
 }
+
+// Deferred rendering, all of it 76
 public final class DeferredGlyph {
     public int segmentIndex();
     public int textIndex(); // in SegmentedText.text()
@@ -465,21 +469,21 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 }
 ```
 
-There are 16 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
+There are 10 public types now, and will be 16 after stage 76. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
 - **Threads.** The goal is to share fonts, options, lines, keys and requests across threads. Verify concurrent reads of fonts and lines before promising this. Use a `LayoutCache` and a `ColorImage` on one thread at a time. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback. Only pass the result of `request()` to workers.
-- **Memory.** Library objects require no explicit close. Options retain their fallback faces. Lines and layout caches can retain fonts. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
+- **Memory.** Library objects require no explicit close. Options retain their fallback faces. Lines and layout caches can retain fonts. Lines do not retain the options or fallback fonts that they do not use. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
 - **Errors.** `FontFormatException` means that the font is damaged or not supported. `IllegalArgumentException` means that the text or a value cannot be used.
 
 ### Features for later
 
-The proposed first version includes font collections and explicit fallback. Later steps can add variable instances, lazy fallback and hinting.
+The API includes font collections and explicit fallback. Later steps can add variable instances, lazy fallback and hinting.
 
 **Proposed for later**
 
 ```java
-// Collections already work with the first version.
+// Collections already work.
 FontFile collection = FontFile.open(path);
 for (int i = 0; i < collection.faceCount(); i++) {
     System.out.println(i + ": " + collection.face(i).fullName().orElse("?"));
@@ -506,37 +510,27 @@ The following types and features stay internal. They include all table parsers, 
 
 ## Backing it with the current code
 
-The layout, measurement and deferred drawing of both examples exist. The facades mostly fill in arguments.
+The internals can already do everything that both examples need. The facades mostly fill in arguments. The first group of rows is implemented.
 
-| Proposed | Current |
+| Public | Internal |
 | --- | --- |
 | `FontFile.open(path)`, `parse(data)` | `new FontFile(FontReader.open(path))`, `new FontFile(new FontReader(data.clone()))` |
 | `ScaledFont.ascender()` and others | Delegate to `lineMetrics()` and keep the metrics source internal |
-| `TextOptions` | `LayoutSettings`, `SubpixelPositioning(steps, 1)` and `ReferenceSupersamplingRasterizer(samples)` |
+| `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning and the rasterizer |
+| `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `with(rendering)`. The fallback is `FontFallback.NONE` or `FontFallback.of(faces).with(FallbackStrategy.COMBINING_SEQUENCE)`. |
+| `TextLine.place(x, y)` | `place(x, y, positioning)` with that of the line |
+| `PlacedTextLine.colorInkBounds()` | The same method. `inkBounds()` stays internal for the viewer’s monochrome mode. |
+| **Proposed for stage 76** | |
 | `LayoutCache` | `LayoutPlanCache` and `OutlineCache`, later also `HintCache` |
-| `font.layout(text, options, cache)` | Convert a string to `SegmentedText.of(text)` and call `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, plans, Optional.of(outlines))`. Use `FontFallback.NONE` or `FontFallback.of(faces).with(FallbackStrategy.COMBINING_SEQUENCE)`. |
-| `TextLine.place(x, y)` | `place(x, y, positioning)` |
-| `PlacedTextLine.colorInkBounds()` | Promote directly. Keep `inkBounds()` internal for the viewer’s monochrome mode. |
 | `GlyphKey.isFrom(face)` | `this.face() == face.key()` |
 | `DeferredGlyph` | `LineGlyph` with its `List<DeferredLayer>` |
 | `DeferredLayer.x()`, `y()`, `key()`, `request()` | The same methods of `DeferredLayer.mask()` |
 
-The following implementation sketches use current internals. `positioning` and `rasterizer` would come from options stored on the line. `DeferredGlyph` is proposed.
+`TextLine.toImage` places the line at the origin, creates an image for its `bounds()` and calls `drawTo`. This passes every layer to the image, either with the color of its segment or with the one from the palette. The rasterizer comes from the line. Deferred drawing can work in the same way.
 
 ```java
-// TextLine.toImage(argb)
-PlacedTextLine placed = place(0, 0, positioning);
-PixelBounds logical = placed.logicalBounds();
-ColorImage image = ColorImage.covering(placed.colorInkBounds().map(logical::union).orElse(logical));
-placed.draw(rasterizer, new GlyphColors(argb), (glyph, layer) -> image.draw(layer));
-return image;
-
-// PlacedTextLine.drawTo(image, colorOfSegment)
-draw(rasterizer, new GlyphColors(0), (glyph, layer) -> image.draw(layer.placed(),
-        layer.layer().usesForeground() ? colorOfSegment.applyAsInt(glyph.glyph().segmentIndex()) : layer.color()));
-
 // TextLine.drawDeferred(x, baselineY, target)
-drawDeferred(x, baselineY, positioning, rasterizer, new GlyphColors(0),
+drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), new GlyphColors(0),
         (glyph, layers) -> target.accept(new DeferredGlyph(glyph, layers)));
 
 // DeferredLayer.color(textColor)
@@ -545,15 +539,11 @@ return layer.usesForeground() ? textColor : color;
 
 ## Gaps
 
-The first version needs the following work.
+Stage 76 needs the following work.
 
-1. **Records with internals.** `ScaledFont` has a `FontInstance`, `GlyphKey` has coordinates and a rasterizer key, `GlyphRequest` has an outline and a rasterizer, and `DeferredLayer` has a `ColorLayer`. They can become final classes with the same package-private accessors. Keep only intended constructors public. `equals` and `hashCode` must stay the same, which matters most for `GlyphKey`.
-2. **A line does not know its options.** `TextLine` and `PlacedTextLine` have to keep the positioning and the rasterizer, also in the line that `hinted` returns.
-3. **Different defaults.** The existing `TextLine.layOut(font, text)` turns off kerning, substitutions and mark positioning. Leave this internal overload unchanged. Put the new defaults in `ScaledFont.layout` and test the two paths independently.
-4. **New code.** `TextOptions`, `LayoutCache`, `DeferredGlyph`, `bounds()`, `toImage`, `drawTo` and `drawDeferred` with one target.
-5. **Tests from outside.** All tests are in the same package, so they cannot notice a missing `public`. Compile and run both examples from another package in the normal tests. A separate Gradle source set is optional.
-6. **Thread safety.** Only rasterization has a documented contract. After loading, tables seem to be read only through independent slices of the data, and `TextLine` uses a concurrent map. A quick check with three threads that share a face found no differences, but a permanent test is needed before the documentation promises that fonts and lines can be shared.
-7. **Javadoc.** Comments of the promoted types link to internal ones, which a public documentation cannot show.
+1. **Deferred types.** `GlyphKey`, `GlyphRequest` and `DeferredLayer` are final classes since stage 74, so that they can become public without their internal components. `DeferredGlyph`, `LayoutCache`, `drawDeferred` with one target and `GlyphKey.isFrom` are missing.
+2. **Tests from outside.** `BitmapTextTest` is in another package and runs the bitmap examples. The atlas example needs the same.
+3. **Thread safety.** Only rasterization has a documented contract. After loading, tables seem to be read only through independent slices of the data, and `TextLine` uses a concurrent map. A quick check with three threads that share a face found no differences, but a permanent test is needed before the documentation promises that fonts and lines can be shared.
 
 These limitations can be addressed separately.
 
@@ -563,11 +553,11 @@ These limitations can be addressed separately.
 - **Monochrome hinting.** Drop-out control can fill pixels outside of the ink bounds, even for an outline without area. `bounds()` has to cover the actual pixels before `Hinting.MONOCHROME` is public, or `toImage` can cut them off.
 - **Text.** There is no wrapping, bidirectional text or complex shaping, see [Limitations](../README.md#limitations).
 
-## Defaults to review
+## Defaults
 
-The defaults of a public API are hard to change later. Today's shortest calls turn most features off, which is right for tests but not for users.
+These defaults are provisional. They can change as CheatUtils starts to use the library, since both projects have the same owner. An application that depends on a certain choice should select it with `TextOptions`. The shortest internal calls still turn most features off, which is right for tests but not for users.
 
-| Option | Current | Proposed | Reason |
+| Option | Internal | Public | Reason |
 | --- | --- | --- | --- |
 | Kerning | `NONE` | On (`AUTO`) | Expected from any text renderer |
 | Ligatures | `NONE` | On (`STANDARD`) | The same, but monospaced fonts for code can surprise |
@@ -578,32 +568,32 @@ The defaults of a public API are hard to change later. Today's shortest calls tu
 | Samples per axis | No default, 8 in the viewer | 8 | 64 samples per pixel give 65 coverage levels including both endpoints. |
 | Color layers | Separate calls | Always on, palette 0 | U+FE0E still requests text for a character |
 | Fallback | No candidates | No candidates unless supplied. Prefer a shared face for each combining sequence. | Discovery stays with the application. |
-| Hinting | Off | Off | Later, opt in at layout time. |
-| `LayoutCache` | No default | 8 plans and 8 MiB of outlines | Values from the README, not measured for this purpose |
+| Hinting | Off | Off, without an option | Later, opt in at layout time. |
+| `LayoutCache` (proposed) | No default | 8 plans and 8 MiB of outlines | Values from the README, not measured for this purpose |
 
 ## Stages
 
 Review each stage independently. Keep existing internal behavior and tests intact.
 
-| Stage | Content | Done when |
-| --- | --- | --- |
-| 73 | This proposal | Both usage patterns have been exercised against the renderer and the decisions are ready for review |
-| 74 | Prepare the four records for selective exposure and test their value semantics. Keep all types package-private. | Existing tests pass, including mask cache reuse and concurrency checks |
-| 75 | Fonts, options, layout, explicit fallback and `ColorImage` | The bitmap example runs from another package, with tests for overhangs, blank lines, empty text and fallback |
-| 76 | `DeferredGlyph`, `DeferredLayer`, `GlyphKey`, `GlyphRequest`, `CoverageMask`, `LayoutCache` | The atlas example runs from another package with a fake texture and controlled workers, and matches `toImage` pixel by pixel |
-| 77 | Lazy fallback and variations | Their examples run from another package |
-| 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text |
-| Any time | Faster rasterizer | It matches the reference within an agreed tolerance |
+| Stage | Content | Done when | Status |
+| --- | --- | --- | --- |
+| 73 | This proposal | Both usage patterns have been exercised against the renderer and the decisions are ready for review | Done |
+| 74 | Prepare the four records for selective exposure and test their value semantics. Keep all types package-private. | Existing tests pass, including mask cache reuse and concurrency checks | Done |
+| 75 | Fonts, options, layout, explicit fallback and `ColorImage` | The bitmap example runs from another package, with tests for overhangs, blank lines, empty text and fallback | Done |
+| 76 | `DeferredGlyph`, `DeferredLayer`, `GlyphKey`, `GlyphRequest`, `CoverageMask`, `LayoutCache` | The atlas example runs from another package with a fake texture and controlled workers, and matches `toImage` pixel by pixel | |
+| 77 | Lazy fallback and variations | Their examples run from another package | |
+| 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text | |
+| Any time | Faster rasterizer | It matches the reference within an agreed tolerance | |
 
 An artifact for other projects and changes to CheatUtils are separate steps after stage 76.
 
-## Open decisions
+## Decisions
 
-These are recommendations for review. Production types remain package-private.
+The bitmap API follows these. The parts about later stages are still open.
 
 1. **One options type.** Keep `TextOptions` immutable and use it for both layout and rendering. Hinting affects both. A later draw-only override could change the sampling rate without changing advances.
 2. **Entry point.** Use `font.layout(text)` for the common case. Keep the existing type names and package. Keep the low-level static overloads private to the package.
 3. **Fallback.** Accept an ordered list of faces from the start. Defer provider callbacks until the lifetime and threading contract is clear.
 4. **Bytes.** Copy a caller’s font data once on parse so later edits cannot invalidate the font. Share finished coverage arrays as read-only for fast uploads.
-5. **Color layers.** Enable them by default. A separate monochrome option would need matching bounds, bitmap and deferred paths.
+5. **Color layers.** They are always enabled. A separate monochrome option would need matching bounds, bitmap and deferred paths.
 6. **Standard ligatures.** Enable them by default. Allow the application to disable them, and retain the existing suppression for nonzero letter spacing.

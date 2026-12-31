@@ -4,7 +4,33 @@ A standalone Java 25 library for parsing and rendering TrueType and OpenType fon
 
 Outlines can be rendered into antialiased coverage masks by an internal reference rasterizer, one glyph at a time or as a single line of text. Color glyphs such as emoji are rendered as several masks with one color each. TrueType glyphs in lines can optionally be [hinted](#hinted-lines).
 
-All library types are currently package-private. The [public API proposal](docs/public-api.md) shows how applications could render a bitmap or draw text with a GPU atlas. The examples in this README use the current internal API.
+## Rendering text
+
+This draws a line of text into an image in memory. Everything that applications need is in the package `com.zergatul.font.ttf`.
+
+```java
+FontFace face = FontFile.open(Path.of("font.ttf")).face(0);
+ScaledFont font = new ScaledFont(face, 32); // pixels per em
+ColorImage image = font.layout("jumping fjord").toImage(0xFF202020); // opaque, as 0xAARRGGBB
+```
+
+`image.pixels()` has the layout of `BufferedImage.TYPE_INT_ARGB`. To place the image, draw it at `(x + image.left(), baselineY + image.top())`. `top()` is usually negative, because it is relative to the baseline. So is `left()` if a glyph reaches beyond the start of the text, since the image never cuts anything off.
+
+`TextOptions` select fallback fonts, kerning, ligatures, letter spacing and quality. To give parts of a line their own colors, lay out a `SegmentedText`, `place` the line and draw it into a `ColorImage` that covers its `bounds()`.
+
+```java
+TextOptions options = TextOptions.DEFAULT.withFallback(List.of(symbols, emoji)).withLetterSpacing(0.5);
+TextLine line = font.layout(new SegmentedText(List.of("Status: ", "ready")), options);
+PlacedTextLine placed = line.place(0, 0);
+ColorImage image = ColorImage.covering(placed.bounds());
+placed.drawTo(image, segment -> segment == 0 ? 0xFF202020 : 0xFF008000);
+```
+
+[Public API](docs/public-api.md) has complete examples, also for several lines, and the proposal for drawing with a GPU atlas. `.\gradlew.bat javadoc` creates the reference in `build/docs/javadoc`.
+
+The rest of this README describes the internals. Its examples use package-private types and methods, which applications cannot access.
+
+## Internal parsers
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
 
@@ -2006,7 +2032,7 @@ The parsers of `CFF` and `CFF2` tables and the interpreters of their charstrings
 
 ## Source layout
 
-All Java sources currently use `com.zergatul.font.ttf`.
+All Java sources use `com.zergatul.font.ttf`, except for tests of the public API in `com.zergatul.font.api`.
 
 | Directory | Purpose |
 | --- | --- |
