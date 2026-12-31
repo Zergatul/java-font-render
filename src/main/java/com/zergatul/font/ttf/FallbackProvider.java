@@ -34,8 +34,8 @@ public interface FallbackProvider {
      *
      * <p>A candidate matches if it has a glyph for the character, and with
      * {@link FallbackStrategy#COMBINING_SEQUENCE} also for the combining marks that belong to it. If a variation
-     * selector follows the character, one that supports this variation is preferred, and all candidates are tried to
-     * find it. Candidates without usable outlines, advance widths or characters are skipped. A malformed glyph stops
+     * selector follows the character, the search continues until a font supports the variation or the candidates run
+     * out. Candidates without usable outlines, advance widths or characters are skipped. A malformed glyph stops
      * the layout instead of selecting another font.
      *
      * <p>The candidates do not have to depend on the character. Those that do not have it are ignored. This is also

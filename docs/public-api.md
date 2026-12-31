@@ -133,16 +133,16 @@ static FontInstance named(FontFace face, String name) throws FontFormatException
 ```
 
 - **Values** are limited to the range of their axis. Axes that the font does not have are ignored, and fonts that are not variable ignore everything. The same settings can therefore be used for all fonts. Tags are case-sensitive.
-- **What varies:** outlines, advance widths, kerning and the positions of marks. Characters, ligatures and line metrics are the same in all instances, so the height of a line does not depend on the weight.
+- **What varies.** Outlines, advance widths, kerning and the positions of marks can change. The library uses the same character mapping, ligature rules and line metrics for every instance, so changing the weight preserves the line height.
 - **Missing data.** If the font cannot adjust its advance widths or positions, they stay as in the default settings.
 - **Errors.** `instance` throws a `FontFormatException` if the axes, their mapping or the variations of the outlines are malformed or not supported. The default settings still work. `axes()` is empty if they are malformed. A malformed glyph only affects layouts that contain it, and this can depend on the settings.
 - **Several axes with the same tag** all get the value for this tag. Named instances can have a different one for each of them.
-- **Reuse.** Instances compare by identity, and so do the `ScaledFont` objects made from them. Their `GlyphKey` objects are equal if the face and the effective settings are, so an atlas does not need the same instance to find a mask.
-- **Animations.** Every different setting has masks and cached outlines of its own. Restrict a slider or an animation to a few steps, or its masks fill the atlas.
+- **Reuse.** Two `ScaledFont` objects compare equal when they use the same `FontInstance` object and size. Separate instances of the same face with the same effective axis values can still share cached outlines and glyph masks. Mask reuse also depends on the glyph, size, subpixel position and rasterizer settings.
+- **Animations.** Each distinct set of effective axis values can add masks to the atlas. Limit the number of steps or evict old masks when animating a slider.
 
 ## Fallback fonts on demand
 
-A `FallbackProvider` supplies candidates while a line is laid out. The iteration stops at the first font that has the character, so later files are not even opened. The provider can also select the settings of variable fonts.
+A `FallbackProvider` supplies candidates while a line is laid out. For a single character, the search stops at the first usable font that has it. Combining marks and variation selectors can require trying more candidates. The provider can also select the settings of variable fonts.
 
 ```java
 /** Loads each font when it is needed for the first time. Several threads can share it. */
@@ -185,8 +185,11 @@ final class LazyFallback implements FallbackProvider {
 ```
 
 ```java
+Path fonts = Path.of("C:/Windows/Fonts");
+ScaledFont font = new ScaledFont(FontFile.open(fonts.resolve("segoeprb.ttf")).face(0), 26);
+List<Path> files = List.of(fonts.resolve("seguiemj.ttf"), fonts.resolve("seguisym.ttf"));
 TextOptions options = TextOptions.DEFAULT.withFallbackProvider(
-        new LazyFallback(List.of(emoji, symbols), VariationSettings.DEFAULT.with("wght", 600)));
+        new LazyFallback(files, VariationSettings.DEFAULT.with("wght", 600)));
 ColorImage image = font.layout("♡16 🙂", options).toImage(0xFFFF4040);
 ```
 
@@ -609,8 +612,8 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 There are 22 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
-- **Threads.** Files, faces, instances, scaled fonts, options, lines, placed lines, keys and requests are immutable, and threads can share them without synchronization. The only exception are options with a `FallbackProvider` that does not support concurrent calls. So are masks, as long as nobody writes to their coverage. Use a `LayoutCache` and a `ColorImage` on one thread at a time. A worker can therefore lay out text with a cache of its own. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback. Only pass the result of `request()` to workers.
-- **Memory.** Library objects require no explicit close. Options retain their fallback faces or their provider. Lines and layout caches can retain fonts. An instance retains its face, but not the other way around. Lines do not retain the options, the provider or fallback fonts that they do not use. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
+- **Threads.** Threads can share files, faces, instances, scaled fonts, lines, placed lines, keys and requests. Sharing options requires a thread-safe provider if one is configured. Treat mask coverage as read-only. Use each `LayoutCache` and `ColorImage` on one thread at a time. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback and pass the result of `request()` to workers.
+- **Memory.** Library objects require no explicit close. Options retain their fallback faces or their provider. Each instance retains its face, and each face keeps its default instance. Lines and layout caches can retain fonts. Lines release the provider, options and unused fallback fonts after layout. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
 - **Errors.** `FontFormatException` means that the font is damaged or not supported. `IllegalArgumentException` means that the text or a value cannot be used.
 
 ### Features for later

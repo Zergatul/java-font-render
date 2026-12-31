@@ -22,8 +22,8 @@ import java.util.Optional;
  * <p>The outlines, advance widths, kerning and positions of marks follow the settings, as far as the font has data for
  * them. Characters, ligatures and the height of a line are the same in all instances of a face.
  *
- * <p>An instance is immutable, and several threads can use it at the same time. It keeps its face in memory, but the
- * face does not keep the instances that were created from it.
+ * <p>An instance is immutable, and several threads can use it at the same time. Each instance keeps its face in
+ * memory. A face keeps only its default instance.
  */
 public final class FontInstance {
 
