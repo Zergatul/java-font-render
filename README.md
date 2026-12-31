@@ -26,18 +26,40 @@ ColorImage image = ColorImage.covering(placed.bounds());
 placed.drawTo(image, segment -> segment == 0 ? 0xFF202020 : 0xFF008000);
 ```
 
-To draw with a GPU, `drawDeferred` passes on the place, color and key of every mask instead of pixels. Your application keeps the masks, for example in a texture atlas, and can rasterize missing ones on its own threads.
+### Rasterizing on worker threads
+
+`drawDeferred` visits the glyphs on the calling thread. Create a request for each missing mask inside the callback. Send only the request to your worker pool. Glyph positions are known immediately, so pending glyphs can leave gaps without moving the rest of the text.
+
+This example keeps masks in RAM. Keep the map on the render thread across frames. The application supplies a background executor (`workers`) and a function to draw a mask (`draw`).
 
 ```java
+// Once per renderer
+Map<GlyphKey, CompletableFuture<CoverageMask>> masks = new HashMap<>();
+
+// Each frame
 line.drawDeferred(x, baselineY, glyph -> {
-    for (DeferredLayer layer : glyph.layers()) { // several for a color glyph, from bottom to top
-        CoverageMask mask = masks.computeIfAbsent(layer.key(), _ -> layer.request().rasterize());
-        draw(mask, layer.x() + mask.left(), layer.y() + mask.top(), layer.color(0xFF202020));
+    boolean ready = true;
+    for (DeferredLayer layer : glyph.layers()) {
+        var future = masks.computeIfAbsent(layer.key(), _ -> {
+            GlyphRequest request = layer.request();
+            return CompletableFuture.supplyAsync(request::rasterize, workers);
+        });
+        ready &= future.state() == Future.State.SUCCESS;
+    }
+    if (!ready) return; // skip this glyph for this frame, including any layers already available
+
+    for (DeferredLayer layer : glyph.layers()) {
+        CoverageMask mask = masks.get(layer.key()).resultNow();
+        if (!mask.isEmpty()) {
+            draw(mask, layer.x() + mask.left(), layer.y() + mask.top(), layer.color(0xFF202020));
+        }
     }
 });
 ```
 
-If the text changes often, pass a `LayoutCache` to `layout`. Threads can share fonts, options, lines, keys and requests. Each one needs its own `LayoutCache` and `ColorImage`.
+This short example assumes the pool accepts submissions and leaves failed glyphs hidden. Limit the cache and queue in a long-running application. The [texture atlas example](docs/public-api.md#styled-text-with-a-glyph-atlas) handles rejected tasks, upload limits and cleanup.
+
+If the text changes often, pass a `LayoutCache` to `layout`. Threads can share fonts, options, lines, keys and requests. Use each `LayoutCache` and `ColorImage` on one thread at a time.
 
 [Public API](docs/public-api.md) has complete examples, also for several lines and for an atlas with worker threads. `.\gradlew.bat javadoc` creates the reference in `build/docs/javadoc`.
 
