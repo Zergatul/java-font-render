@@ -8,7 +8,7 @@ import java.util.Objects;
 /**
  * Supplies faces for characters that the primary face of a line does not have. The application decides which fonts
  * there are, when they are loaded and how long they are cached. The line retains the faces it uses, and the
- * library keeps no separate cache between layouts.
+ * library keeps no separate cache between layouts. The public form of this is a {@link FallbackProvider}.
  *
  * <p>Characters are assigned to faces, since the axes of a variable font do not affect which ones it has.
  * {@link #instance} then selects the design of each face, independent of the primary font and of other candidates. This
@@ -65,6 +65,27 @@ interface FontFallback {
             @Override
             public FontInstance instance(FontFace face) {
                 return byFace.get(face);
+            }
+        };
+    }
+
+    /**
+     * Creates a fallback that passes every request on to an application, with {@link FallbackStrategy#CHARACTER} until
+     * another one is selected. Nothing is remembered here.
+     */
+    static FontFallback of(FallbackProvider provider) {
+        Objects.requireNonNull(provider, "provider");
+        return new FontFallback() {
+            @Override
+            public Iterable<FontFace> candidates(int codePoint) {
+                return Objects.requireNonNull(
+                        provider.candidates(codePoint), "The fallback provider returned no candidates");
+            }
+
+            @Override
+            public FontInstance instance(FontFace face) throws FontFormatException {
+                return Objects.requireNonNull(
+                        provider.instance(face), "The fallback provider returned no instance");
             }
         };
     }

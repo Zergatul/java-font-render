@@ -12,8 +12,9 @@ import java.util.Objects;
  * <ul>
  * <li><em>Plans</em> are the rules for ligatures, kerning and marks. There is one for each face and combination of the
  *     options for kerning and ligatures, also for fallback fonts that a line uses. Letter spacing counts as turning
- *     ligatures off. Sizes and all other options share a plan.
- * <li><em>Outlines</em> are the shapes of glyphs and their advance widths. All sizes and options share them.
+ *     ligatures off. Sizes, the settings of a variable font and all other options share a plan.
+ * <li><em>Outlines</em> are the shapes of glyphs and their advance widths. All sizes and options share them, but
+ *     different settings of a variable font do not.
  * </ul>
  *
  * <p>Neither texts nor lines are kept, and no masks either. The cache belongs to the application. Lines do not refer to
@@ -61,8 +62,8 @@ public final class LayoutCache {
     }
 
     /**
-     * Drops everything of one face, at all sizes and also as a fallback font. The cache then no longer keeps the face in
-     * memory, while other faces stay as they are. The face can be used again, which reads it again.
+     * Drops everything of one face, at all sizes and settings and also as a fallback font. The cache then no longer
+     * keeps the face in memory, while other faces stay as they are. The face can be used again, which reads it again.
      *
      * @param face the face to forget. Nothing happens if the cache does not have it.
      */

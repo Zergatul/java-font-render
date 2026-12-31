@@ -12,8 +12,11 @@ import java.util.Optional;
  * ColorImage image = font.layout("Hello").toImage(0xFF202020);
  * }
  *
- * <p>Measurements are in pixels and never rounded. Fonts are equal if they have the same face and size. They are
- * immutable, and several threads can use one at the same time, as long as each has its own {@link LayoutCache}, if any.
+ * <p>For other settings of a variable font, create it from a {@link FontInstance} instead of a face.
+ *
+ * <p>Measurements are in pixels and never rounded. Fonts are equal if they have the same {@link #instance()} object and
+ * size. They are immutable, and several threads can use one at the same time, as long as each has its own
+ * {@link LayoutCache}, if any.
  */
 public final class ScaledFont {
 
@@ -43,13 +46,13 @@ public final class ScaledFont {
     private final double pixelsPerEm;
 
     /**
-     * Selects an instance of a face.
+     * Selects a size for certain settings of a variable font. The line metrics are the same as for the face.
      *
-     * @param instance    position in the design space of the face, which only matters for variable fonts
-     * @param pixelsPerEm size of the em square, positive and finite, not necessarily whole
-     * @throws IllegalArgumentException if the size is not valid, or too small or too large to represent measurements
+     * @param instance primary font for glyphs and line metrics, see {@link FontFace#instance(VariationSettings)}
+     * @param pixelsPerEm size of the em square in pixels, which does not have to be whole
+     * @throws IllegalArgumentException if the size is not positive and finite, or too extreme to represent measurements
      */
-    ScaledFont(FontInstance instance, double pixelsPerEm) {
+    public ScaledFont(FontInstance instance, double pixelsPerEm) {
         Objects.requireNonNull(instance, "instance");
         if (!(pixelsPerEm > 0) || !Double.isFinite(pixelsPerEm)) {
             throw new IllegalArgumentException("Pixels per em must be positive and finite: " + pixelsPerEm);
@@ -64,7 +67,8 @@ public final class ScaledFont {
     }
 
     /**
-     * Selects a size for a face. A variable font has its default settings.
+     * Selects a size for a face. A variable font has its default settings. For others, use
+     * {@link #ScaledFont(FontInstance, double)}.
      *
      * @param face primary face for glyphs and line metrics
      * @param pixelsPerEm size of the em square in pixels, which does not have to be whole. This is the usual font size,
@@ -75,11 +79,15 @@ public final class ScaledFont {
         this(face.defaultInstance(), pixelsPerEm);
     }
 
-    FontInstance instance() {
+    /**
+     * {@return the settings of the face that the font was created with} For a font that was created with a face, these
+     * are the default ones, also if the font is not variable.
+     */
+    public FontInstance instance() {
         return instance;
     }
 
-    /** {@return the face that the font was created with} */
+    /** {@return the face that provides the glyphs and line metrics, which is that of the {@link #instance()}} */
     public FontFace face() {
         return instance.face();
     }
@@ -158,6 +166,9 @@ public final class ScaledFont {
      *
      * <p>The text can be empty. Characters that no font has appear as the glyph of this font for missing characters.
      * There is no support for scripts with complex shaping, or for text from right to left.
+     *
+     * <p>A {@link FallbackProvider} of the options is only called while this method runs. Unchecked exceptions that it
+     * throws are passed on.
      *
      * @param text segments in display order
      * @param options layout and rendering settings

@@ -9,7 +9,8 @@ import java.util.Objects;
  *
  * <p>Keys are immutable and compare by value, so several threads can share them. They do not refer to the font, so a
  * cache does not keep the font in memory. Keys of different {@link FontFace} objects are never equal, even if both come
- * from the same file.
+ * from the same file. For a variable font, they distinguish the settings, but not {@link FontInstance} objects with the
+ * same ones.
  */
 public final class GlyphKey {
 
@@ -61,8 +62,9 @@ public final class GlyphKey {
     }
 
     /**
-     * Tells whether the glyph comes from a face, at any size. Use this to remove everything of this face from a cache
-     * that several of them share. In a line with fallback fonts, every glyph has a key from its own font.
+     * Tells whether the glyph comes from a face, at any size and with any settings of a variable font. Use this to
+     * remove everything of this face from a cache that several of them share. In a line with fallback fonts, every
+     * glyph has a key from its own font.
      *
      * @param face the face to compare with
      * @return whether the outline of the glyph belongs to exactly this object

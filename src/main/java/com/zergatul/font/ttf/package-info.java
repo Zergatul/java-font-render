@@ -11,6 +11,9 @@
  * {@link com.zergatul.font.ttf.SegmentedText} allows several colors in one line. Use
  * {@link com.zergatul.font.ttf.TextLine#place} to measure a line, or to draw several of them into one image.
  *
+ * <p>For variable fonts, {@link com.zergatul.font.ttf.FontFace#instance} selects a weight or other settings. A
+ * {@link com.zergatul.font.ttf.FallbackProvider} loads fallback fonts on demand.
+ *
  * <p>To draw with a GPU, {@link com.zergatul.font.ttf.TextLine#drawDeferred} passes on the place, color and key of every
  * mask instead of any pixels. The application keeps the masks, for example in a texture, and rasterizes the missing
  * ones on its own threads. The library neither has any threads, nor does it know anything about graphics APIs.
@@ -20,6 +23,7 @@
  * <p>Fonts, options, lines, {@linkplain com.zergatul.font.ttf.GlyphKey keys} and
  * {@linkplain com.zergatul.font.ttf.GlyphRequest requests} are immutable, and several threads can share them. A
  * {@link com.zergatul.font.ttf.LayoutCache} and a {@link com.zergatul.font.ttf.ColorImage} are for one thread at a time.
+ * Whether threads can share options with a fallback provider depends on this provider.
  *
  * <p>A {@link com.zergatul.font.ttf.FontFormatException} means that a font is malformed or not supported, and an
  * {@link java.lang.IllegalArgumentException} that a text or a value cannot be used.

@@ -1,10 +1,12 @@
 package com.zergatul.font.ttf;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Selects fallback fonts, features and rendering quality for {@link ScaledFont#layout(String, TextOptions)}. Options
- * are immutable, so several threads can share them. Start with {@link #DEFAULT}, and use the result of each method:
+ * are immutable. Several threads can share them, unless they have a {@link FallbackProvider} that does not support
+ * this. Start with {@link #DEFAULT}, and use the result of each method:
  *
  * {@snippet :
  * TextOptions options = TextOptions.DEFAULT
@@ -23,26 +25,34 @@ public final class TextOptions {
      * There are no fallback fonts or extra letter spacing. These defaults may change in later versions.
      */
     public static final TextOptions DEFAULT = new TextOptions(
-            FontFallback.NONE,
+            FontFallback.NONE, FallbackStrategy.COMBINING_SEQUENCE,
             new LayoutSettings(Kerning.AUTO, Substitutions.STANDARD, MarkPositioning.GPOS_STACKED),
             LineRendering.DEFAULT);
 
-    private final FontFallback fallback;
+    private final FontFallback candidates; // with any strategy
+    private final FallbackStrategy strategy;
+    private final FontFallback fallback; // the candidates with the strategy
     private final LayoutSettings settings;
     private final LineRendering rendering;
 
-    private TextOptions(FontFallback fallback, LayoutSettings settings, LineRendering rendering) {
-        this.fallback = fallback;
+    private TextOptions(
+            FontFallback candidates, FallbackStrategy strategy, LayoutSettings settings, LineRendering rendering) {
+        this.candidates = candidates;
+        this.strategy = strategy;
+        // The layout recognizes this object and does less work for it.
+        fallback = candidates == FontFallback.NONE ? FontFallback.NONE : candidates.with(strategy);
         this.settings = settings;
         this.rendering = rendering;
     }
 
     /**
      * Replaces the fonts for characters that the primary font does not have. The options keep a copy of the list and
-     * refer to its faces.
+     * refer to its faces. This also replaces a {@linkplain #withFallbackProvider provider}. Variable fonts have their
+     * default settings. A provider can select others.
      *
      * <p>A character uses the first font that has it, starting with the primary one. A letter and its combining marks
-     * use the first font that has all of them, if there is any. A font that supports a character together with the
+     * use the first font that has all of them, if there is any, unless you select another
+     * {@linkplain #withFallbackStrategy strategy}. A font that supports a character together with the
      * variation selector after it is preferred to one that only has the character. Faces without usable outlines or
      * advance widths are skipped. If no font has a character, the primary one shows its glyph for missing characters.
      *
@@ -53,11 +63,35 @@ public final class TextOptions {
      * @return the options with the supplied fallback list
      */
     public TextOptions withFallback(List<FontFace> faces) {
-        List<FontFace> candidates = List.copyOf(faces);
-        return new TextOptions(
-                candidates.isEmpty() ? FontFallback.NONE
-                        : FontFallback.of(candidates).with(FallbackStrategy.COMBINING_SEQUENCE),
-                settings, rendering);
+        List<FontFace> copy = List.copyOf(faces);
+        return with(copy.isEmpty() ? FontFallback.NONE : FontFallback.of(copy));
+    }
+
+    /**
+     * Replaces the fonts for characters that the primary font does not have by those that a provider supplies during a
+     * layout. Use this to load fonts only when they are needed, or to select the settings of variable fonts. Fonts are
+     * chosen in the same way as from a {@linkplain #withFallback list}, which this replaces as well.
+     *
+     * <p>The options keep the provider in memory, while lines, requests and caches do not. If several threads use these
+     * options at the same time, the provider has to support that, see {@link FallbackProvider}.
+     *
+     * @param provider supplies the fonts for each character
+     * @return the options with the supplied provider
+     */
+    public TextOptions withFallbackProvider(FallbackProvider provider) {
+        return with(FontFallback.of(provider));
+    }
+
+    /**
+     * Selects how characters are divided among the fonts. This applies to a {@linkplain #withFallback list} and to a
+     * {@linkplain #withFallbackProvider provider}, whether it is supplied before or after this. The default is
+     * {@link FallbackStrategy#COMBINING_SEQUENCE}, which keeps combining marks in the same font as their letter.
+     *
+     * @param strategy decides whether characters are resolved together
+     * @return the options with the requested strategy
+     */
+    public TextOptions withFallbackStrategy(FallbackStrategy strategy) {
+        return new TextOptions(candidates, Objects.requireNonNull(strategy, "strategy"), settings, rendering);
     }
 
     /**
@@ -109,7 +143,7 @@ public final class TextOptions {
      * @throws IllegalArgumentException if the number is out of range
      */
     public TextOptions withSubpixelSteps(int stepsPerPixel) {
-        return new TextOptions(fallback, settings,
+        return new TextOptions(candidates, strategy, settings,
                 new LineRendering(new SubpixelPositioning(stepsPerPixel, 1), rendering.rasterizer()));
     }
 
@@ -122,12 +156,16 @@ public final class TextOptions {
      * @throws IllegalArgumentException if the number is out of range
      */
     public TextOptions withSamples(int samplesPerAxis) {
-        return new TextOptions(fallback, settings,
+        return new TextOptions(candidates, strategy, settings,
                 new LineRendering(rendering.positioning(), new ReferenceSupersamplingRasterizer(samplesPerAxis)));
     }
 
+    private TextOptions with(FontFallback candidates) {
+        return new TextOptions(candidates, strategy, settings, rendering);
+    }
+
     private TextOptions with(LayoutSettings settings) {
-        return new TextOptions(fallback, settings, rendering);
+        return new TextOptions(candidates, strategy, settings, rendering);
     }
 
     FontFallback fallback() {

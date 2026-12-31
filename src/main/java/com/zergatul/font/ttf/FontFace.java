@@ -9,7 +9,9 @@ import java.util.function.ObjIntConsumer;
  * A single face of a font file, such as the bold one of a family. It does not depend on a size. Create a
  * {@link ScaledFont} to use it for text.
  *
- * <p>Faces come from {@link FontFile#face} and compare by identity. A variable font is used at its default settings.
+ * <p>Faces come from {@link FontFile#face} and compare by identity. The face of a variable font stands for its default
+ * settings. {@link #axes()} and {@link #namedInstances()} describe the others, and {@link #instance(VariationSettings)}
+ * selects them.
  *
  * <p>A face is immutable, and several threads can use it at the same time. It has the data of the whole file in memory.
  */
@@ -273,6 +275,24 @@ public final class FontFace {
     }
 
     /**
+     * {@return the axes of a variable font in their order, or an empty list for any other font} The list is
+     * unmodifiable. It is also empty if the axes are malformed. In this case, {@link #instance(VariationSettings)}
+     * reports the problem as soon as any value is selected.
+     */
+    public List<VariationAxis> axes() {
+        return variations.map(FontVariations::axes).orElse(List.of());
+    }
+
+    /**
+     * {@return the named instances that a variable font lists, or an empty list if there are none} The list is
+     * unmodifiable. It is in the order of the font and can have duplicates. The default settings do not have to be
+     * among them. If the axes are malformed, it is empty.
+     */
+    public List<NamedInstance> namedInstances() {
+        return variations.map(FontVariations::instances).orElse(List.of());
+    }
+
+    /**
      * Returns the axes and named instances of a variable font, or empty if the font is not variable or has no usable
      * {@code fvar} table. The face itself always uses the default instance, see {@link #instance(VariationSettings)}
      * for others.
@@ -290,19 +310,42 @@ public final class FontFace {
     }
 
     /**
-     * Returns the outlines, metrics and positioning for the selected values. They are limited to the range of their
-     * axis and ignored for axes that the font does not have, as in {@link FontVariations#normalize}. A font without
-     * {@code fvar}, or whose table has no axes, is not variable and ignores all of them.
+     * Selects the settings of a variable font. The face itself and its other instances stay as they are.
      *
-     * @throws FontFormatException if the axes or their mapping are malformed or not supported, but values are selected,
-     *                             or for the same reasons as {@link #instance(NormalizedCoordinates)}
+     * <p>Values are limited to the range of their axis, and ignored for axes that the font does not have. A font that
+     * is not variable ignores all of them. The same settings can therefore be used for several fonts, whether they are
+     * variable or not. If all axes end up at their default, this is always the same object.
+     *
+     * <p>If the font only lacks usable data for its advance widths or positions, these stay as in the default settings,
+     * while the outlines still change. If a single glyph is malformed at these settings, layouts with this glyph fail.
+     *
+     * @param settings values for any number of axes
+     * @return the face with these settings
+     * @throws FontFormatException if the font has no usable outlines, if values are selected but the axes are
+     *                             malformed, or if any axis is not at its default and the mapping of its values or the
+     *                             variations of the outlines are malformed or not supported
      */
-    FontInstance instance(VariationSettings settings) throws FontFormatException {
+    public FontInstance instance(VariationSettings settings) throws FontFormatException {
+        Objects.requireNonNull(settings, "settings");
         if (variationProblem.isPresent() && !settings.values().isEmpty()) {
             throw new FontFormatException(variationProblem.get());
         }
         return instance(variations.isPresent()
                 ? variations.get().normalize(settings) : new NormalizedCoordinates());
+    }
+
+    /**
+     * Selects the settings of a named instance. Unlike {@link VariationSettings}, these can have different values for
+     * several axes with the same tag. Values out of range are limited in the same way.
+     *
+     * @param index index in {@link #namedInstances()}
+     * @return the face with the settings of this named instance
+     * @throws FontFormatException       for the same reasons as {@link #instance(VariationSettings)}
+     * @throws IndexOutOfBoundsException if there is no such named instance, or if the font is not variable
+     */
+    public FontInstance namedInstance(int index) throws FontFormatException {
+        Objects.checkIndex(index, namedInstances().size());
+        return instance(variations.orElseThrow().normalizeInstance(index));
     }
 
     /**

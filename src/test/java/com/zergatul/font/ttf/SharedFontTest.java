@@ -28,33 +28,38 @@ class SharedFontTest {
 
     @Test
     void nothingInFontsAndLinesChanges() throws FontFormatException {
-        for (byte[] data : List.of(FontData.text(), FontData.cff2())) {
-            FontFile file = FontFile.parse(data);
-            ScaledFont font = new ScaledFont(file.face(0), 17);
-            TextOptions options = OPTIONS.withFallback(List.of(FontFile.parse(FontData.characters("h", 32)).face(0)));
-            TextLine line = font.layout("bbfj abca\u0301h\uD83D\uDE00", options);
-            Set<Object> shared = ObjectGraph.reachable(file, font, options, line);
-            Map<FontReader, Integer> positions = positions(shared);
-            assertFalse(positions.isEmpty());
-
-            use(file, line, options);
-            line.toImage(0); // also fills the map of the line
-            assertEquals(positions, positions(shared));
-            for (Object object : ObjectGraph.reachable(file, font, options, line)) {
-                for (Field field : ObjectGraph.fields(object.getClass())) {
-                    String name = field.getDeclaringClass().getSimpleName() + "." + field.getName();
-                    assertTrue(Modifier.isFinal(field.getModifiers()) || CHANGING.contains(name), field.toString());
-                }
-                if (object instanceof Map<?, ?> map && !(map instanceof ConcurrentHashMap<?, ?>)) {
-                    assertThrows(UnsupportedOperationException.class, map::clear);
-                }
-                if (object instanceof List<?> list && !list.isEmpty()) {
-                    assertThrows(UnsupportedOperationException.class, list::clear);
-                }
-            }
+        VariationSettings medium = VariationSettings.DEFAULT.with("wght", 650);
+        for (byte[] data : List.of(FontData.text(), FontData.variable("abc"), FontData.variableTrueType())) {
+            assertNothingChanges(FontFile.parse(data), VariationSettings.DEFAULT);
+            assertNothingChanges(FontFile.parse(data), medium);
         }
         assertTrue(Modifier.isVolatile(assertDoesNotThrow(
                 () -> ColorGlyph.class.getDeclaredField("isChecked")).getModifiers()));
+    }
+
+    private static void assertNothingChanges(FontFile file, VariationSettings settings) throws FontFormatException {
+        ScaledFont font = new ScaledFont(file.face(0).instance(settings), 17);
+        TextOptions options = OPTIONS.withFallback(List.of(FontFile.parse(FontData.characters("h", 32)).face(0)));
+        TextLine line = font.layout("bbfj abca\u0301h\uD83D\uDE00", options);
+        Set<Object> shared = ObjectGraph.reachable(file, font, options, line);
+        Map<FontReader, Integer> positions = positions(shared);
+        assertFalse(positions.isEmpty());
+
+        use(file, line, options);
+        line.toImage(0); // also fills the map of the line
+        assertEquals(positions, positions(shared));
+        for (Object object : ObjectGraph.reachable(file, font, options, line)) {
+            for (Field field : ObjectGraph.fields(object.getClass())) {
+                String name = field.getDeclaringClass().getSimpleName() + "." + field.getName();
+                assertTrue(Modifier.isFinal(field.getModifiers()) || CHANGING.contains(name), field.toString());
+            }
+            if (object instanceof Map<?, ?> map && !(map instanceof ConcurrentHashMap<?, ?>)) {
+                assertThrows(UnsupportedOperationException.class, map::clear);
+            }
+            if (object instanceof List<?> list && !list.isEmpty()) {
+                assertThrows(UnsupportedOperationException.class, list::clear);
+            }
+        }
     }
 
     /** Reads everything that lines need from the fonts. */

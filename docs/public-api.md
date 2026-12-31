@@ -1,10 +1,12 @@
 # Public API
 
-**The API for bitmaps and deferred rendering is available**, with everything up to stage 76 of the [plan](#stages). This includes fonts, options, explicit fallback, layout of single lines, segments, images, glyph masks for an atlas and layout caches. Parts marked as **proposed** do not compile yet. The [README](../README.md) describes the internals behind the API.
+**The API for bitmaps and deferred rendering is available**, with everything up to stage 77 of the [plan](#stages). This includes fonts, variable font instances, options, explicit and lazy fallback, layout of single lines, segments, images, glyph masks for an atlas and layout caches. Parts marked as **proposed** do not compile yet. The [README](../README.md) describes the internals behind the API.
 
 The same layout should drive a one-line bitmap and a GPU renderer. Both need the advance for alignment, the ink for backgrounds, and the baseline for placement. Only the second needs to see individual masks.
 
 - [From a font file to a bitmap](#from-a-font-file-to-a-bitmap)
+- [Variable fonts](#variable-fonts)
+- [Fallback fonts on demand](#fallback-fonts-on-demand)
 - [Styled text with a glyph atlas](#styled-text-with-a-glyph-atlas)
 - [Types and methods](#types-and-methods)
 - [Backing it with the current code](#backing-it-with-the-current-code)
@@ -74,7 +76,7 @@ static ColorImage title(FontFace primary, FontFace symbols, FontFace emoji) thro
 
 The order matters. Some versions of Segoe UI Symbol also contain a monochrome `🙂`. Putting Segoe UI Emoji first gives its color glyph priority. With the Windows fonts tested here, `♡` still comes from Segoe UI Symbol and `♥` comes from Segoe Print Bold.
 
-The options take a snapshot of the ordered list. The primary face sets the line metrics. A missing character uses the first usable candidate that covers it. The existing [fallback rules](../README.md#fallback-fonts) also handle combining marks and variation selectors. With no match the primary face supplies glyph 0. There is no implicit scan of system fonts.
+The options take a snapshot of the ordered list. The primary face sets the line metrics. A missing character uses the first usable candidate that covers it. The existing [fallback rules](../README.md#fallback-fonts) also handle combining marks and variation selectors. With no match the primary face supplies glyph 0. There is no implicit scan of system fonts. To load fonts only when a title needs them, use a [provider](#fallback-fonts-on-demand).
 
 ### Several lines
 
@@ -100,6 +102,106 @@ static ColorImage paragraph(ScaledFont font, String text, int color) throws Font
 ```
 
 The baseline of the first line is still at y = 0, so the image is placed in the same way.
+
+## Variable fonts
+
+A `FontInstance` is a face with selected values for its axes. Create it once and use it at any size. This example lists what a font offers, and draws a text at a weight of 600.
+
+```java
+static ColorImage semiBold(Path path, String text) throws IOException {
+    FontFace face = FontFile.open(path).face(0);
+    for (VariationAxis axis : face.axes()) { // empty if the font is not variable
+        System.out.println(axis.name().orElse(axis.tag()) + ": " + axis.minValue() + " to " + axis.maxValue());
+    }
+    FontInstance instance = face.instance(VariationSettings.DEFAULT.with("wght", 600));
+    return new ScaledFont(instance, 32).layout(text).toImage(0xFF202020);
+}
+```
+
+Fonts can also have named instances, such as "Bold Condensed". Select one by its index.
+
+```java
+static FontInstance named(FontFace face, String name) throws FontFormatException {
+    List<NamedInstance> instances = face.namedInstances();
+    for (int i = 0; i < instances.size(); i++) {
+        if (instances.get(i).name().equals(Optional.of(name))) {
+            return face.namedInstance(i);
+        }
+    }
+    return face.instance(VariationSettings.DEFAULT);
+}
+```
+
+- **Values** are limited to the range of their axis. Axes that the font does not have are ignored, and fonts that are not variable ignore everything. The same settings can therefore be used for all fonts. Tags are case-sensitive.
+- **What varies:** outlines, advance widths, kerning and the positions of marks. Characters, ligatures and line metrics are the same in all instances, so the height of a line does not depend on the weight.
+- **Missing data.** If the font cannot adjust its advance widths or positions, they stay as in the default settings.
+- **Errors.** `instance` throws a `FontFormatException` if the axes, their mapping or the variations of the outlines are malformed or not supported. The default settings still work. `axes()` is empty if they are malformed. A malformed glyph only affects layouts that contain it, and this can depend on the settings.
+- **Several axes with the same tag** all get the value for this tag. Named instances can have a different one for each of them.
+- **Reuse.** Instances compare by identity, and so do the `ScaledFont` objects made from them. Their `GlyphKey` objects are equal if the face and the effective settings are, so an atlas does not need the same instance to find a mask.
+- **Animations.** Every different setting has masks and cached outlines of its own. Restrict a slider or an animation to a few steps, or its masks fill the atlas.
+
+## Fallback fonts on demand
+
+A `FallbackProvider` supplies candidates while a line is laid out. The iteration stops at the first font that has the character, so later files are not even opened. The provider can also select the settings of variable fonts.
+
+```java
+/** Loads each font when it is needed for the first time. Several threads can share it. */
+final class LazyFallback implements FallbackProvider {
+
+    private final List<Path> files; // in the order of preference
+    private final VariationSettings settings; // ignored by fonts that are not variable
+    private final Map<Path, Optional<FontFace>> faces = new ConcurrentHashMap<>();
+    private final Map<FontFace, FontInstance> instances = new ConcurrentHashMap<>();
+
+    LazyFallback(List<Path> files, VariationSettings settings) {
+        this.files = List.copyOf(files);
+        this.settings = settings;
+    }
+
+    @Override
+    public Iterable<FontFace> candidates(int codePoint) {
+        return () -> files.stream().map(file -> faces.computeIfAbsent(file, LazyFallback::load))
+                .flatMap(Optional::stream).iterator();
+    }
+
+    @Override
+    public FontInstance instance(FontFace face) throws FontFormatException {
+        FontInstance instance = instances.get(face);
+        if (instance == null) {
+            instances.putIfAbsent(face, face.instance(settings));
+            instance = instances.get(face); // the same one for all threads
+        }
+        return instance;
+    }
+
+    private static Optional<FontFace> load(Path file) {
+        try {
+            return Optional.of(FontFile.open(file).face(0));
+        } catch (IOException e) {
+            return Optional.empty(); // report it here, the file is not tried again
+        }
+    }
+}
+```
+
+```java
+TextOptions options = TextOptions.DEFAULT.withFallbackProvider(
+        new LazyFallback(List.of(emoji, symbols), VariationSettings.DEFAULT.with("wght", 600)));
+ColorImage image = font.layout("♡16 🙂", options).toImage(0xFFFF4040);
+```
+
+If all fonts are loaded and none needs settings, `withFallback(List.of(emoji, symbols))` does the same. If they are loaded but need settings, return the same list from `candidates` for every character and select the settings in `instance`. A provider that does not need settings can be a lambda.
+
+- **When it is called.** Only `layout` calls the provider, on its own thread and before it returns. It is not called for text that the primary font covers. The library remembers no answers between layouts, not even in a `LayoutCache`. A later layout can therefore get other answers.
+- **How often.** By default, `candidates` is called at most once for each different character in a layout, and its result is iterated once. `instance` is called once for each font that was chosen. The primary font keeps its own instance, even if it is also a candidate.
+- **Every font is tried** if none has a character, for example an unassigned one, or if none supports a variation selector that the primary font does not support either. Keep the text line instead of laying it out in every frame.
+- **Lifetime.** The application loads, keeps and drops the fonts. `TextOptions` refer to the provider. Lines and layout caches do not, and only keep the fonts that were chosen. Keys, requests and masks refer to neither. Return the same `FontFace` object for the same font every time, or masks and cached outlines are not found again.
+- **Threads.** The library does not lock anything. If threads share options and lay out text at the same time, the provider has to allow concurrent calls. The example does. With a plain `HashMap` it would need options and a provider for each thread.
+- **Blocking.** Loading a font takes time on the thread that lays out the text. To keep a render thread responsive, lay out new text on a worker.
+- **Errors.** Leave out a font that cannot be loaded, or throw an unchecked exception, which `layout` passes on. `instance` can also throw a `FontFormatException`. Returning null causes a `NullPointerException`, and an instance of another face an `IllegalStateException`.
+- **Strategy.** Letters use the same font as their combining marks if there is one for all of them. This is `FallbackStrategy.COMBINING_SEQUENCE`. `withFallbackStrategy(FallbackStrategy.CHARACTER)` resolves every character separately. Both strategies apply to lists as well as providers.
+
+`FallbackProviderTest` runs the same class with temporary font files, and `VariableFontTest` the examples for variable fonts.
 
 ## Styled text with a glyph atlas
 
@@ -378,9 +480,35 @@ public final class FontFile {
 }
 public final class FontFace {
     public Optional<String> fullName();
+    public List<VariationAxis> axes(); // empty if the font is not variable
+    public List<NamedInstance> namedInstances();
+    public FontInstance instance(VariationSettings settings) throws FontFormatException;
+    public FontInstance namedInstance(int index) throws FontFormatException;
+}
+public final class FontInstance { // identity equality
+    public FontFace face();
+}
+public record VariationSettings(Map<String, Double> values) {
+    public static final VariationSettings DEFAULT;
+    public VariationSettings with(String tag, double value);
+}
+public final class VariationAxis {
+    public String tag(); // such as "wght"
+    public double minValue();
+    public double defaultValue();
+    public double maxValue();
+    public boolean hidden(); // in user interfaces
+    public Optional<String> name();
+}
+public final class NamedInstance {
+    public Optional<String> name();
+    public Optional<String> postScriptName();
+    public List<Double> values(); // in the order of the axes
 }
 public final class ScaledFont {
-    public ScaledFont(FontFace face, double pixelsPerEm);
+    public ScaledFont(FontFace face, double pixelsPerEm); // default settings of a variable font
+    public ScaledFont(FontInstance instance, double pixelsPerEm);
+    public FontInstance instance();
     public FontFace face();
     public double pixelsPerEm();
     public double ascender();   // pixels above the baseline, at least 0
@@ -397,13 +525,20 @@ public class FontFormatException extends IOException {}
 // Layout
 public final class TextOptions { // immutable
     public static final TextOptions DEFAULT;
-    public TextOptions withFallback(List<FontFace> faces); // replaces the list, empty disables fallback
+    public TextOptions withFallback(List<FontFace> faces); // replaces a list or provider, empty disables fallback
+    public TextOptions withFallbackProvider(FallbackProvider provider); // replaces a list or provider
+    public TextOptions withFallbackStrategy(FallbackStrategy strategy); // for both
     public TextOptions withKerning(boolean kerning);
     public TextOptions withLigatures(boolean ligatures); // optional ones only
     public TextOptions withLetterSpacing(double pixels);
     public TextOptions withSubpixelSteps(int stepsPerPixel); // horizontal, from 1 to 64
     public TextOptions withSamples(int samplesPerAxis); // antialiasing, from 1 to 64
 }
+public interface FallbackProvider {
+    Iterable<FontFace> candidates(int codePoint); // in the order of preference
+    default FontInstance instance(FontFace face) throws FontFormatException; // default settings unless overridden
+}
+public enum FallbackStrategy { CHARACTER, COMBINING_SEQUENCE }
 public final class SegmentedText {
     public SegmentedText(List<String> segments);
     public static SegmentedText of(String text);
@@ -471,16 +606,16 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 }
 ```
 
-There are 16 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
+There are 22 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
-- **Threads.** Files, faces, scaled fonts, options, lines, placed lines, keys and requests are immutable, and threads can share them without synchronization. So are masks, as long as nobody writes to their coverage. Use a `LayoutCache` and a `ColorImage` on one thread at a time. A worker can therefore lay out text with a cache of its own. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback. Only pass the result of `request()` to workers.
-- **Memory.** Library objects require no explicit close. Options retain their fallback faces. Lines and layout caches can retain fonts. Lines do not retain the options or fallback fonts that they do not use. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
+- **Threads.** Files, faces, instances, scaled fonts, options, lines, placed lines, keys and requests are immutable, and threads can share them without synchronization. The only exception are options with a `FallbackProvider` that does not support concurrent calls. So are masks, as long as nobody writes to their coverage. Use a `LayoutCache` and a `ColorImage` on one thread at a time. A worker can therefore lay out text with a cache of its own. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback. Only pass the result of `request()` to workers.
+- **Memory.** Library objects require no explicit close. Options retain their fallback faces or their provider. Lines and layout caches can retain fonts. An instance retains its face, but not the other way around. Lines do not retain the options, the provider or fallback fonts that they do not use. Keys, requests and masks are independent of font data. The image owns its writable pixels. Treat the shared array from `CoverageMask.coverage()` as read-only. For a RAM cache, key masks by `GlyphKey` and remember empty masks as completed. Use `key.isFrom(face)` to evict one face from a shared cache.
 - **Errors.** `FontFormatException` means that the font is damaged or not supported. `IllegalArgumentException` means that the text or a value cannot be used.
 
 ### Features for later
 
-The API includes font collections and explicit fallback. Later steps can add variable instances, lazy fallback and hinting.
+The API includes font collections, variable instances and fallback. Later steps can add hinting and more typographic features.
 
 **Proposed for later**
 
@@ -491,10 +626,6 @@ for (int i = 0; i < collection.faceCount(); i++) {
     System.out.println(i + ": " + collection.face(i).fullName().orElse("?"));
 }
 
-// Variable fonts: keep the instance, it can be used at any size
-FontInstance semiBold = face.instance(VariationSettings.DEFAULT.with("wght", 600));
-ScaledFont font = new ScaledFont(semiBold, 32);
-
 // Fallback fonts are already available. Hinting is proposed for a later stage.
 TextOptions options = TextOptions.DEFAULT
         .withFallback(List.of(symbols, emoji))
@@ -503,12 +634,10 @@ TextOptions options = TextOptions.DEFAULT
 
 | Feature | Public form | Notes |
 | --- | --- | --- |
-| Lazy fallback | A candidate provider and `FallbackStrategy` | Application code can load candidates on demand. Keep the internal `FontFallback` interface private until all types in its signatures are public. |
-| Variations | `FontInstance`, `VariationSettings`, `VariationAxis`, `NamedInstance` | `FontFace` gets `instance(settings)`, `axes()`, `namedInstances()` and `namedInstance(index)`. Normalized coordinates stay internal. |
 | Hinting | `enum Hinting { NONE, ANTIALIASED, MONOCHROME }` | Changes advance widths, so it is an option of the layout. Needs TrueType outlines and a whole number of pixels per em. Otherwise the text is drawn unhinted. Replaces the subpixel steps. |
 | Other features | `withTabularFigures`, `withSmallCaps`, `withScript(script, language)`, `withPalette` | Already supported internally. Tabular figures would keep changing numbers in an overlay from moving. |
 
-The following types and features stay internal. They include all table parsers, `FontReader`, outlines and path sinks, the TrueType interpreter, `LayoutPlan`, glyph IDs, lookups, kerning traces and custom rasterizers. The synchronous `GlyphCache` does too, because `prepare` can call `request().rasterize()` directly for the same effect.
+The following types and features stay internal. They include all table parsers, `FontReader`, `FontFallback`, normalized coordinates, name IDs, outlines and path sinks, the TrueType interpreter, `LayoutPlan`, glyph IDs, lookups, kerning traces and custom rasterizers. The synchronous `GlyphCache` does too, because `prepare` can call `request().rasterize()` directly for the same effect.
 
 ## Backing it with the current code
 
@@ -519,7 +648,11 @@ The facades mostly fill in arguments of internal methods.
 | `FontFile.open(path)`, `parse(data)` | `new FontFile(FontReader.open(path))`, `new FontFile(new FontReader(data.clone()))` |
 | `ScaledFont.ascender()` and others | Delegate to `lineMetrics()` and keep the metrics source internal |
 | `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning and the rasterizer |
-| `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `with(rendering)`. The fallback is `FontFallback.NONE` or `FontFallback.of(faces).with(FallbackStrategy.COMBINING_SEQUENCE)`. |
+| `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `with(rendering)`. The fallback is `FontFallback.NONE`, or `FontFallback.of(faces)` or `FontFallback.of(provider)` followed by `with(strategy)`. |
+| `FontFace.axes()`, `namedInstances()` | Those of `variations()`, or empty lists |
+| `FontFace.instance(settings)` | The same method, which normalizes the settings |
+| `FontFace.namedInstance(index)` | `instance(variations.normalizeInstance(index))` |
+| `FallbackProvider` | Adapted to a `FontFallback`, whose `select` methods and strategy stay internal |
 | `TextLine.place(x, y)` | `place(x, y, positioning)` with that of the line |
 | `PlacedTextLine.colorInkBounds()` | The same method. `inkBounds()` stays internal for the viewer’s monochrome mode. |
 | `font.layout(text, options, cache)` | The same with the `LayoutPlanCache` and the `OutlineCache` of the `LayoutCache`, later also a `HintCache` |
@@ -545,6 +678,8 @@ Nothing is missing for either example. These limitations can be addressed separa
 - **Speed.** The reference rasterizer tests every sample. Large glyphs and a burst of new requests can be expensive. Exposing the sample count leaves room for a faster implementation later.
 - **Work on the render thread.** Layout, reading outlines and checking color layers for the first draw are not deferred. To avoid this, an application can lay out a line on a worker with a `LayoutCache` of its own, call `place(0, 0).colorInkBounds()` to check its layers, and pass it to the render thread. `request()` still reads the outlines of missing color layers there.
 - **Checked exceptions while drawing.** `drawDeferred` can throw a `FontFormatException` for a malformed color layer. After a successful `colorInkBounds()` this does not happen, but the compiler does not know it.
+- **Line metrics of variable fonts.** They are always those of the default settings, because `MVAR` is not read. Variations of the choice of ligatures and other lookups are ignored too, and version 2 of `avar` is not supported.
+- **Loading fallback fonts.** A provider loads fonts on the thread of the layout. There is no asynchronous form that draws the text without the font until it is there.
 - **Monochrome hinting.** Drop-out control can fill pixels outside of the ink bounds, even for an outline without area. `bounds()` has to cover the actual pixels before `Hinting.MONOCHROME` is public, or `toImage` can cut them off.
 - **Text.** There is no wrapping, bidirectional text or complex shaping, see [Limitations](../README.md#limitations).
 
@@ -562,7 +697,8 @@ These defaults are provisional and may change as we integrate CheatUtils. Use `T
 | Subpixel steps | No default, 4 by 1 in the viewer | 4 by 1 | Better spacing for images. An atlas needs up to 4 masks per glyph, so the atlas example uses 1. |
 | Samples per axis | No default, 8 in the viewer | 8 | 64 samples per pixel give 65 coverage levels including both endpoints. |
 | Color layers | Separate calls | Always on, palette 0 | U+FE0E still requests text for a character |
-| Fallback | No candidates | No candidates unless supplied. Prefer a shared face for each combining sequence. | Discovery stays with the application. |
+| Fallback | No candidates, `CHARACTER` | No candidates unless supplied, `COMBINING_SEQUENCE` | Discovery stays with the application. A shared face keeps marks attached to their letter. |
+| Settings of variable fonts | Default instance | The same, also for fallback fonts | Independent of the primary font. A provider can select others. |
 | Hinting | Off | Off, without an option | Later, opt in at layout time. |
 | `LayoutCache` | No default | 8 plans and 8 MiB of outlines | Values from the README, not measured for this purpose |
 
@@ -576,7 +712,7 @@ Review each stage independently. Keep existing internal behavior and tests intac
 | 74 | Prepare the four records for selective exposure and test their value semantics. Keep all types package-private. | Existing tests pass, including mask cache reuse and concurrency checks | Done |
 | 75 | Fonts, options, layout, explicit fallback and `ColorImage` | The bitmap example runs from another package, with tests for overhangs, blank lines, empty text and fallback | Done |
 | 76 | `DeferredGlyph`, `DeferredLayer`, `GlyphKey`, `GlyphRequest`, `CoverageMask`, `LayoutCache` | The atlas example runs from another package with a fake texture and controlled workers, and matches `toImage` pixel by pixel | Done |
-| 77 | Lazy fallback and variations | Their examples run from another package | |
+| 77 | Lazy fallback and variations | Their examples run from another package | Done |
 | 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text | |
 | Any time | Faster rasterizer | It matches the reference within an agreed tolerance | |
 
@@ -588,7 +724,8 @@ The API follows these. The parts about later stages are still open.
 
 1. **One options type.** Keep `TextOptions` immutable and use it for both layout and rendering. Hinting affects both. A later draw-only override could change the sampling rate without changing advances.
 2. **Entry point.** Use `font.layout(text)` for the common case. Keep the existing type names and package. Keep the low-level static overloads private to the package.
-3. **Fallback.** Accept an ordered list of faces from the start. Defer provider callbacks until the lifetime and threading contract is clear.
+3. **Fallback.** Accept an ordered list of faces, or a provider with its own method name, so that `withFallback(null)` stays unambiguous. The provider is only called during a layout, on its thread. The application is responsible for the lifetime of fonts and for concurrent calls.
 4. **Bytes.** Copy a caller’s font data once on parse so later edits cannot invalidate the font. Share finished coverage arrays as read-only for fast uploads.
-5. **Color layers.** They are always enabled. A separate monochrome option would need matching bounds, bitmap and deferred paths.
-6. **Standard ligatures.** Enable them by default. Allow the application to disable them, and retain the existing suppression for nonzero letter spacing.
+5. **Variations.** Settings belong to no font and instances to one face. A line has only one instance of each face. Axes and named instances are final classes, because their name IDs stay internal.
+6. **Color layers.** They are always enabled. A separate monochrome option would need matching bounds, bitmap and deferred paths.
+7. **Standard ligatures.** Enable them by default. Allow the application to disable them, and retain the existing suppression for nonzero letter spacing.

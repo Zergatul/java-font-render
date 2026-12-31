@@ -26,6 +26,13 @@ ColorImage image = ColorImage.covering(placed.bounds());
 placed.drawTo(image, segment -> segment == 0 ? 0xFF202020 : 0xFF008000);
 ```
 
+For a [variable font](docs/public-api.md#variable-fonts), create the `ScaledFont` from an instance with the weight or other settings that you want. To load fallback fonts only when a text needs them, pass a [`FallbackProvider`](docs/public-api.md#fallback-fonts-on-demand) instead of a list.
+
+```java
+FontInstance semiBold = face.instance(VariationSettings.DEFAULT.with("wght", 600));
+ScaledFont font = new ScaledFont(semiBold, 32);
+```
+
 ### Rasterizing on worker threads
 
 `drawDeferred` visits the glyphs on the calling thread. Create a request for each missing mask inside the callback. Send only the request to your worker pool. Glyph positions are known immediately, so pending glyphs can leave gaps without moving the rest of the text.
@@ -59,11 +66,11 @@ line.drawDeferred(x, baselineY, glyph -> {
 
 This short example assumes the pool accepts submissions and leaves failed glyphs hidden. Limit the cache and queue in a long-running application. The [texture atlas example](docs/public-api.md#styled-text-with-a-glyph-atlas) handles rejected tasks, upload limits and cleanup.
 
-If the text changes often, pass a `LayoutCache` to `layout`. Threads can share fonts, options, lines, keys and requests. Use each `LayoutCache` and `ColorImage` on one thread at a time.
+If the text changes often, pass a `LayoutCache` to `layout`. Threads can share fonts, options, lines, keys and requests, but a `FallbackProvider` has to support this if options with it are shared. Use each `LayoutCache` and `ColorImage` on one thread at a time.
 
 [Public API](docs/public-api.md) has complete examples, also for several lines and for an atlas with worker threads. `.\gradlew.bat javadoc` creates the reference in `build/docs/javadoc`.
 
-The rest of this README describes the internals. Its examples use package-private types and methods, which applications cannot access.
+The rest of this README describes the internals. Its examples also use package-private types and methods, which applications cannot access.
 
 ## Internal parsers
 
@@ -929,7 +936,7 @@ for (var glyph : line.glyphs()) {
 }
 ```
 
-If the primary font has ♥ but not ♡, only ♡ comes from the first fallback font that has it. To load fonts on demand, for example from a directory of the application, implement the interface. The iteration stops at the first match, so later fonts are not even opened.
+If the primary font has ♥ but not ♡, only ♡ comes from the first fallback font that has it. To load fonts on demand, for example from a directory of the application, implement the interface. Applications outside of this package use the public `FallbackProvider` in the same way, which `TextOptions` turn into a `FontFallback`. Unlike below, the public default is `FallbackStrategy.COMBINING_SEQUENCE`. The iteration stops at the first match, so later fonts are not even opened.
 
 ```java
 /** Keeps every font that it has loaded. Not safe for use by several threads. */

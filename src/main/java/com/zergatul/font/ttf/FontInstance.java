@@ -5,14 +5,30 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Outlines, horizontal metrics and glyph positioning of a face at one position in its design space, see
- * {@link FontFace#instance(VariationSettings)}. It is immutable and does not affect the face or its other instances.
- * Everything that does not depend on the glyph is calculated once, so keep the instance for drawing several of them.
+ * A face with certain settings of its axes, such as a variable font at a weight of 600. It does not depend on a size.
+ * Create a {@link ScaledFont} to use it for text, or select it for a fallback font with
+ * {@link FallbackProvider#instance}.
  *
- * <p>Use it in a {@link ScaledFont} or a {@link FontFallback} to lay out lines of text. Characters, substitutions and
- * line metrics do not vary. They come from the face.
+ * {@snippet :
+ * FontInstance semiBold = face.instance(VariationSettings.DEFAULT.with("wght", 600));
+ * ScaledFont font = new ScaledFont(semiBold, 32);
+ * }
+ *
+ * <p>Instances come from {@link FontFace#instance(VariationSettings)} and {@link FontFace#namedInstance(int)}. Creating
+ * one takes some effort, so keep it for all sizes and lines. They compare by identity. Two instances of the same face
+ * with equal settings still look the same, and share {@linkplain GlyphKey masks} and the outlines in a
+ * {@link LayoutCache}.
+ *
+ * <p>The outlines, advance widths, kerning and positions of marks follow the settings, as far as the font has data for
+ * them. Characters, ligatures and the height of a line are the same in all instances of a face.
+ *
+ * <p>An instance is immutable, and several threads can use it at the same time. It keeps its face in memory, but the
+ * face does not keep the instances that were created from it.
  */
-final class FontInstance {
+public final class FontInstance {
+
+    // An instance is a position in the design space of the face. Everything that does not depend on the glyph is
+    // calculated once.
 
     private final FontFace face;
     private final NormalizedCoordinates coordinates;
@@ -54,7 +70,8 @@ final class FontInstance {
                 face, coordinates, charStrings, trueType, Optional.of(metricVariations), gposVariations);
     }
 
-    FontFace face() {
+    /** {@return the face that this instance belongs to} */
+    public FontFace face() {
         return face;
     }
 

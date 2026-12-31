@@ -4,19 +4,25 @@ import com.zergatul.font.ttf.ColorImage;
 import com.zergatul.font.ttf.CoverageMask;
 import com.zergatul.font.ttf.DeferredGlyph;
 import com.zergatul.font.ttf.DeferredLayer;
+import com.zergatul.font.ttf.FallbackProvider;
+import com.zergatul.font.ttf.FallbackStrategy;
 import com.zergatul.font.ttf.FontData;
 import com.zergatul.font.ttf.FontFace;
 import com.zergatul.font.ttf.FontFile;
 import com.zergatul.font.ttf.FontFormatException;
+import com.zergatul.font.ttf.FontInstance;
 import com.zergatul.font.ttf.GlyphKey;
 import com.zergatul.font.ttf.GlyphRequest;
 import com.zergatul.font.ttf.LayoutCache;
+import com.zergatul.font.ttf.NamedInstance;
 import com.zergatul.font.ttf.PixelBounds;
 import com.zergatul.font.ttf.PlacedTextLine;
 import com.zergatul.font.ttf.ScaledFont;
 import com.zergatul.font.ttf.SegmentedText;
 import com.zergatul.font.ttf.TextLine;
 import com.zergatul.font.ttf.TextOptions;
+import com.zergatul.font.ttf.VariationAxis;
+import com.zergatul.font.ttf.VariationSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -430,9 +436,10 @@ class BitmapTextTest {
     @Test
     void publicMethodsOnlyUsePublicTypes() {
         for (Class<?> type : List.of(ColorImage.class, CoverageMask.class, DeferredGlyph.class, DeferredLayer.class,
-                FontFace.class, FontFile.class, FontFormatException.class, GlyphKey.class, GlyphRequest.class,
-                LayoutCache.class, PixelBounds.class, PlacedTextLine.class, ScaledFont.class, SegmentedText.class,
-                TextLine.class, TextOptions.class)) {
+                FallbackProvider.class, FallbackStrategy.class, FontFace.class, FontFile.class,
+                FontFormatException.class, FontInstance.class, GlyphKey.class, GlyphRequest.class, LayoutCache.class,
+                NamedInstance.class, PixelBounds.class, PlacedTextLine.class, ScaledFont.class, SegmentedText.class,
+                TextLine.class, TextOptions.class, VariationAxis.class, VariationSettings.class)) {
             assertTrue(Modifier.isPublic(type.getModifiers()), type.getName());
             for (Method method : type.getMethods()) {
                 assertTrue(Modifier.isPublic(method.getReturnType().getModifiers()), method.toString());
@@ -442,6 +449,30 @@ class BitmapTextTest {
                 assertPublic(constructor.getParameterTypes(), constructor);
             }
         }
+    }
+
+    /** Nothing internal is public by accident, such as normalized coordinates or IDs of the font. */
+    @Test
+    void fontTypesOnlyHaveTheIntendedMethods() {
+        assertMethods(FontFace.class, 0, "axes", "fullName", "instance", "namedInstance", "namedInstances");
+        assertMethods(FontInstance.class, 0, "face");
+        assertMethods(NamedInstance.class, 0, "equals", "hashCode", "name", "postScriptName", "toString", "values");
+        assertMethods(VariationAxis.class, 0, "defaultValue", "equals", "hashCode", "hidden", "maxValue", "minValue",
+                "name", "tag", "toString");
+        assertMethods(VariationSettings.class, 1, "equals", "hashCode", "toString", "values", "with");
+        assertMethods(FallbackProvider.class, 0, "candidates", "instance");
+        assertMethods(FallbackStrategy.class, 0, "valueOf", "values");
+        assertMethods(ScaledFont.class, 2, "ascender", "descender", "equals", "face", "hashCode", "instance", "layout",
+                "layout", "layout", "layout", "layout", "lineHeight", "pixelsPerEm", "toString");
+        assertMethods(TextOptions.class, 0, "withFallback", "withFallbackProvider", "withFallbackStrategy",
+                "withKerning", "withLetterSpacing", "withLigatures", "withSamples", "withSubpixelSteps");
+    }
+
+    private static void assertMethods(Class<?> type, int constructors, String... names) {
+        assertEquals(List.of(names), Arrays.stream(type.getDeclaredMethods())
+                .filter(method -> Modifier.isPublic(method.getModifiers()) && !method.isSynthetic())
+                .map(Method::getName).sorted().toList());
+        assertEquals(constructors, type.getConstructors().length, type.getName());
     }
 
     private static void assertPublic(Class<?>[] types, Object member) {

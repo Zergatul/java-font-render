@@ -2,7 +2,10 @@ package com.zergatul.font.ttf;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -88,6 +91,47 @@ class ValueSemanticsTest {
                 new DeferredLayer(source, mask, 0));
         assertEquals("DeferredLayer[layer=" + source + ", mask=" + mask + ", color=" + 0xFF102030 + "]",
                 layer.toString());
+    }
+
+    @Test
+    void variationAxes() {
+        Optional<String> name = Optional.of("Weight");
+        VariationAxis axis = new VariationAxis("wght", 100, 400, 900, false, 256, name);
+        assertValue(axis, new VariationAxis("wght", 100, 400, 900, false, 256, Optional.of("Weight")),
+                new VariationAxis("wdth", 100, 400, 900, false, 256, name),
+                new VariationAxis("wght", 101, 400, 900, false, 256, name),
+                new VariationAxis("wght", 100, 401, 900, false, 256, name),
+                new VariationAxis("wght", 100, 400, 901, false, 256, name),
+                new VariationAxis("wght", 100, 400, 900, true, 256, name),
+                new VariationAxis("wght", 100, 400, 900, false, 257, name),
+                new VariationAxis("wght", 100, 400, 900, false, 256, Optional.empty()));
+        assertEquals("VariationAxis[tag=wght, minValue=100.0, defaultValue=400.0, maxValue=900.0, hidden=false, "
+                + "nameId=256, name=Optional[Weight]]", axis.toString());
+        assertThrows(IllegalArgumentException.class,
+                () -> new VariationAxis("wght", 100, Double.NaN, 900, false, 256, name));
+        assertThrows(NullPointerException.class, () -> new VariationAxis(null, 100, 400, 900, false, 256, name));
+        assertThrows(NullPointerException.class, () -> new VariationAxis("wght", 100, 400, 900, false, 256, null));
+    }
+
+    @Test
+    void namedInstances() {
+        Optional<String> name = Optional.of("Bold");
+        Optional<String> postScriptName = Optional.of("Test-Bold");
+        OptionalInt id = OptionalInt.of(258);
+        List<Double> values = new ArrayList<>(List.of(900.0));
+        NamedInstance named = new NamedInstance(257, name, id, postScriptName, values);
+        values.clear(); // It has a copy.
+        assertValue(named, new NamedInstance(257, name, id, postScriptName, List.of(900.0)),
+                new NamedInstance(256, name, id, postScriptName, List.of(900.0)),
+                new NamedInstance(257, Optional.empty(), id, postScriptName, List.of(900.0)),
+                new NamedInstance(257, name, OptionalInt.empty(), postScriptName, List.of(900.0)),
+                new NamedInstance(257, name, id, Optional.empty(), List.of(900.0)),
+                new NamedInstance(257, name, id, postScriptName, List.of(901.0)));
+        assertEquals("NamedInstance[nameId=257, name=Optional[Bold], postScriptNameId=OptionalInt[258], "
+                + "postScriptName=Optional[Test-Bold], values=[900.0]]", named.toString());
+        assertThrows(NullPointerException.class, () -> new NamedInstance(257, null, id, postScriptName, values));
+        assertThrows(NullPointerException.class, () -> new NamedInstance(257, name, null, postScriptName, values));
+        assertThrows(NullPointerException.class, () -> new NamedInstance(257, name, id, null, values));
     }
 
     /** @param others differ from the value in one component each */
