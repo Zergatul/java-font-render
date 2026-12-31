@@ -36,11 +36,16 @@ final class PlacedTextLine {
             double originX, double originY, GlyphPosition position) {
 
         /**
-         * Returns the distance to the pen position of the next glyph. Adjustments can make it negative. It is 0 for a
-         * {@link LineGlyph#isZeroWidthMark}.
+         * Returns the distance to the pen position of the next glyph, including {@link #letterSpacing()}. Adjustments
+         * can make it negative. Without the spacing, it is 0 for a {@link LineGlyph#isZeroWidthMark}.
          */
         double advance() {
-            return glyph.isZeroWidthMark() ? 0 : advanceWidth + kerning + positioning;
+            return (glyph.isZeroWidthMark() ? 0 : advanceWidth + kerning + positioning) + letterSpacing();
+        }
+
+        /** Returns the letter spacing between this glyph and the next one, which is 0 within a character. */
+        double letterSpacing() {
+            return glyph.spacing().after();
         }
     }
 

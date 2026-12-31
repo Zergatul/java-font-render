@@ -26,6 +26,30 @@ final class SubstitutionText {
         if (render.settings().substitutions().equals(Substitutions.NONE)) {
             return "Off. Every character has its own glyph.";
         }
+        String suppressed = suppressedLigatures(render.settings());
+        if (!suppressed.isEmpty() && applied(render).features().isEmpty()) {
+            return suppressed + " Only required substitutions apply.";
+        }
+        return (suppressed.isEmpty() ? "" : suppressed + "\n") + summaryByFont(render);
+    }
+
+    /** Returns the substitutions that were applied, which are not always all of the selected ones. */
+    private static Substitutions applied(TextRender render) {
+        return render.settings().layout().appliedSubstitutions();
+    }
+
+    /** Tells which selected ligatures the letter spacing turns off, or returns an empty string if there are none. */
+    private static String suppressedLigatures(RenderSettings settings) {
+        Substitutions selected = settings.substitutions();
+        if (settings.letterSpacing() == 0 || !selected.hasOptionalLigatures()) {
+            return "";
+        }
+        return (!selected.discretionaryLigatures() ? "Standard"
+                : selected.standardLigatures() ? "Standard and discretionary" : "Discretionary")
+                + " ligatures resume at zero spacing.";
+    }
+
+    private static String summaryByFont(TextRender render) {
         List<PlacedGlyph> fallback = render.glyphs().stream().filter(render::isFallback).toList();
         if (fallback.isEmpty()) {
             return summary(render, render.glyphs());
@@ -37,7 +61,7 @@ final class SubstitutionText {
 
     /** Describes the substitutions of all glyphs from one font. */
     private static String summary(TextRender render, List<PlacedGlyph> glyphs) {
-        Substitutions requested = render.settings().substitutions();
+        Substitutions requested = applied(render);
         boolean limited = glyphs.stream().anyMatch(glyph -> glyph.glyph().run().substitutionLimitReached());
         long positioned = glyphs.stream().filter(TextRender::isPositioned).count();
         if (!limited && positioned == 0 && !glyphs.isEmpty() && glyphs.stream().map(glyph -> glyph.glyph().run())

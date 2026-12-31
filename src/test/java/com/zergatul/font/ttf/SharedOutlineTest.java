@@ -144,7 +144,7 @@ class SharedOutlineTest {
         ScaledFont font = font(provider, TextLineTest.tables());
         LayoutGlyphs glyphs = new LayoutGlyphs();
         FaceOutline checked = glyphs.get(font.instance(), BOX).outline();
-        TextLine line = TextLine.layOutResolved(font,
+        TextLine line = TextLine.layOutResolved(font, "bjb",
                 ResolvedRun.resolve(font.instance(), FontFallback.NONE, "bjb", Substitutions.NONE, "latn", "dflt"),
                 glyphs, new LayoutSettings(Kerning.NONE, Substitutions.NONE, MarkPositioning.NONE), _ -> {},
                 new LayoutPlanCache(0));

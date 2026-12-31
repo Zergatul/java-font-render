@@ -56,7 +56,7 @@ final class LineHinter {
     TextLine hint() {
         List<Run> runs = new ArrayList<>(line.runs().size());
         List<LineGlyph> glyphs = new ArrayList<>(line.glyphs().size());
-        double x = 0;
+        double x = 0; // Letter spacing is not a part of it, and each glyph keeps its own.
         for (Run original : line.runs()) {
             List<LineGlyph> own = line.glyphs().subList(original.start(), original.end());
             HintCache.Attempt<HintedSize> size = sizes.computeIfAbsent(
@@ -76,7 +76,8 @@ final class LineHinter {
                 x += run.font().scale() * width;
             }
         }
-        return new TextLine(line.font(), line.kerning(), List.copyOf(runs), List.copyOf(glyphs), x);
+        return new TextLine(line.font(), line.kerning(), List.copyOf(runs), List.copyOf(glyphs),
+                x + LetterSpacing.total(glyphs));
     }
 
     private HintCache.Attempt<HintedSize> prepare(ScaledFont font) {

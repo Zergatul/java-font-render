@@ -252,6 +252,52 @@ class ControlPanelTest {
     }
 
     @Test
+    void letterSpacingKeepsTheSelectedLigatures() throws FontFormatException {
+        JSpinner spacing = spinner("Letter spacing");
+        AbstractButton reset = described("Reset letter spacing");
+        assertFalse(isShown(spacing) || isShown(reset));
+        assertEquals(0, panel.settings().letterSpacing());
+        panel.setMode(ViewMode.TEXT);
+        assertTrue(isShown(spacing) && isShown(reset));
+        AbstractButton standard = described("Standard ligatures and substitutions");
+        standard.doClick();
+        for (double value : new double[] { 0.35, -1.25, -99.5 }) {
+            events.clear();
+            spacing.setValue(value);
+            assertEquals(List.of("settings"), events);
+            assertEquals(value, panel.settings().letterSpacing());
+            assertEquals(Substitutions.STANDARD, panel.settings().substitutions());
+            assertTrue(standard.isSelected() && standard.isEnabled());
+            assertEquals(Theme.MUTED, standard.getForeground());
+        }
+        // The hinting is independent of it.
+        for (TextHinting hinting : TextHinting.values()) {
+            described(hinting.label + " hinting").doClick();
+            assertEquals(-99.5, panel.settings().letterSpacing());
+        }
+        ViewerFont font = TextRenderTest.font(600);
+        TextRender render = font.renderText("pp", panel.settings().withLetterSpacing(0.35));
+        panel.showLineGlyph(render, OptionalInt.of(0));
+        assertNotNull(findComponent(panel, component -> component instanceof JTextArea area
+                && area.getText().equals(ControlPanel.describeSpacing(render))));
+        assertNotNull(findComponent(panel, component -> component instanceof JTextArea area
+                && area.getText().contains("Letter spacing after it:  +0.35 px")));
+
+        events.clear();
+        reset.doClick();
+        assertEquals(List.of("settings"), events);
+        assertEquals(0, panel.settings().letterSpacing());
+        assertEquals(Substitutions.STANDARD, panel.settings().substitutions());
+        assertEquals(Theme.TEXT, standard.getForeground());
+
+        spacing.setValue(2.0);
+        events.clear();
+        panel.reset();
+        assertEquals(0, panel.settings().letterSpacing());
+        assertEquals(List.of("settings", "overlays"), events);
+    }
+
+    @Test
     void featuresCanBeIdentified() {
         assertTrue(described("Small capitals for lowercase letters").getToolTipText().contains("smcp "));
         assertTrue(described("Small capitals for uppercase letters").getToolTipText().contains("c2sc "));

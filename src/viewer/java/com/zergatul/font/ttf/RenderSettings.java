@@ -15,11 +15,12 @@ package com.zergatul.font.ttf;
  * @param coloring       colors, and whether color layers are used
  * @param fallbackStrategy how the fallback font of a line is used, which does not affect a single glyph
  * @param hinting        whether the glyphs of a line are hinted, which does not affect a single glyph
+ * @param letterSpacing  distance in pixels between the characters of a line, which does not affect a single glyph
  */
 record RenderSettings(
         int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
         Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring,
-        FallbackStrategy fallbackStrategy, TextHinting hinting) {
+        FallbackStrategy fallbackStrategy, TextHinting hinting, double letterSpacing) {
 
     static final int MAX_PIXELS_PER_EM = 1024;
     static final int UNRESTRICTED = 0;
@@ -68,16 +69,36 @@ record RenderSettings(
                 fallbackStrategy, TextHinting.OFF);
     }
 
+    /** Creates parameters without letter spacing. */
+    RenderSettings(
+            int pixelsPerEm, int samplesPerAxis, int stepsX, int stepsY, double originX, double originY,
+            Kerning kerning, Substitutions substitutions, MarkPositioning marks, Coloring coloring,
+            FallbackStrategy fallbackStrategy, TextHinting hinting) {
+        this(pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                fallbackStrategy, hinting, 0);
+    }
+
     RenderSettings withColoring(Coloring coloring) {
         return new RenderSettings(
                 pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
-                fallbackStrategy, hinting);
+                fallbackStrategy, hinting, letterSpacing);
     }
 
     RenderSettings withHinting(TextHinting hinting) {
         return new RenderSettings(
                 pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
-                fallbackStrategy, hinting);
+                fallbackStrategy, hinting, letterSpacing);
+    }
+
+    RenderSettings withLetterSpacing(double letterSpacing) {
+        return new RenderSettings(
+                pixelsPerEm, samplesPerAxis, stepsX, stepsY, originX, originY, kerning, substitutions, marks, coloring,
+                fallbackStrategy, hinting, letterSpacing);
+    }
+
+    /** Returns what selects and positions the glyphs of a line. */
+    LayoutSettings layout() {
+        return new LayoutSettings(kerning, substitutions, marks).withLetterSpacing(letterSpacing);
     }
 
     /** Resolves the requested origin. */

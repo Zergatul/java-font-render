@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
 final class SegmentedText {
 
     /** An extended grapheme cluster of Unicode, as far as this Java version knows its characters. */
-    private static final Pattern GRAPHEME = Pattern.compile("\\X");
+    static final Pattern GRAPHEME = Pattern.compile("\\X");
 
     private final List<String> segments;
     private final String text;

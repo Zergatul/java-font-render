@@ -36,6 +36,9 @@ final class TextPainter extends CanvasPainter {
     /** Adjustments of the selected features, which are not a part of the kerning. */
     static final Color POSITIONING = new Color(0x1D66D6);
 
+    /** Letter spacing after a glyph, which can also be negative. */
+    static final Color SPACING = new Color(0x7A3FD1);
+
     /** Smallest average distance on the screen between glyphs with their own marks. */
     private static final double MIN_GLYPH_SPACING = 6;
 
@@ -202,23 +205,29 @@ final class TextPainter extends CanvasPainter {
             if (textWidth + 2 <= right - left) {
                 graphics.setFont(TAG_FONT);
                 graphics.setColor(glyph.glyph().kerning() != 0 ? KERNING
-                        : glyph.glyph().positioning().xAdvance() != 0 ? POSITIONING : color);
+                        : glyph.glyph().positioning().xAdvance() != 0 ? POSITIONING
+                        : glyph.letterSpacing() != 0 ? SPACING : color);
                 graphics.drawString(text, (float) ((left + right - textWidth) / 2),
                         (float) (ruler + RULER_TICK + metrics.getAscent()));
             }
         }
         // On top of the ruler, from where each next glyph would be without the adjustment. The kerning follows the
-        // other features. If it goes back over them, both remain visible because of their thickness.
+        // other features, and the letter spacing comes last. If one goes back over another, all of them remain visible
+        // because of their thickness.
         for (int i : visible) {
             PlacedGlyph glyph = render.glyphs().get(i);
             double positioned = glyph.x() + glyph.advanceWidth() + glyph.positioning();
+            double end = glyph.x() + glyph.advance();
+            double unspaced = end - glyph.letterSpacing();
             if (glyph.glyph().positioning().xAdvance() != 0) {
                 paintRuler(viewport.toScreenX(glyph.x() + glyph.advanceWidth()), viewport.toScreenX(positioned),
                         ruler, POSITIONING, 7);
             }
             if (glyph.glyph().kerning() != 0) {
-                paintRuler(viewport.toScreenX(positioned),
-                        viewport.toScreenX(glyph.x() + glyph.advance()), ruler, KERNING, 4);
+                paintRuler(viewport.toScreenX(positioned), viewport.toScreenX(unspaced), ruler, KERNING, 4);
+            }
+            if (glyph.letterSpacing() != 0) {
+                paintRuler(viewport.toScreenX(unspaced), viewport.toScreenX(end), ruler, SPACING, 2);
             }
         }
     }

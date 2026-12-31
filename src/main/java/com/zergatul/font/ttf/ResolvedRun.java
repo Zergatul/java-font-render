@@ -57,14 +57,15 @@ record ResolvedRun(
      * Returns the same as {@link #resolve(FontInstance, FontFallback, String, Substitutions, String, String)}, also for
      * a text of several segments.
      *
-     * @param settings only the substitutions, script and language affect the result. The others select the plans, so
-     *                 use the same for {@link TextLine#layOutResolved}.
+     * @param settings only the {@linkplain LayoutSettings#appliedSubstitutions() applied substitutions}, script and
+     *                 language affect the result. The others select the plans, so use the same for
+     *                 {@link TextLine#layOutResolved}.
      * @param plans    has lookups of earlier lines, and receives those that are missing
      */
     static List<ResolvedRun> resolve(
             FontInstance primary, FontFallback fallback, SegmentedText text, LayoutSettings settings,
             LayoutPlanCache plans) throws FontFormatException {
-        Substitutions requested = settings.substitutions();
+        Substitutions requested = settings.appliedSubstitutions();
         List<ResolvedGlyph> characters = ResolvedGlyph.resolve(primary.face(), fallback, text);
         // Instances and lookups are requested only once for each face, no matter how many runs it has, whether the
         // answers would differ or what the cache keeps. The primary face is often the only one.
@@ -120,7 +121,7 @@ record ResolvedRun(
     private record FaceRules(FontInstance instance, Optional<GsubSubstitution> substitution) {
 
         static FaceRules select(FontInstance instance, LayoutSettings settings, LayoutPlanCache plans) {
-            return new FaceRules(instance, settings.substitutions().equals(Substitutions.NONE)
+            return new FaceRules(instance, settings.appliedSubstitutions().equals(Substitutions.NONE)
                     ? Optional.empty() : plans.plan(instance.face(), settings).substitution());
         }
     }

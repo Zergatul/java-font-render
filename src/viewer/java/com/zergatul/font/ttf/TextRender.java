@@ -110,12 +110,12 @@ record TextRender(
         FontFallback candidates = (fallback.isPresent()
                 ? FontFallback.ofInstances(fallback.get().instance()) : FontFallback.NONE)
                 .with(settings.fallbackStrategy());
-        LayoutSettings features = new LayoutSettings(settings.kerning(), settings.substitutions(), settings.marks());
+        LayoutSettings features = settings.layout();
         List<ResolvedRun> runs = ResolvedRun.resolve(instance, candidates, text, features, plans);
         LayoutGlyphs glyphs = checkOutlines(instance.face(), runs, outlines);
         List<PairAdjustment> kerning = new ArrayList<>();
         TextLine layout = TextLine.layOutResolved(
-                new ScaledFont(instance, settings.pixelsPerEm()), runs, glyphs, features,
+                new ScaledFont(instance, settings.pixelsPerEm()), text.text(), runs, glyphs, features,
                 step -> {
                     if (kerning.size() <= MAX_KERNING_STEPS) { // one more, to tell that there are too many
                         kerning.add(step);
@@ -459,6 +459,11 @@ record TextRender(
     /** Returns the part of the advance width of the line that comes from other features, in pixels. */
     double positioning() {
         return glyphs().stream().mapToDouble(PlacedGlyph::positioning).sum();
+    }
+
+    /** Returns the part of the advance width of the line that comes from letter spacing, in pixels. */
+    double letterSpacing() {
+        return LetterSpacing.total(line.line().glyphs());
     }
 
     /** Returns the font that a glyph comes from, which is either the primary one of this line or its fallback. */

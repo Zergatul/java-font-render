@@ -67,6 +67,21 @@ class SliderSpinnerTest {
         assertFalse(slider.isEnabled() || spinner.isEnabled());
     }
 
+    @Test
+    void valuesCanBeBeyondTheSlider() throws InterruptedException, InvocationTargetException {
+        SwingUtilities.invokeAndWait(() -> {
+            SliderSpinner control = SliderSpinner.ofFractions("Spacing", "Spacing", 100, 5, 0.05, () -> {});
+            JSlider slider = component(control, JSlider.class);
+            for (double value : new double[] { 37.5, -100, -5.25, 4.99, 0 }) {
+                control.setValue(value);
+                assertEquals(value, control.value());
+                assertEquals(Math.clamp(Math.round(value * 100), -500, 500), slider.getValue());
+            }
+            slider.setValue(-500);
+            assertEquals(-5.0, control.value());
+        });
+    }
+
     private static <T> T component(SliderSpinner control, Class<T> type) {
         return Arrays.stream(control.getComponents())
                 .filter(type::isInstance).map(type::cast).findFirst().orElseThrow();

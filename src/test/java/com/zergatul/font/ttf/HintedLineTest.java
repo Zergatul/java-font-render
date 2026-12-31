@@ -156,6 +156,35 @@ class HintedLineTest {
     }
 
     @Test
+    void letterSpacingIsAddedUpBeforeRounding() throws FontFormatException {
+        LayoutSettings settings = new LayoutSettings(Kerning.GPOS, SMALL_CAPS, MarkPositioning.GPOS_STACKED);
+        for (double distance : new double[] { 0.3, -0.3, 0.5, 2 }) {
+            for (double start : new double[] { 0, 0.4, -7.25 }) {
+                TextLine line = TextLine.layOut(font(16), SegmentedText.of("bba" + ACUTE + ACUTE + "bwbxb b"),
+                        settings.withLetterSpacing(distance)).hinted(cache);
+                int[] gaps = { 0, 1, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9 };
+                PlacedTextLine placed = line.place(start, 0, UNRESTRICTED);
+                for (int i = 0; i < gaps.length; i++) {
+                    LineGlyph glyph = line.glyphs().get(i);
+                    PlacedGlyph own = placed.glyphs().get(i);
+                    double origin = start + fit(glyph).originX() + gaps[i] * distance;
+                    assertEquals(origin, own.originX(), 1e-9);
+                    assertEquals(0, own.position().fractionX());
+                    assertTrue(Math.abs(own.position().x() - origin) <= 0.5 + 1e-9);
+                }
+                // The marks keep their whole distance to the letter, and so does everything without a gap.
+                assertEquals(7, placed.glyphs().get(3).position().x() - placed.glyphs().get(2).position().x());
+                assertEquals(placed.glyphs().get(3).position().x(), placed.glyphs().get(4).position().x());
+                double natural = layOut(font(16), "bba" + ACUTE + ACUTE + "bwbxb b").hinted(cache).advanceWidth();
+                assertEquals(natural + 9 * distance, line.advanceWidth(), 1e-9);
+                assertEquals(start + line.advanceWidth(), placed.logicalBounds().right(), 1e-9);
+                assertEquals(start + line.advanceWidth(),
+                        placed.glyphs().getLast().x() + placed.glyphs().getLast().advance(), 1e-9);
+            }
+        }
+    }
+
+    @Test
     void handlesEmptyLines() throws FontFormatException {
         TextLine line = layOut(font(16), "").hinted(cache);
         assertEquals(List.of(), line.glyphs());

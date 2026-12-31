@@ -36,7 +36,7 @@ final class LayoutPlan {
     /** Creates a plan without reading anything. */
     LayoutPlan(FontFace face, LayoutSettings settings) {
         this.face = Objects.requireNonNull(face, "face");
-        this.settings = Objects.requireNonNull(settings, "settings");
+        this.settings = settings.forLookups();
     }
 
     /** Returns the substitutions, see {@link FontFace#gsubSubstitution(String, String, Substitutions)}. */

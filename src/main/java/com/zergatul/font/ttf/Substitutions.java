@@ -29,10 +29,12 @@ import java.util.Objects;
  * @param uppercaseSmallCaps     whether to apply {@code c2sc}, which replaces capital letters by small capitals. With
  *                               both, all letters look the same. Neither changes the text, and small capitals are never
  *                               made up from other glyphs if the font has none.
+ * @param requiredOnly           whether everything that comes with any feature still applies if all choices above are
+ *                               off, which is the difference to {@link #NONE}. It is always false with any of them.
  */
 record Substitutions(
         boolean standardLigatures, boolean discretionaryLigatures, FigureSpacing figureSpacing,
-        FigureStyle figureStyle, boolean lowercaseSmallCaps, boolean uppercaseSmallCaps) {
+        FigureStyle figureStyle, boolean lowercaseSmallCaps, boolean uppercaseSmallCaps, boolean requiredOnly) {
 
     /**
      * Widths of the digits. The font decides which glyphs change. If it does not have the feature, its digits can
@@ -68,6 +70,16 @@ record Substitutions(
     Substitutions {
         Objects.requireNonNull(figureSpacing, "figureSpacing");
         Objects.requireNonNull(figureStyle, "figureStyle");
+        // Equal selections have to be equal, since they share their lookups.
+        requiredOnly &= !standardLigatures && !discretionaryLigatures && figureSpacing == FigureSpacing.DEFAULT
+                && figureStyle == FigureStyle.DEFAULT && !lowercaseSmallCaps && !uppercaseSmallCaps;
+    }
+
+    Substitutions(
+            boolean standardLigatures, boolean discretionaryLigatures, FigureSpacing figureSpacing,
+            FigureStyle figureStyle, boolean lowercaseSmallCaps, boolean uppercaseSmallCaps) {
+        this(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle, lowercaseSmallCaps,
+                uppercaseSmallCaps, false);
     }
 
     /** Creates choices without small capitals. */
@@ -79,32 +91,46 @@ record Substitutions(
 
     Substitutions withStandardLigatures(boolean standardLigatures) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
     }
 
     Substitutions withDiscretionaryLigatures(boolean discretionaryLigatures) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
     }
 
     Substitutions with(FigureSpacing figureSpacing) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
     }
 
     Substitutions with(FigureStyle figureStyle) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
     }
 
     Substitutions withLowercaseSmallCaps(boolean lowercaseSmallCaps) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
     }
 
     Substitutions withUppercaseSmallCaps(boolean uppercaseSmallCaps) {
         return new Substitutions(standardLigatures, discretionaryLigatures, figureSpacing, figureStyle,
-                lowercaseSmallCaps, uppercaseSmallCaps);
+                lowercaseSmallCaps, uppercaseSmallCaps, requiredOnly);
+    }
+
+    /**
+     * Returns the same choices without standard and discretionary ligatures. Unlike turning them off one by one, this
+     * never turns off what the font requires, so it differs from {@link #NONE} unless this is already the same.
+     */
+    Substitutions withoutOptionalLigatures() {
+        return new Substitutions(false, false, figureSpacing, figureStyle, lowercaseSmallCaps, uppercaseSmallCaps,
+                !equals(NONE));
+    }
+
+    /** Tells whether {@link #withoutOptionalLigatures} would turn off anything. */
+    boolean hasOptionalLigatures() {
+        return standardLigatures || discretionaryLigatures;
     }
 
     /**
@@ -125,7 +151,8 @@ record Substitutions(
     }
 
     /**
-     * Returns the tags of the selected features, without those that are always on. It is only empty for {@link #NONE}.
+     * Returns the tags of the selected features, without those that are always on. It is empty for {@link #NONE}, and
+     * if only those are left, see {@link #requiredOnly}.
      * The font determines the lookup order independently of the order of these tags.
      */
     List<String> features() {

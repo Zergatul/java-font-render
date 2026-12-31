@@ -25,9 +25,15 @@ final class SliderSpinner extends JPanel {
 
     /** Creates a control for a symmetric range around 0. The slider moves in hundredths. */
     static SliderSpinner ofFractions(String name, String tooltip, double limit, double step, Runnable onChange) {
-        int sliderLimit = (int) Math.round(limit * 100);
+        return ofFractions(name, tooltip, limit, limit, step, onChange);
+    }
+
+    /** Creates the same control with a slider that only covers the middle of the range. */
+    static SliderSpinner ofFractions(
+            String name, String tooltip, double limit, double sliderLimit, double step, Runnable onChange) {
+        int end = (int) Math.round(sliderLimit * 100);
         return new SliderSpinner(name, tooltip, new DecimalModel(0, -limit, limit, step), DecimalModel.PATTERN,
-                -sliderLimit, sliderLimit, 100, onChange);
+                -end, end, 100, onChange);
     }
 
     /**

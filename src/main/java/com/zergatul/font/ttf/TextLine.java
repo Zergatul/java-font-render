@@ -40,7 +40,8 @@ import java.util.function.Consumer;
  * kerning and positions, and only substitutions are limited to one segment at a time.
  *
  * <p>Within a run, the pen is tracked in whole font units, which are scaled only once for each position. Neither
- * rounding errors nor positioning on the pixel grid accumulate along it.
+ * rounding errors nor positioning on the pixel grid accumulate along it. {@link LetterSpacing} is in pixels instead,
+ * and added to the scaled positions.
  *
  * <p>A line is not hinted at first. {@link #hinted} returns one with hinted glyphs at whole pixels.
  */
@@ -59,7 +60,8 @@ final class TextLine {
      *                      {@link TextLine#kerning()}.
      * @param start         index of the first glyph in the line, after substitutions
      * @param end           index after the last glyph
-     * @param x             distance in pixels from the start of the line to the start of the run, not rounded
+     * @param x             distance in pixels from the start of the line to the start of the run, not rounded and
+     *                      without any letter spacing, see {@link LineGlyph#spacing()}
      * @param substitutionLimitReached whether the run was left unchanged because substitutions exceeded a limit, see
      *                      {@link GsubSubstitution}
      * @param positioningFeatures tags of the requested features that the font supports in {@code GPOS}, apart from
@@ -107,8 +109,8 @@ final class TextLine {
      * @param glyphId      glyph after substitutions, or 0 (.notdef) of the primary font if no font has the character
      * @param outline      outline relative to the glyph origin, which already includes the left side bearing. All
      *                     occurrences of a glyph in the line share it.
-     * @param x            distance from the start of the run to the pen position of the glyph, negative if
-     *                     adjustments move it there
+     * @param x            distance from the start of the run to the pen position of the glyph without any letter
+     *                     spacing, negative if adjustments move it there
      * @param advanceWidth advance width from the font without any adjustments, can be 0. It is that of the instance,
      *                     or the default one if the font cannot adjust it, see {@link FontInstance#metrics(int)}.
      * @param kerning      adjustment of the distance to the next pen position by the kerning, negative if the glyphs
@@ -127,15 +129,22 @@ final class TextLine {
      * @param attachment   attachment to a base glyph, a component of a ligature or an earlier mark, or empty if there
      *                     is none
      * @param fit          place in whole pixels, present if and only if the run is hinted
+     * @param spacing      letter spacing in pixels around the glyph, which none of the other values include
      */
     record LineGlyph(
             Run run, List<ResolvedGlyph> characters, boolean isExpanded, int glyphId, FaceOutline outline,
             long x, int advanceWidth, int kerning, int xPlacement, int yPlacement, ValueRecord positioning,
-            boolean isZeroWidthMark, Optional<MarkAttachment> attachment, Optional<GridFit> fit) {
+            boolean isZeroWidthMark, Optional<MarkAttachment> attachment, Optional<GridFit> fit,
+            LetterSpacing spacing) {
 
         LineGlyph with(Run run, Optional<GridFit> fit) {
             return new LineGlyph(run, characters, isExpanded, glyphId, outline, x, advanceWidth, kerning, xPlacement,
-                    yPlacement, positioning, isZeroWidthMark, attachment, fit);
+                    yPlacement, positioning, isZeroWidthMark, attachment, fit, spacing);
+        }
+
+        LineGlyph with(LetterSpacing spacing) {
+            return new LineGlyph(run, characters, isExpanded, glyphId, outline, x, advanceWidth, kerning, xPlacement,
+                    yPlacement, positioning, isZeroWidthMark, attachment, fit, spacing);
         }
 
         /** Returns the first code point from the text, or the value of an unpaired surrogate. */
@@ -183,8 +192,8 @@ final class TextLine {
         }
 
         /**
-         * Returns the distance to the next pen position or the end of the run. Adjustments can make it negative. It is
-         * 0 for a {@link #isZeroWidthMark}.
+         * Returns the distance to the next pen position or the end of the run, without any letter spacing. Adjustments
+         * can make it negative. It is 0 for a {@link #isZeroWidthMark}.
          */
         long advance() {
             return isZeroWidthMark ? 0 : (long) advanceWidth + kerning + positioning.xAdvance();
@@ -208,7 +217,7 @@ final class TextLine {
 
         /** Returns the horizontal pen position on the canvas in pixels. */
         double canvasPenX(double lineX) {
-            return lineX + (run.x() + (fit.isPresent() ? fit.get().x() : font().scale() * x));
+            return lineX + (run.x() + (fit.isPresent() ? fit.get().x() : font().scale() * x) + spacing.before());
         }
 
         /**
@@ -217,7 +226,8 @@ final class TextLine {
          * @param lineX start of the line on the canvas
          */
         double canvasX(double lineX) {
-            return lineX + (run.x() + (fit.isPresent() ? fit.get().originX() : font().scale() * originX()));
+            return lineX + (run.x() + (fit.isPresent() ? fit.get().originX() : font().scale() * originX())
+                    + spacing.before());
         }
 
         /** Returns the ideal vertical position of the glyph origin on the canvas in pixels, before positioning. */
@@ -555,7 +565,8 @@ final class TextLine {
      * <p>Boundaries only affect substitutions, which are applied as if every segment was alone, see
      * {@link GsubSubstitution}. If the font has nothing to combine or replace there, the line is the same as that of
      * the joined text. Fonts are selected for the joined text, and segments do not start a new {@link Run}. Kerning,
-     * other positioning and marks do not take segments into account, so there is also kerning between two of them.
+     * other positioning and marks do not take segments into account, so there is also kerning between two of them. The
+     * same applies to {@linkplain LayoutSettings#letterSpacing() letter spacing}.
      */
     static TextLine layOut(
             ScaledFont font, FontFallback fallback, SegmentedText text, LayoutSettings settings,
@@ -564,7 +575,7 @@ final class TextLine {
         Objects.requireNonNull(fallback, "fallback");
         LayoutGlyphs glyphs = outlines.isPresent() ? new LayoutGlyphs(outlines.get()) : new LayoutGlyphs();
         List<ResolvedRun> resolvedRuns = ResolvedRun.resolve(font.instance(), fallback, text, settings, plans);
-        return layOutResolved(font, resolvedRuns, glyphs, settings, trace, plans);
+        return layOutResolved(font, text.text(), resolvedRuns, glyphs, settings, trace, plans);
     }
 
     /**
@@ -576,19 +587,21 @@ final class TextLine {
             ScaledFont font, List<ResolvedRun> resolvedRuns, Kerning kerning, Substitutions requested,
             MarkPositioning marks, String script, String language, Consumer<PairAdjustment> trace)
             throws FontFormatException {
-        return layOutResolved(font, resolvedRuns, new LayoutGlyphs(),
+        // These runs can come from glyph IDs alone. Without spacing we need no source text.
+        return layOutResolved(font, "", resolvedRuns, new LayoutGlyphs(),
                 new LayoutSettings(kerning, requested, marks, script, language), trace, new LayoutPlanCache(0));
     }
 
     /**
      * Lays out the same line as the method above, without reading the glyphs again that the caller has already checked.
      *
+     * @param text     original text for letter spacing, unused when spacing is zero
      * @param shared   glyphs of this line that are already known. The others are added.
      * @param settings the same as for the runs
      * @param plans    has lookups of earlier lines, and receives those that are missing
      */
     static TextLine layOutResolved(
-            ScaledFont font, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, LayoutSettings settings,
+            ScaledFont font, String text, List<ResolvedRun> resolvedRuns, LayoutGlyphs shared, LayoutSettings settings,
             Consumer<PairAdjustment> trace, LayoutPlanCache plans) throws FontFormatException {
         // The plans are requested only once for each instance, no matter how many runs it has or what the cache keeps.
         FontPositioning primary = FontPositioning.select(font, plans.plan(font.face(), settings));
@@ -644,16 +657,19 @@ final class TextLine {
                 glyphs[start + i] = new LineGlyph(
                         run, substituted.characters(), substituted.isExpanded(), glyphIds[i], entry.outline(), x,
                         advanceWidth, kern.xAdvance(), xPlacement, yPlacement, positioning, adjustments.marks().get(i),
-                        attachment, Optional.empty());
+                        attachment, Optional.empty(), LetterSpacing.NONE);
                 x += glyphs[start + i].advance();
             }
             start += glyphIds.length;
             runX += run.font().scale() * x;
         }
-        if (!Double.isFinite(runX)) {
+        LetterSpacing.apply(text, glyphs, settings.letterSpacing());
+        List<LineGlyph> spaced = List.of(glyphs);
+        double width = runX + LetterSpacing.total(spaced);
+        if (!Double.isFinite(width)) {
             throw new IllegalArgumentException("Cannot represent the width of the line");
         }
-        return new TextLine(font, primary.kerning(), List.of(runs), List.of(glyphs), runX);
+        return new TextLine(font, primary.kerning(), List.of(runs), spaced, width);
     }
 
     /** Converts the indices of a run to those of the line. */
@@ -778,6 +794,8 @@ final class TextLine {
      * <li>If a glyph cannot be hinted, only this one has the outline of the font. It has a rounded advance width and is
      *     at a whole pixel as well, see {@link GridFit#problem}.
      * <li>Glyphs are always drawn at whole pixels, regardless of any {@link GlyphPositioning}.
+     * <li>{@link LetterSpacing} keeps its fraction. All of it before a glyph is added up before the glyph is moved to a
+     *     whole pixel, so single gaps can differ by a pixel, but the line has the requested spacing on average.
      * </ul>
      *
      * <p>All other runs stay as they are. This applies to fonts with CFF outlines, to variable fonts that are not at
@@ -815,8 +833,9 @@ final class TextLine {
         if (glyph.fit().isEmpty()) {
             return positioning.resolve(glyph.canvasX(x), glyph.canvasY(baseline));
         }
-        // The start of the run is rounded only once, so that the distances between its glyphs are exact.
-        GlyphPosition start = WHOLE_PIXELS.resolve(x + glyph.run().x(), baseline);
+        // Only the start of the run and the letter spacing have fractions. Rounding their sum keeps the distances exact
+        // between glyphs without a gap, such as a letter and its marks, and does not accumulate errors along the line.
+        GlyphPosition start = WHOLE_PIXELS.resolve(x + (glyph.run().x() + glyph.spacing().before()), baseline);
         long originX = start.x() + glyph.fit().get().originX();
         long originY = start.baselineY() - glyph.fit().get().originY();
         return WHOLE_PIXELS.resolve(originX, originY);
@@ -840,7 +859,7 @@ final class TextLine {
         LineGlyph original = new LineGlyph(glyph.run(), glyph.characters(), glyph.isExpanded(), glyph.glyphId(),
                 glyph.outline(), glyph.x() - advance, glyph.advanceWidth(), glyph.kerning(),
                 glyph.xPlacement() - value.xPlacement(), glyph.yPlacement() - value.yPlacement(), glyph.positioning(),
-                glyph.isZeroWidthMark(), glyph.attachment(), moved);
+                glyph.isZeroWidthMark(), glyph.attachment(), moved, glyph.spacing());
         return resolve(original, x, drawnBaseline(baselineY), positioning);
     }
 
@@ -881,8 +900,9 @@ final class TextLine {
 
     /**
      * Returns the sum of all advance widths and their adjustments in pixels, except for those of marks without a width.
-     * It does not depend on where the line is placed. Glyphs can extend beyond it on both sides. Extreme adjustments
-     * can make it negative.
+     * It includes the {@linkplain LetterSpacing letter spacing}, of which there is none before the first and after the
+     * last character. It does not depend on where the line is placed. Glyphs can extend beyond it on both sides.
+     * Extreme adjustments can make it negative.
      */
     double advanceWidth() {
         return advanceWidth;

@@ -117,6 +117,10 @@ final class ControlPanel extends JPanel implements Scrollable {
     private static final int DEFAULT_STEPS_X = 4;
     private static final int DEFAULT_STEPS_Y = 1;
     private static final Kerning DEFAULT_KERNING = Kerning.NONE;
+
+    /** Largest letter spacing in either direction in pixels. The slider only covers common distances. */
+    private static final double MAX_LETTER_SPACING = 100;
+    private static final double MAX_SLIDER_SPACING = 5;
     private static final Color DEFAULT_INK = Theme.INK;
 
     private final Listener listener;
@@ -147,6 +151,8 @@ final class ControlPanel extends JPanel implements Scrollable {
     private final JCheckBox lowercaseSmallCaps = checkBox("Lowercase");
     private final JCheckBox uppercaseSmallCaps = checkBox("Uppercase");
     private final JTextArea substitutionNote = note();
+    private final SliderSpinner letterSpacing;
+    private final JTextArea spacingNote = note(1);
     private final JCheckBox attachMarks = checkBox("Attach to base glyphs");
     private final JCheckBox stackMarks = checkBox("Stack on other marks");
     private final JTextArea markNote = note(1);
@@ -226,6 +232,11 @@ final class ControlPanel extends JPanel implements Scrollable {
         offsetY = SliderSpinner.ofFractions(
                 "Offset Y", "Requested baseline in pixels, positive down", 1, 0.05, this::settingsChanged);
 
+        letterSpacing = SliderSpinner.ofFractions(
+                "Letter spacing", "Distance in pixels to add between characters, negative to move them closer together."
+                        + " The slider goes up to 5 in both directions.",
+                MAX_LETTER_SPACING, MAX_SLIDER_SPACING, 0.05, this::letterSpacingChanged);
+
         for (ViewMode mode : ViewMode.values()) {
             modeRows.put(mode, new ArrayList<>());
         }
@@ -275,7 +286,8 @@ final class ControlPanel extends JPanel implements Scrollable {
                         segmentColorRow.isVisible()
                                 ? segmentColors.colors().stream().map(Color::getRGB).toList() : List.of()),
                 fallbackStrategies.get(FallbackStrategy.COMBINING_SEQUENCE).isSelected()
-                        ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER, textHinting());
+                        ? FallbackStrategy.COMBINING_SEQUENCE : FallbackStrategy.CHARACTER,
+                textHinting(), letterSpacing.value());
     }
 
     private TextHinting textHinting() {
@@ -305,6 +317,15 @@ final class ControlPanel extends JPanel implements Scrollable {
         // Both panels have the same font while a glyph of the fallback is shown on its own.
         variations.refresh();
         fallbackVariations.refresh();
+        settingsChanged();
+    }
+
+    /** Shows that optional ligatures have no effect, but keeps them selected for when the spacing is 0 again. */
+    private void letterSpacingChanged() {
+        boolean isSuppressed = letterSpacing.value() != 0;
+        for (JCheckBox checkBox : List.of(standardLigatures, discretionaryLigatures)) {
+            checkBox.setForeground(isSuppressed ? Theme.MUTED : Theme.TEXT);
+        }
         settingsChanged();
     }
 
@@ -455,6 +476,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         attachMarks.setSelected(false);
         stackMarks.setSelected(false);
         stackMarks.setEnabled(false);
+        letterSpacing.setValue(0.0);
         hintings.get(TextHinting.OFF).setSelected(true);
         kerning.get(DEFAULT_KERNING).setSelected(true);
         fallbackStrategies.get(FallbackStrategy.CHARACTER).setSelected(true);
@@ -530,6 +552,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         nextInLine.setEnabled(index.orElse(-1) < count - 1);
         openLineGlyph.setEnabled(index.isPresent());
         substitutionNote.setText(render == null ? "" : SubstitutionText.summary(render));
+        spacingNote.setText(render == null ? "" : describeSpacing(render));
         markNote.setText(render == null ? "" : MarkText.summary(render));
         strategyNote.setText(render == null ? "" : FallbackText.strategy(render, index));
         kerningNote.setText(render == null ? "" : describeKerning(render));
@@ -579,6 +602,8 @@ final class ControlPanel extends JPanel implements Scrollable {
                 .map(part -> "\nGlyph " + part + " for " + GlyphInput.describe(codePoint, variation) + ".").orElse("")
                 + (TextRender.isPositioned(placed)
                         ? "\nPositioned by features:  " + KerningText.values(placed.glyph().positioning()) : "")
+                + (placed.letterSpacing() != 0
+                        ? "\nLetter spacing after it:  " + formatShift(placed.letterSpacing()) + " px" : "")
                 + MarkText.details(render, index.getAsInt()).map(details -> "\n" + details).orElse("")
                 + HintingText.problem(placed).map(problem -> "\nNot hinted:  " + problem + ".").orElse(""));
         lineNote.setForeground(missing ? Theme.WARNING : Theme.TEXT);
@@ -636,6 +661,16 @@ final class ControlPanel extends JPanel implements Scrollable {
         revalidate();
     }
 
+    /** Shows the contribution of the gaps alone, separate from changes in substitutions. */
+    static String describeSpacing(TextRender render) {
+        if (render.settings().letterSpacing() == 0) {
+            return "Off. Nonzero spacing disables optional ligatures.";
+        }
+        long gaps = render.glyphs().stream().filter(glyph -> glyph.letterSpacing() != 0).count();
+        return String.format(Locale.US, "%,d %s, %s px in total.", gaps, gaps == 1 ? "gap" : "gaps",
+                formatShift(render.letterSpacing()));
+    }
+
     /** Explains which kerning was used and why it does or does not change the line. */
     static String describeKerning(TextRender render) {
         Kerning requested = render.settings().kerning();
@@ -645,6 +680,7 @@ final class ControlPanel extends JPanel implements Scrollable {
             }
             return render.glyphs().stream().anyMatch(TextRender::isPositioned)
                     ? "Off. Only the selected features position glyphs."
+                    : render.letterSpacing() != 0 ? "Off. Only the letter spacing adjusts the advance widths."
                     : "Off. Glyphs follow each other at their advance widths.";
         }
         Kerning source = render.line().line().kerning();
@@ -857,6 +893,7 @@ final class ControlPanel extends JPanel implements Scrollable {
         addSubstitutions();
         substitutionNote.setForeground(Theme.MUTED);
         addWide(substitutionNote, 2);
+        addLetterSpacing();
 
         Theme.describe(attachMarks, "Attach marks to base glyphs",
                 "Place accents and other marks by the anchors of the GPOS mark feature for Latin. They have no width"
@@ -923,6 +960,20 @@ final class ControlPanel extends JPanel implements Scrollable {
         addRow("Hinting", row, 6);
         hintingNote.setForeground(Theme.MUTED);
         addWide(hintingNote, 2);
+    }
+
+    private void addLetterSpacing() {
+        JButton reset = Theme.describe(new JButton("0"), "Reset letter spacing",
+                "Set the letter spacing to 0, and apply the selected ligatures again");
+        reset.setMargin(new Insets(2, 6, 2, 6));
+        reset.addActionListener(_ -> letterSpacing.setValue(0.0));
+        JPanel row = new JPanel(new BorderLayout(6, 0));
+        row.setOpaque(false);
+        row.add(letterSpacing);
+        row.add(reset, BorderLayout.LINE_END);
+        addRow("Spacing", row, 6);
+        spacingNote.setForeground(Theme.MUTED);
+        addWide(spacingNote, 2);
     }
 
     private void addSubstitutions() {

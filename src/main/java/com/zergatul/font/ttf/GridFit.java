@@ -4,7 +4,8 @@ import java.util.Optional;
 
 /**
  * Place of a glyph in a run whose font is hinted, see {@link TextLine#hinted}. All distances are whole pixels and
- * relative to the start of the run. The glyph itself still has the values from the font in font units.
+ * relative to the start of the run, without any {@link LetterSpacing}, which can have a fraction. The glyph itself
+ * still has the values from the font in font units.
  *
  * @param x            pen position
  * @param advanceWidth advance width after hinting, or the rounded one of the font if the glyph could not be hinted

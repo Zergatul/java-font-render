@@ -10,9 +10,11 @@ import java.util.function.Predicate;
  * them again. Those that have not been used for the longest time are dropped first. Pass it to
  * {@link TextLine#layOut(ScaledFont, String, LayoutSettings, LayoutPlanCache, java.util.Optional)}.
  *
- * <p>There is one plan for each face and {@link LayoutSettings}. A fallback font gets its own when a line uses it for
- * the first time. All sizes and instances of a face share a plan, while the values that vary are still determined for
- * each instance. The rules are applied again to every line. The cache keeps neither texts nor results.
+ * <p>There is one plan for each face and {@link LayoutSettings}, where the amount of letter spacing does not matter. It
+ * only decides whether there are optional ligatures, see {@link LayoutSettings#forLookups()}. A fallback font gets its
+ * own when a line uses it for the first time. All sizes and instances of a face share a plan, while the values that
+ * vary are still determined for each instance. The rules are applied again to every line. The cache keeps neither texts
+ * nor results.
  *
  * <p>Unlike an {@link OutlineCache}, which is independent of this one, it keeps the faces and the data of their fonts in
  * memory. Call {@link #removeIf} when a font is closed, or drop the cache together with its fonts.
@@ -45,7 +47,7 @@ final class LayoutPlanCache {
         if (maxPlans == 0) {
             return new LayoutPlan(face, settings);
         }
-        Key key = new Key(face.key(), settings);
+        Key key = new Key(face.key(), settings.forLookups());
         LayoutPlan plan = plans.get(key);
         if (plan == null) {
             plan = new LayoutPlan(face, settings);
