@@ -17,7 +17,12 @@ import java.util.function.Consumer;
  * creates it.
  *
  * <p>For an image of the line alone, call {@link #toImage}. To measure it or to draw it together with others, use
- * {@link #place} first. A line is immutable, and can be placed and drawn any number of times.
+ * {@link #place} first. To draw with a glyph atlas or to rasterize on other threads, use {@link #drawDeferred(double,
+ * double, Consumer)}.
+ *
+ * <p>A line is immutable, and can be placed and drawn any number of times, also by several threads at the same time. It
+ * keeps its {@link #font()} and the fonts of its glyphs in memory, but neither its {@link TextOptions} nor a
+ * {@link LayoutCache}.
  */
 public final class TextLine {
 
@@ -840,7 +845,7 @@ public final class TextLine {
                 : new TextLine(font, kerning, runs, glyphs, advanceWidth, rendering);
     }
 
-    /** Returns what {@link #place(double, double)} and {@link #toImage} use. A {@link #hinted} line has the same. */
+    /** Returns what the public methods for drawing use. A {@link #hinted} line has the same. */
     LineRendering rendering() {
         return rendering;
     }
@@ -974,6 +979,41 @@ public final class TextLine {
         ColorImage image = ColorImage.covering(placed.bounds());
         placed.drawTo(image, argb);
         return image;
+    }
+
+    /**
+     * Passes on what {@link PlacedTextLine#drawTo(ColorImage, int)} would draw at the same place, but leaves the pixels
+     * to the target. Nothing is rasterized here. The target receives the key, place and color of every mask, and
+     * decides when and on which thread to create the missing ones, for example to put them into a texture.
+     *
+     * {@snippet :
+     * line.drawDeferred(x, baselineY, glyph -> {
+     *     for (DeferredLayer layer : glyph.layers()) {
+     *         CoverageMask mask = masks.computeIfAbsent(layer.key(), _ -> layer.request().rasterize());
+     *         draw(mask, layer.x() + mask.left(), layer.y() + mask.top(), layer.color(textColor));
+     *     }
+     * });
+     * }
+     *
+     * <p>Glyphs come in the order of the text, and can overlap. They include those that draw nothing, such as spaces,
+     * because this only shows when they are rasterized. The places of glyphs do not depend on any mask, so if one of
+     * them is not ready, skip it and draw the others.
+     *
+     * <p>If this fails, the target has already received the glyphs before the problem, but never a part of a glyph.
+     * After a successful {@link PlacedTextLine#colorInkBounds()} for this line, no color glyph is malformed. Exceptions
+     * of the target are passed on.
+     *
+     * @param x         horizontal position of the start of the line in pixels, not necessarily whole
+     * @param baselineY vertical position of the baseline in pixels, pointing down and not necessarily whole
+     * @param target    receives one glyph after the other on the current thread, and must not keep them
+     * @throws FontFormatException      if a color glyph is malformed or too complex
+     * @throws IllegalArgumentException if the start of the line or a glyph is more than 2<sup>30</sup> pixels away from
+     *                                  0 on either axis
+     */
+    public void drawDeferred(double x, double baselineY, Consumer<DeferredGlyph> target) throws FontFormatException {
+        Objects.requireNonNull(target, "target"); // also for a line without glyphs
+        drawDeferred(x, baselineY, rendering.positioning(), rendering.rasterizer(), new GlyphColors(0),
+                (glyph, layers) -> target.accept(new DeferredGlyph(glyph, layers)));
     }
 
     /**

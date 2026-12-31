@@ -66,6 +66,14 @@ public final class FontData {
         return FontFaceTest.collection(characterTables(characters, unitsPerEm));
     }
 
+    /**
+     * Creates a variable font with {@code CFF2} outlines and 1000 units per em for the characters "a", "b" and "c", with
+     * the features of {@link VariableTextTest}.
+     */
+    public static byte[] cff2() {
+        return FontFaceTest.collection(VariableTextTest.tables("abc"));
+    }
+
     /** Creates a font without advance widths, so that it cannot be used for lines. */
     public static byte[] withoutMetrics(String characters) {
         Map<String, byte[]> tables = characterTables(characters, 16);

@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * Selects fallback fonts, features and rendering quality for {@link ScaledFont#layout(String, TextOptions)}. Options
- * are immutable. Start with {@link #DEFAULT}, and use the result of each method:
+ * are immutable, so several threads can share them. Start with {@link #DEFAULT}, and use the result of each method:
  *
  * {@snippet :
  * TextOptions options = TextOptions.DEFAULT
@@ -101,7 +101,8 @@ public final class TextOptions {
     /**
      * Selects how many horizontal positions a glyph can have within a pixel. With 1, glyphs are drawn at whole pixels,
      * so equal glyphs look the same, but their distances are less even. The baseline is always drawn at a whole pixel.
-     * This does not affect the advance width.
+     * This does not affect the advance width. With {@link TextLine#drawDeferred}, a glyph can need a separate mask for
+     * each position, and only one with 1.
      *
      * @param stepsPerPixel from 1 to 64
      * @return the options with the requested horizontal resolution

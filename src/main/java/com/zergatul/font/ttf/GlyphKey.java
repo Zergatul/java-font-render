@@ -4,12 +4,16 @@ import java.util.Objects;
 
 /**
  * Identifies the mask of a glyph or of a color layer by everything that affects its pixels. Equal keys stand for equal
- * masks, no matter in which line, at which whole pixel, in which color or for which characters they are drawn.
+ * masks, no matter in which line, at which whole pixel, in which color or for which characters they are drawn. Use it as
+ * the key of a map to rasterize every mask only once.
  *
- * <p>A key does not refer to the font, so a cache does not keep the font in memory. It only has an object that stands
- * for the face, which is the same for all of its instances and sizes. Reading a font again results in another one.
+ * <p>Keys are immutable and compare by value, so several threads can share them. They do not refer to the font, so a
+ * cache does not keep the font in memory. Keys of different {@link FontFace} objects are never equal, even if both come
+ * from the same file.
  */
-final class GlyphKey {
+public final class GlyphKey {
+
+    // The object that stands for the face is the same for all of its instances and sizes.
 
     private final FontFace.Key face;
     private final NormalizedCoordinates coordinates;
@@ -54,6 +58,17 @@ final class GlyphKey {
     static GlyphKey ofHinted(FontInstance instance, int glyphId, double scale, Rasterizer rasterizer) {
         return new GlyphKey(
                 instance.face().key(), instance.coordinates(), glyphId, scale, 0, 0, rasterizer.hintedCacheKey());
+    }
+
+    /**
+     * Tells whether the glyph comes from a face, at any size. Use this to remove everything of this face from a cache
+     * that several of them share. In a line with fallback fonts, every glyph has a key from its own font.
+     *
+     * @param face the face to compare with
+     * @return whether the outline of the glyph belongs to exactly this object
+     */
+    public boolean isFrom(FontFace face) {
+        return this.face == face.key();
     }
 
     /** Returns the object that stands for the face, see {@link FontFace#key()}. */

@@ -12,7 +12,8 @@ import java.util.Optional;
  * ColorImage image = font.layout("Hello").toImage(0xFF202020);
  * }
  *
- * <p>Measurements are in pixels and never rounded. Fonts are immutable, and equal if they have the same face and size.
+ * <p>Measurements are in pixels and never rounded. Fonts are equal if they have the same face and size. They are
+ * immutable, and several threads can use one at the same time, as long as each has its own {@link LayoutCache}, if any.
  */
 public final class ScaledFont {
 
@@ -137,6 +138,21 @@ public final class ScaledFont {
     }
 
     /**
+     * Lays out a line of text with a cache, see {@link #layout(SegmentedText, TextOptions, LayoutCache)}.
+     *
+     * @param text single line of text
+     * @param options layout and rendering settings
+     * @param cache has what earlier layouts have read from their fonts, and receives what is missing
+     * @return a reusable layout for this line, which does not refer to the cache
+     * @throws IllegalArgumentException if the text contains a line break, a tab or another control character, or if the
+     *                                  line is too wide to be measured
+     * @throws FontFormatException      if a font cannot be used for lines, or if a glyph is malformed
+     */
+    public TextLine layout(String text, TextOptions options, LayoutCache cache) throws FontFormatException {
+        return layout(SegmentedText.of(text), options, cache);
+    }
+
+    /**
      * Lays out a text of several segments as one line. Boundaries between segments only prevent ligatures and other
      * substitutions across them. Kerning applies as if the text was a single string.
      *
@@ -153,8 +169,32 @@ public final class ScaledFont {
      *                                  or if a glyph is malformed
      */
     public TextLine layout(SegmentedText text, TextOptions options) throws FontFormatException {
+        return layout(text, options, new LayoutPlanCache(0), Optional.empty());
+    }
+
+    /**
+     * Lays out a text of several segments like {@link #layout(SegmentedText, TextOptions)}, but reads less from the
+     * fonts if the cache has it. The result is the same, and so are all exceptions.
+     *
+     * @param text segments in display order
+     * @param options layout and rendering settings
+     * @param cache has what earlier layouts have read from their fonts, and receives what is missing. It can be used
+     *              with any fonts and options, but only by one thread at a time.
+     * @return a reusable layout preserving segment boundaries, which does not refer to the cache
+     * @throws IllegalArgumentException if the text contains a control character, such as a tab, or a line or paragraph
+     *                                  separator, or if the line is too wide to be measured
+     * @throws FontFormatException      if the text is not empty and the font has no usable advance widths or outlines,
+     *                                  or if a glyph is malformed
+     */
+    public TextLine layout(SegmentedText text, TextOptions options, LayoutCache cache) throws FontFormatException {
+        return layout(text, options, cache.plans(), Optional.of(cache.outlines()));
+    }
+
+    private TextLine layout(
+            SegmentedText text, TextOptions options, LayoutPlanCache plans, Optional<OutlineCache> outlines)
+            throws FontFormatException {
         return TextLine.layOut(this, options.fallback(), text, options.settings(), PairAdjustment.NO_TRACE,
-                new LayoutPlanCache(0), Optional.empty()).with(options.rendering());
+                plans, outlines).with(options.rendering());
     }
 
     /** Returns the number of pixels per font unit. */

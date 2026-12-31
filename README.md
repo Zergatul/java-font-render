@@ -26,7 +26,20 @@ ColorImage image = ColorImage.covering(placed.bounds());
 placed.drawTo(image, segment -> segment == 0 ? 0xFF202020 : 0xFF008000);
 ```
 
-[Public API](docs/public-api.md) has complete examples, also for several lines, and the proposal for drawing with a GPU atlas. `.\gradlew.bat javadoc` creates the reference in `build/docs/javadoc`.
+To draw with a GPU, `drawDeferred` passes on the place, color and key of every mask instead of pixels. Your application keeps the masks, for example in a texture atlas, and can rasterize missing ones on its own threads.
+
+```java
+line.drawDeferred(x, baselineY, glyph -> {
+    for (DeferredLayer layer : glyph.layers()) { // several for a color glyph, from bottom to top
+        CoverageMask mask = masks.computeIfAbsent(layer.key(), _ -> layer.request().rasterize());
+        draw(mask, layer.x() + mask.left(), layer.y() + mask.top(), layer.color(0xFF202020));
+    }
+});
+```
+
+If the text changes often, pass a `LayoutCache` to `layout`. Threads can share fonts, options, lines, keys and requests. Each one needs its own `LayoutCache` and `ColorImage`.
+
+[Public API](docs/public-api.md) has complete examples, also for several lines and for an atlas with worker threads. `.\gradlew.bat javadoc` creates the reference in `build/docs/javadoc`.
 
 The rest of this README describes the internals. Its examples use package-private types and methods, which applications cannot access.
 

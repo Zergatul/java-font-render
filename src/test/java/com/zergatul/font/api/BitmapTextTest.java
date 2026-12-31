@@ -1,10 +1,16 @@
 package com.zergatul.font.api;
 
 import com.zergatul.font.ttf.ColorImage;
+import com.zergatul.font.ttf.CoverageMask;
+import com.zergatul.font.ttf.DeferredGlyph;
+import com.zergatul.font.ttf.DeferredLayer;
 import com.zergatul.font.ttf.FontData;
 import com.zergatul.font.ttf.FontFace;
 import com.zergatul.font.ttf.FontFile;
 import com.zergatul.font.ttf.FontFormatException;
+import com.zergatul.font.ttf.GlyphKey;
+import com.zergatul.font.ttf.GlyphRequest;
+import com.zergatul.font.ttf.LayoutCache;
 import com.zergatul.font.ttf.PixelBounds;
 import com.zergatul.font.ttf.PlacedTextLine;
 import com.zergatul.font.ttf.ScaledFont;
@@ -423,9 +429,11 @@ class BitmapTextTest {
     /** A public method is of no use if its types are not public. The compiler does not check this. */
     @Test
     void publicMethodsOnlyUsePublicTypes() {
-        for (Class<?> type : List.of(ColorImage.class, FontFace.class, FontFile.class, FontFormatException.class,
-                PixelBounds.class, PlacedTextLine.class, ScaledFont.class, SegmentedText.class, TextLine.class,
-                TextOptions.class)) {
+        for (Class<?> type : List.of(ColorImage.class, CoverageMask.class, DeferredGlyph.class, DeferredLayer.class,
+                FontFace.class, FontFile.class, FontFormatException.class, GlyphKey.class, GlyphRequest.class,
+                LayoutCache.class, PixelBounds.class, PlacedTextLine.class, ScaledFont.class, SegmentedText.class,
+                TextLine.class, TextOptions.class)) {
+            assertTrue(Modifier.isPublic(type.getModifiers()), type.getName());
             for (Method method : type.getMethods()) {
                 assertTrue(Modifier.isPublic(method.getReturnType().getModifiers()), method.toString());
                 assertPublic(method.getParameterTypes(), method);

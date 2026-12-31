@@ -11,7 +11,15 @@
  * {@link com.zergatul.font.ttf.SegmentedText} allows several colors in one line. Use
  * {@link com.zergatul.font.ttf.TextLine#place} to measure a line, or to draw several of them into one image.
  *
+ * <p>To draw with a GPU, {@link com.zergatul.font.ttf.TextLine#drawDeferred} passes on the place, color and key of every
+ * mask instead of any pixels. The application keeps the masks, for example in a texture, and rasterizes the missing
+ * ones on its own threads. The library neither has any threads, nor does it know anything about graphics APIs.
+ *
  * <p>All measurements are in pixels. On the canvas, y points down.
+ *
+ * <p>Fonts, options, lines, {@linkplain com.zergatul.font.ttf.GlyphKey keys} and
+ * {@linkplain com.zergatul.font.ttf.GlyphRequest requests} are immutable, and several threads can share them. A
+ * {@link com.zergatul.font.ttf.LayoutCache} and a {@link com.zergatul.font.ttf.ColorImage} are for one thread at a time.
  *
  * <p>A {@link com.zergatul.font.ttf.FontFormatException} means that a font is malformed or not supported, and an
  * {@link java.lang.IllegalArgumentException} that a text or a value cannot be used.

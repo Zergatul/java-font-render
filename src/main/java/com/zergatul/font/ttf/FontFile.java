@@ -6,7 +6,7 @@ import java.util.Objects;
 
 /**
  * A font file, which is either a single TrueType or OpenType font or a collection with several faces. It has all of the
- * data in memory and does not need to be closed.
+ * data in memory and does not need to be closed. It is immutable, so several threads can use it at the same time.
  */
 public final class FontFile {
 

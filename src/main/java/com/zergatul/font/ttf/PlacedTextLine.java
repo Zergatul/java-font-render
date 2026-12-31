@@ -14,6 +14,8 @@ import java.util.function.IntUnaryOperator;
 /**
  * A line of text at a certain place on the canvas, from {@link TextLine#place(double, double)}. It can be measured
  * without rendering it. All measurements are in canvas pixels, with y pointing down.
+ *
+ * <p>It is immutable, so several threads can share it, as long as they do not draw into the same image.
  */
 public final class PlacedTextLine {
 

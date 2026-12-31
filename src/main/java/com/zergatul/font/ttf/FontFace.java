@@ -10,6 +10,8 @@ import java.util.function.ObjIntConsumer;
  * {@link ScaledFont} to use it for text.
  *
  * <p>Faces come from {@link FontFile#face} and compare by identity. A variable font is used at its default settings.
+ *
+ * <p>A face is immutable, and several threads can use it at the same time. It has the data of the whole file in memory.
  */
 public final class FontFace {
 
