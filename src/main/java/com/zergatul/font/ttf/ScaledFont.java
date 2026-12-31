@@ -65,6 +65,7 @@ public final class ScaledFont {
     /**
      * Selects a size for a face. A variable font has its default settings.
      *
+     * @param face primary face for glyphs and line metrics
      * @param pixelsPerEm size of the em square in pixels, which does not have to be whole. This is the usual font size,
      *                    while the height of a line and of the letters depends on the font.
      * @throws IllegalArgumentException if the size is not positive and finite, or too extreme to represent measurements
@@ -77,23 +78,23 @@ public final class ScaledFont {
         return instance;
     }
 
-    /** Returns the face that the font was created with. */
+    /** {@return the face that the font was created with} */
     public FontFace face() {
         return instance.face();
     }
 
-    /** Returns the size of the em square in pixels. */
+    /** {@return the size of the em square in pixels} */
     public double pixelsPerEm() {
         return pixelsPerEm;
     }
 
-    /** Returns the distance in pixels from the baseline up to the top of a line, which is at least 0. */
+    /** {@return the distance in pixels from the baseline up to the top of a line, which is at least 0} */
     public double ascender() {
         return lineMetrics().ascender();
     }
 
     /**
-     * Returns the position in pixels of the bottom of a line relative to the baseline. It is at most 0, because it is
+     * {@return the position in pixels of the bottom of a line relative to the baseline} It is at most 0, because it is
      * below the baseline.
      */
     public double descender() {
@@ -101,7 +102,7 @@ public final class ScaledFont {
     }
 
     /**
-     * Returns the distance in pixels between the baselines of consecutive lines. This is the distance from the ascender
+     * {@return the distance in pixels between the baselines of consecutive lines} This is the distance from the ascender
      * to the descender and any gap that the font asks for. Add it to a baseline to get the next one, and keep its
      * fraction so that rounding errors do not add up.
      */
@@ -112,6 +113,8 @@ public final class ScaledFont {
     /**
      * Lays out a line of text with {@link TextOptions#DEFAULT}, see {@link #layout(SegmentedText, TextOptions)}.
      *
+     * @param text single line of text
+     * @return a reusable layout with the default options
      * @throws IllegalArgumentException if the text contains a line break, a tab or another control character
      * @throws FontFormatException      if the font cannot be used for lines, or if a glyph is malformed
      */
@@ -122,6 +125,9 @@ public final class ScaledFont {
     /**
      * Lays out a line of text, see {@link #layout(SegmentedText, TextOptions)}.
      *
+     * @param text single line of text
+     * @param options layout and rendering settings
+     * @return a reusable layout for this line
      * @throws IllegalArgumentException if the text contains a line break, a tab or another control character, or if the
      *                                  line is too wide to be measured
      * @throws FontFormatException      if a font cannot be used for lines, or if a glyph is malformed
@@ -137,6 +143,9 @@ public final class ScaledFont {
      * <p>The text can be empty. Characters that no font has appear as the glyph of this font for missing characters.
      * There is no support for scripts with complex shaping, or for text from right to left.
      *
+     * @param text segments in display order
+     * @param options layout and rendering settings
+     * @return a reusable layout preserving segment boundaries
      * @throws IllegalArgumentException if the text contains a control character, such as a tab, or a line or paragraph
      *                                  separator, or if the line is too wide to be measured. Split the text and replace
      *                                  such characters first.

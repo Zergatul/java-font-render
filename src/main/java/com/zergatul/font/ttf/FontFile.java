@@ -38,6 +38,8 @@ public final class FontFile {
     /**
      * Reads a whole file into memory. The file is closed when this returns, and can change afterward.
      *
+     * @param path file to read
+     * @return a snapshot of the file
      * @throws FontFormatException if the file is a malformed collection or almost empty. All other problems, also with
      *                             a file that is not a font, are only found by {@link #face}.
      * @throws IOException         if the file cannot be read
@@ -49,6 +51,8 @@ public final class FontFile {
     /**
      * Uses the bytes of a font file. The array is copied, so it can change afterward.
      *
+     * @param data complete font file, including any collection header
+     * @return a font file backed by a private copy
      * @throws FontFormatException if the data is a malformed collection or almost empty. All other problems, also with
      *                             data that is not a font, are only found by {@link #face}.
      */
@@ -56,7 +60,7 @@ public final class FontFile {
         return new FontFile(new FontReader(data.clone()));
     }
 
-    /** Returns the number of faces, which is 1 unless the file is a collection. */
+    /** {@return the number of faces, which is 1 unless the file is a collection} */
     public int faceCount() {
         return offsets == null ? 1 : offsets.length() / 4;
     }
@@ -72,6 +76,7 @@ public final class FontFile {
      * use it again.
      *
      * @param index from 0 up to but not including {@link #faceCount()}
+     * @return a newly read face at the given index
      * @throws FontFormatException       if the face is malformed or not supported
      * @throws IndexOutOfBoundsException if there is no such face
      */

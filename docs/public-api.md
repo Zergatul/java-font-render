@@ -67,10 +67,12 @@ Supply the faces in the order to try. For the original HP prefix, the applicatio
 ```java
 static ColorImage title(FontFace primary, FontFace symbols, FontFace emoji) throws FontFormatException {
     ScaledFont font = new ScaledFont(primary, 26);
-    TextOptions options = TextOptions.DEFAULT.withFallback(List.of(symbols, emoji));
+    TextOptions options = TextOptions.DEFAULT.withFallback(List.of(emoji, symbols));
     return font.layout("♡16 🙂", options).toImage(0xFFFF4040);
 }
 ```
+
+The order matters. Some versions of Segoe UI Symbol also contain a monochrome `🙂`. Putting Segoe UI Emoji first gives its color glyph priority. With the Windows fonts tested here, `♡` still comes from Segoe UI Symbol and `♥` comes from Segoe Print Bold.
 
 The options take a snapshot of the ordered list. The primary face sets the line metrics. A missing character uses the first usable candidate that covers it. The existing [fallback rules](../README.md#fallback-fonts) also handle combining marks and variation selectors. With no match the primary face supplies glyph 0. There is no implicit scan of system fonts.
 
@@ -555,12 +557,12 @@ These limitations can be addressed separately.
 
 ## Defaults
 
-These defaults are provisional. They can change as CheatUtils starts to use the library, since both projects have the same owner. An application that depends on a certain choice should select it with `TextOptions`. The shortest internal calls still turn most features off, which is right for tests but not for users.
+These defaults are provisional and may change as we integrate CheatUtils. Use `TextOptions` to select the settings your application depends on.
 
 | Option | Internal | Public | Reason |
 | --- | --- | --- | --- |
-| Kerning | `NONE` | On (`AUTO`) | Expected from any text renderer |
-| Ligatures | `NONE` | On (`STANDARD`) | The same, but monospaced fonts for code can surprise |
+| Kerning | `NONE` | On (`AUTO`) | Use the font’s pair adjustments, including across segment boundaries. |
+| Ligatures | `NONE` | On (`STANDARD`) | Allow standard ligatures within a segment at zero letter spacing. |
 | Ligatures turned off | `NONE`, without required ones | `STANDARD.withoutOptionalLigatures()` | Keeps what the script requires, as with letter spacing |
 | Combining marks | `NONE` | Always attached and stacked (`GPOS_STACKED`) | Otherwise accents are next to their letter |
 | Script and language | `latn`, `dflt` | The same | |

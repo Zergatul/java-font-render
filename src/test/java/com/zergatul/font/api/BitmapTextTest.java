@@ -411,6 +411,15 @@ class BitmapTextTest {
         assertThrows(NullPointerException.class, () -> font.layout("", null));
     }
 
+    @Test
+    void rejectsReversedEdgesBeforeRoundingToPixels() {
+        assertThrows(IllegalArgumentException.class, () -> new PixelBounds(0.75, 0, 0.25, 1));
+        assertThrows(IllegalArgumentException.class, () -> new PixelBounds(0, -0.25, 1, -0.75));
+        PixelBounds point = new PixelBounds(-1, 2, -1, 2);
+        assertEquals(point, point.union(point));
+        assertEquals(0, ColorImage.covering(point).pixels().length);
+    }
+
     /** A public method is of no use if its types are not public. The compiler does not check this. */
     @Test
     void publicMethodsOnlyUsePublicTypes() {

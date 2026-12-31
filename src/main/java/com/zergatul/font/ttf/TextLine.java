@@ -895,7 +895,7 @@ public final class TextLine {
         return resolve(original, x, drawnBaseline(baselineY), positioning);
     }
 
-    /** Returns the primary font, which the line was created with. Glyphs can also come from fallback fonts. */
+    /** {@return the primary font, which the line was created with} Glyphs can also come from fallback fonts. */
     public ScaledFont font() {
         return font;
     }
@@ -931,8 +931,8 @@ public final class TextLine {
     }
 
     /**
-     * Returns the width in pixels for layout, which is the distance from the start of the line to where text after it
-     * would start. This is the sum of all advance widths, kerning, other adjustments and letter spacing, not rounded.
+     * {@return the width in pixels for layout, which is the distance from the start of the line to where text after it
+     * would start} This is the sum of all advance widths, kerning, other adjustments and letter spacing, not rounded.
      * Combining marks that are attached to letters take up no space.
      *
      * <p>It does not depend on where the line is placed. Glyphs can extend beyond it on both sides, see
@@ -948,6 +948,7 @@ public final class TextLine {
      *
      * @param x         horizontal position of the start of the line in pixels, not necessarily whole
      * @param baselineY vertical position of the baseline in pixels, not necessarily whole
+     * @return the line positioned for measurement or drawing
      * @throws IllegalArgumentException if the start of the line or any glyph is more than 2<sup>30</sup> pixels away
      *                                  from 0 on either axis
      */
@@ -963,6 +964,7 @@ public final class TextLine {
      *
      * @param argb color of the text as {@code 0xAARRGGBB}, so an opaque one needs {@code 0xFF} in the highest byte.
      *             Glyphs with colors of their own keep them.
+     * @return a new image including spaces and overhangs
      * @throws FontFormatException      if a color glyph is malformed or too complex
      * @throws IllegalArgumentException if a glyph is larger than 8192 pixels on either axis, or if the image would have
      *                                  more than 2<sup>26</sup> pixels

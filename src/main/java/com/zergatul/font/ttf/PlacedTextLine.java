@@ -88,7 +88,7 @@ public final class PlacedTextLine {
     }
 
     /**
-     * Returns the area that the line occupies in a layout, regardless of what its glyphs draw. It extends from the
+     * {@return the area that the line occupies in a layout, regardless of what its glyphs draw} It extends from the
      * start of the line by its advance width, and from the ascender to the descender. The line gap is not included.
      * If adjustments make the advance width negative, the area is to the left of the start.
      *
@@ -134,6 +134,7 @@ public final class PlacedTextLine {
      *
      * <p>If this succeeds, none of the color glyphs is malformed.
      *
+     * @return the ink bounds, or empty for a line without ink
      * @throws FontFormatException      if a color glyph is malformed or too complex
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
@@ -160,6 +161,7 @@ public final class PlacedTextLine {
      * {@linkplain #colorInkBounds() everything that is drawn}. Extended to whole pixels, this is suitable for a
      * background or an image that does not cut off any overhangs.
      *
+     * @return the union of logical and ink bounds
      * @throws FontFormatException      if a color glyph is malformed or too complex
      * @throws IllegalArgumentException if the scaled bounds overflow
      */
@@ -172,6 +174,7 @@ public final class PlacedTextLine {
      * Draws the line in a single color over the current pixels of an image, see
      * {@link #drawTo(ColorImage, IntUnaryOperator)}.
      *
+     * @param image destination in canvas coordinates
      * @param argb color of the text as {@code 0xAARRGGBB}, not multiplied by alpha
      * @throws FontFormatException      if a color glyph is malformed or too complex
      * @throws IllegalArgumentException if a glyph is larger than 8192 pixels on either axis
@@ -187,6 +190,7 @@ public final class PlacedTextLine {
      * <p>Glyphs are drawn one after the other in the order of the text. If one of them fails, everything before
      * it is already in the image. Call {@link #bounds()} first to find malformed color glyphs in advance.
      *
+     * @param image destination in canvas coordinates
      * @param colorOfSegment receives the index of a segment in {@link SegmentedText#segments()}, which is always 0 for
      *                       a single string, and returns its color as {@code 0xAARRGGBB}, not multiplied by alpha. It
      *                       can be called any number of times, and has no effect on glyphs with colors of their own.

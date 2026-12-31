@@ -367,9 +367,12 @@ class GlyphCacheTest {
     @Test
     void keysDoNotReferToTheFont() {
         assertEquals(0, FontFace.Key.class.getDeclaredFields().length);
-        assertEquals(List.of(FontFace.Key.class, NormalizedCoordinates.class, int.class, double.class, double.class,
-                        double.class, Object.class),
-                Arrays.stream(GlyphKey.class.getDeclaredFields()).map(field -> field.getType()).toList());
+        Map<Class<?>, Integer> fields = new HashMap<>();
+        for (var field : GlyphKey.class.getDeclaredFields()) {
+            fields.merge(field.getType(), 1, Integer::sum);
+        }
+        assertEquals(Map.of(FontFace.Key.class, 1, NormalizedCoordinates.class, 1,
+                int.class, 1, double.class, 3, Object.class, 1), fields);
         assertEquals(new ReferenceSupersamplingRasterizer(3), new ReferenceSupersamplingRasterizer(3).cacheKey());
     }
 

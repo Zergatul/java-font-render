@@ -35,6 +35,7 @@ public final class SegmentedText {
      * selector either, whatever comes before it. Only the start of the text can have such characters, as in a single
      * string.
      *
+     * @param segments consecutive parts of the line, copied in order
      * @throws IllegalArgumentException if a boundary is within characters that belong together. The message has its
      *                                  index in the joined text.
      */
@@ -52,7 +53,12 @@ public final class SegmentedText {
         }
     }
 
-    /** Creates a text with a single segment, which is laid out like the string alone. */
+    /**
+     * Creates a text with a single segment, which is laid out like the string alone.
+     *
+     * @param text complete line
+     * @return a single segment containing the text
+     */
     public static SegmentedText of(String text) {
         return new SegmentedText(List.of(text));
     }
@@ -92,19 +98,20 @@ public final class SegmentedText {
         return isInCluster ? String.format("a grapheme cluster, before U+%04X", codePoint) : null;
     }
 
-    /** Returns the segments in the order of the text. The list is unmodifiable. */
+    /** {@return the segments in the order of the text} The list is unmodifiable. */
     public List<String> segments() {
         return segments;
     }
 
-    /** Returns all segments together, which is the text that is laid out. */
+    /** {@return all segments together, which is the text that is laid out} */
     public String text() {
         return text;
     }
 
     /**
-     * Returns the index of the first UTF-16 code unit of a segment in the {@linkplain #text() joined text}.
+     * {@return the index of the first UTF-16 code unit of a segment in the {@linkplain #text() joined text}}
      *
+     * @param segmentIndex zero-based segment number
      * @throws IndexOutOfBoundsException if there is no such segment
      */
     public int start(int segmentIndex) {

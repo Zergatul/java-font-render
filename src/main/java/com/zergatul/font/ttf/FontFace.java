@@ -265,7 +265,7 @@ public final class FontFace {
         return HintedFace.read(directory);
     }
 
-    /** Returns the preferred full name, or empty if the font has no usable one. */
+    /** {@return the preferred full name, or empty if the font has no usable one} */
     public Optional<String> fullName() {
         return fullName;
     }

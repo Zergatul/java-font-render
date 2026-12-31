@@ -51,6 +51,8 @@ public final class ColorImage {
     /**
      * Creates a transparent image for an area extended to whole pixels, such as {@link PlacedTextLine#bounds()}.
      *
+     * @param area canvas region to include
+     * @return a new image with edges rounded out to whole pixels
      * @throws IllegalArgumentException if the area has more than 2<sup>26</sup> pixels or is too far away
      */
     public static ColorImage covering(PixelBounds area) {
@@ -64,27 +66,27 @@ public final class ColorImage {
         return new ColorImage((int) left, (int) top, (int) width, (int) height);
     }
 
-    /** Returns the canvas column of the first pixel. */
+    /** {@return the canvas column of the first pixel} */
     public int left() {
         return left;
     }
 
-    /** Returns the canvas row of the first pixel. */
+    /** {@return the canvas row of the first pixel} */
     public int top() {
         return top;
     }
 
-    /** Returns the number of columns, which can be 0. */
+    /** {@return the number of columns, which can be 0} */
     public int width() {
         return width;
     }
 
-    /** Returns the number of rows, which can be 0. */
+    /** {@return the number of rows, which can be 0} */
     public int height() {
         return height;
     }
 
-    /** Returns the pixels without copying them. Changes of the array and of the image affect each other. */
+    /** {@return the pixels without copying them} Changes of the array and of the image affect each other. */
     public int[] pixels() {
         return pixels;
     }
@@ -98,7 +100,11 @@ public final class ColorImage {
                 : pixels[(int) (row * width + column)];
     }
 
-    /** Replaces all pixels, for example by an opaque background before anything is drawn. */
+    /**
+     * Replaces all pixels, for example by an opaque background before anything is drawn.
+     *
+     * @param color replacement color in straight-alpha {@code 0xAARRGGBB} format
+     */
     public void fill(int color) {
         Arrays.fill(pixels, color);
     }

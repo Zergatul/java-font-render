@@ -19,8 +19,8 @@ import java.util.List;
 public final class TextOptions {
 
     /**
-     * No fallback fonts, kerning, standard ligatures, no letter spacing, 4 horizontal positions per pixel and 8 by 8
-     * samples per pixel. These choices can still change in later versions. Select what your application depends on.
+     * Enables kerning and standard ligatures, with 4 horizontal positions per pixel and 8 by 8 samples per pixel.
+     * There are no fallback fonts or extra letter spacing. These defaults may change in later versions.
      */
     public static final TextOptions DEFAULT = new TextOptions(
             FontFallback.NONE,
@@ -50,6 +50,7 @@ public final class TextOptions {
      * primary font. There are neither ligatures nor kerning between glyphs of different fonts.
      *
      * @param faces fonts in the order of preference. An empty list turns fallback off. System fonts are never searched.
+     * @return the options with the supplied fallback list
      */
     public TextOptions withFallback(List<FontFace> faces) {
         List<FontFace> candidates = List.copyOf(faces);
@@ -63,6 +64,7 @@ public final class TextOptions {
      * Selects whether pairs of glyphs are moved closer together or further apart if the font says so.
      *
      * @param kerning true for the kerning in {@code GPOS}, or else in {@code kern} if the font has none there
+     * @return the options with the requested kerning setting
      */
     public TextOptions withKerning(boolean kerning) {
         return with(new LayoutSettings(kerning ? Kerning.AUTO : Kerning.NONE, settings.substitutions(),
@@ -72,6 +74,9 @@ public final class TextOptions {
     /**
      * Selects whether standard ligatures are used, such as a single glyph for "fi". Substitutions that the font
      * requires always apply. With any {@linkplain #withLetterSpacing letter spacing}, there are no standard ligatures.
+     *
+     * @param ligatures whether to enable standard ligatures
+     * @return the options with the requested ligature setting
      */
     public TextOptions withLigatures(boolean ligatures) {
         Substitutions substitutions =
@@ -86,6 +91,7 @@ public final class TextOptions {
      * ligatures, whose characters could not be spaced.
      *
      * @param pixels distance in pixels, which can be fractional, or negative to move characters closer together
+     * @return the options with the requested spacing
      * @throws IllegalArgumentException if the distance is not a finite number
      */
     public TextOptions withLetterSpacing(double pixels) {
@@ -98,6 +104,7 @@ public final class TextOptions {
      * This does not affect the advance width.
      *
      * @param stepsPerPixel from 1 to 64
+     * @return the options with the requested horizontal resolution
      * @throws IllegalArgumentException if the number is out of range
      */
     public TextOptions withSubpixelSteps(int stepsPerPixel) {
@@ -110,6 +117,7 @@ public final class TextOptions {
      *
      * @param samplesPerAxis number of rows and columns of samples in each pixel, from 1 to 64. With 1, there is no
      *                       antialiasing.
+     * @return the options with the requested sample count
      * @throws IllegalArgumentException if the number is out of range
      */
     public TextOptions withSamples(int samplesPerAxis) {
