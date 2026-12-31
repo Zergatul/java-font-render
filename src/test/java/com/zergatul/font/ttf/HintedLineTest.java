@@ -40,7 +40,7 @@ class HintedLineTest {
     private static final int LOOPS = 10;
 
     private static final String ACUTE = "\u0301";
-    private static final String EVERYTHING = "ab w" + ACUTE + "xa" + ACUTE + ACUTE + "fver-ba e\uFE0Eaxr";
+    static final String EVERYTHING = "ab w" + ACUTE + "xa" + ACUTE + ACUTE + "fver-ba e\uFE0Eaxr";
 
     private static final int[] SQUARE = { 100, 0, 500, 0, 500, 700, 100, 700 };
     private static final String ROUND = "SVTCA[0] PUSHB 0 MDAP[1] PUSHB 2 MDRP[01101] IUP[0] "
@@ -611,7 +611,7 @@ class HintedLineTest {
         return builder;
     }
 
-    private static ScaledFont font(double pixelsPerEm) throws FontFormatException {
+    static ScaledFont font(double pixelsPerEm) throws FontFormatException {
         return scaled(builder(), pixelsPerEm);
     }
 
@@ -619,7 +619,7 @@ class HintedLineTest {
         return new ScaledFont(new FontFile(new FontReader(builder.build())).face(0), pixelsPerEm);
     }
 
-    private static TextLine layOut(ScaledFont font, String text) throws FontFormatException {
+    static TextLine layOut(ScaledFont font, String text) throws FontFormatException {
         return layOut(font, FontFallback.NONE, text);
     }
 

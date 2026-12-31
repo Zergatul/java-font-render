@@ -578,7 +578,7 @@ class GlyphCacheTest {
     }
 
     /** Creates a font with two palettes. */
-    private static FontFace colored(int[][] baseGlyphs, int[][] layers) throws FontFormatException {
+    static FontFace colored(int[][] baseGlyphs, int[][] layers) throws FontFormatException {
         Map<String, byte[]> tables = TextLineTest.tables();
         tables.put("COLR", ColrTableTest.table(0, baseGlyphs, layers));
         tables.put("CPAL", CpalTableTest.table(0, 2, new int[] { 0, 2 }, RED, HALF_WHITE, GREEN, 0));
@@ -586,7 +586,7 @@ class GlyphCacheTest {
     }
 
     /** Creates a font whose box is twice as wide at the greatest weight, from 1 to 9. */
-    private static FontFace variable() throws FontFormatException {
+    static FontFace variable() throws FontFormatException {
         Map<String, byte[]> tables = TextLineTest.tables();
         tables.put("fvar", FvarTableTest.table(
                 false, List.of(new FvarTableTest.Axis("wght", 100, 400, 900, 0, 256))));

@@ -3,12 +3,13 @@ package com.zergatul.font.ttf;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
  * Keeps masks in memory up to a fixed size, and drops those first that have not been used for the longest time. Masks
- * without pixels are remembered too, and are returned as null.
+ * without pixels are remembered too. Only {@link #getOrCreate} returns null for them.
  *
  * <p>It must not be used by several threads at the same time. Dropped masks stay valid for everyone who still has
  * them. All users share the arrays, so these must not be modified.
@@ -43,15 +44,27 @@ final class CoverageMaskCache implements GlyphCache<CoverageMask> {
         CoverageMask mask = masks.get(key);
         if (mask == null) {
             mask = rasterize.get(); // not in computeIfAbsent, because an outline provider can draw other glyphs
-            add(key, mask);
+            store(key, mask);
         }
         return mask.isEmpty() ? null : mask;
     }
 
-    private void add(GlyphKey key, CoverageMask mask) {
+    /**
+     * Looks up a key without rasterizing, for a {@link DeferredMask}. A miss returns an empty optional. A finished
+     * mask without pixels is present and counts as used, so the caller need not request it again.
+     */
+    Optional<CoverageMask> lookup(GlyphKey key) {
+        return Optional.ofNullable(masks.get(key));
+    }
+
+    /**
+     * Stores a finished mask on the thread that owns this cache. The mask must be the result for this key.
+     * Returns false if it is too large to keep, so the caller can handle it separately.
+     */
+    boolean store(GlyphKey key, CoverageMask mask) {
         long size = size(key, mask);
         if (size > maxBytes) {
-            return; // It would only displace all others.
+            return false; // It would only displace all others.
         }
         CoverageMask previous = masks.put(key, mask);
         bytes += size - (previous == null ? 0 : size(key, previous));
@@ -61,6 +74,7 @@ final class CoverageMaskCache implements GlyphCache<CoverageMask> {
             bytes -= size(entry.getKey(), entry.getValue());
             oldest.remove();
         }
+        return true;
     }
 
     private static long size(GlyphKey key, CoverageMask mask) {

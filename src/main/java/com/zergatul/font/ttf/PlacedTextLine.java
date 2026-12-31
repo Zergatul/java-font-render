@@ -240,4 +240,32 @@ final class PlacedTextLine {
                     layer -> target.accept(placed, layer));
         }
     }
+
+    /**
+     * Passes on what {@link #draw(Rasterizer, GlyphCache, BiConsumer)} would draw, but leaves the masks to the target,
+     * see {@link TextLine#drawDeferred(double, double, GlyphPositioning, Rasterizer, BiConsumer)}.
+     *
+     * @param target receives each glyph, also without any pixels, together with its key and the place where it belongs
+     */
+    void drawDeferred(Rasterizer rasterizer, BiConsumer<PlacedGlyph, DeferredMask> target) {
+        for (PlacedGlyph placed : glyphs) {
+            target.accept(placed, placed.glyph().deferredMask(placed.position(), rasterizer));
+        }
+    }
+
+    /**
+     * Passes on what {@link #draw(Rasterizer, GlyphColors, GlyphCache, BiConsumer)} would draw, but leaves the masks to
+     * the target, see {@link TextLine#drawDeferred(double, double, GlyphPositioning, Rasterizer, GlyphColors,
+     * BiConsumer)}.
+     *
+     * @param target receives each glyph together with all of its layers from bottom to top
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if a selected palette does not exist
+     */
+    void drawDeferred(Rasterizer rasterizer, GlyphColors colors, BiConsumer<PlacedGlyph, List<DeferredLayer>> target)
+            throws FontFormatException {
+        for (PlacedGlyph placed : glyphs) {
+            target.accept(placed, line.deferredLayers(placed.glyph(), placed.position(), rasterizer, colors));
+        }
+    }
 }

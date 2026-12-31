@@ -390,7 +390,7 @@ class DirectDrawTest {
 
     // Helpers
 
-    private static TextLine everything(double pixelsPerEm) throws FontFormatException {
+    static TextLine everything(double pixelsPerEm) throws FontFormatException {
         return layOut(new ScaledFont(face(), pixelsPerEm), fallback(), EVERYTHING);
     }
 

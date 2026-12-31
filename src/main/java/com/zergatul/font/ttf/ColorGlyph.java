@@ -1,5 +1,7 @@
 package com.zergatul.font.ttf;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
@@ -14,8 +16,9 @@ import java.util.function.Supplier;
  * layers, so colors do not affect the layout.
  *
  * <p>Outlines of layers are read one at a time. If one of them is malformed, or if all of them
- * together are too complex, the request fails after the target has already received the ones below it. The glyph is
- * still available without colors from {@link FontInstance#outline}.
+ * together are too complex, a synchronous draw fails after the target has already received the ones below it.
+ * A deferred draw delivers layers only in complete groups. The glyph is still available without colors from
+ * {@link FontInstance#outline}.
  *
  * <p>Drawing with a {@link GlyphCache} fails in the same cases, whatever the cache contains. The first complete draw,
  * or calculation of the bounds, therefore reads all layers. After that, only those that are not in the cache are read.
@@ -187,6 +190,38 @@ final class ColorGlyph {
             target.accept(new CachedLayer<>(
                     layer, new CachedMask<>(position.x(), position.baselineY(), entry), color(layer, colors)));
         }
+    }
+
+    /**
+     * Returns the same layers in the same order without rasterizing them. The list is unmodifiable and also contains
+     * the layers whose masks are empty, because this is not known yet.
+     *
+     * <p>If the layers have already been checked, their outlines are only read for a {@link DeferredMask#request}.
+     * Otherwise, all of them are read right away, and are kept for the requests.
+     *
+     * @throws FontFormatException      see {@link #readOutlines}
+     * @throws IllegalArgumentException if the selected palette does not exist, also if its layers are empty
+     */
+    List<DeferredLayer> defer(Rasterizer rasterizer, double scale, GlyphPosition position, GlyphColors colors)
+            throws FontFormatException {
+        List<DeferredLayer> deferred = new ArrayList<>(layers.size());
+        if (isChecked) {
+            for (ColorLayer layer : layers) {
+                deferred.add(defer(layer, () -> readChecked(layer), rasterizer, scale, position, colors));
+            }
+        } else {
+            readOutlines((layer, outline) ->
+                    deferred.add(defer(layer, () -> outline, rasterizer, scale, position, colors)));
+        }
+        return Collections.unmodifiableList(deferred);
+    }
+
+    private DeferredLayer defer(
+            ColorLayer layer, Supplier<FaceOutline> outline, Rasterizer rasterizer, double scale,
+            GlyphPosition position, GlyphColors colors) {
+        GlyphKey key = GlyphKey.of(instance, layer.glyphId(), scale, position, rasterizer);
+        return new DeferredLayer(
+                layer, new DeferredMask(position, key, outline, rasterizer), color(layer, colors));
     }
 
     /** Reads a layer again that is known to be usable, also together with all others. */

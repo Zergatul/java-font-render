@@ -5,6 +5,10 @@ package com.zergatul.font.ttf;
  *
  * <p>Only the fractional part of the glyph position affects rasterization. A mask can be reused at every
  * {@link GlyphPosition} with the same fractions. {@link GlyphKey} identifies such a mask.
+ *
+ * <p>Drawing uses the rasterizer only on the thread that draws. If a {@link GlyphRequest} is passed on to other
+ * threads, they can use it at the same time. It must then support this, and its settings must not change until they are
+ * done. The rasterizers of this library are immutable and suitable for this.
  */
 interface Rasterizer {
 

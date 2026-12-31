@@ -17,6 +17,9 @@ import java.util.function.Supplier;
  * sure that the target no longer needs the earlier ones, for example because a texture region is still part of a batch
  * that has not been submitted.
  *
+ * <p>Masks that the cache does not have are created during the draw. To create them on other threads instead, use
+ * {@link TextLine#drawDeferred(double, double, GlyphPositioning, Rasterizer, java.util.function.BiConsumer)}.
+ *
  * @param <T> what the caller keeps for a glyph. To place it, this has to include {@link CoverageMask#left()} and
  *            {@link CoverageMask#top()}, because nothing else has them once the mask is gone.
  */

@@ -1108,6 +1108,8 @@ The library calculates the key and asks for one glyph or color layer after anoth
 | `line.draw(x, baselineY, positioning, rasterizer, colors, cache, target)` | `LineGlyph` and `CachedLayer<T>`, for [moving text](#moving-text) with color layers |
 | `colorGlyph.draw(rasterizer, scale, position, colors, cache, target)` | `CachedLayer<T>`, for a single glyph |
 
+To rasterize on other threads instead of during the draw, see [below](#on-other-threads).
+
 Store the original mask's `left()` and `top()` offsets in the entry. At draw time, add them to the `x()` and `y()` of `CachedMask`. Both offsets are whole pixels. The fractional position is already part of the mask, so do not add it again.
 
 #### In memory
@@ -1202,6 +1204,123 @@ title.draw(x, screenY, positioning, rasterizer, colors, cache, (glyph, layer) ->
 - Each glyph is positioned, taken from the cache and passed on before the next one. If one of them is out of range or cannot be rendered, the ones before it have already been drawn. `place` checks all positions before you draw anything. Both check the start of the line first, even if there are no glyphs.
 - Direct drawing can still create a few small objects for each glyph, such as its position and key.
 
+#### On other threads
+
+A `GlyphCache` rasterizes missing masks during the draw, so the first frame with new text can take long. `drawDeferred` does not rasterize anything. It passes on the key and the place of every mask, and you decide when and on which thread to create the missing ones. Until then, skip these glyphs. The others are already at their final places, because the layout does not depend on masks.
+
+| Call | Target receives |
+| --- | --- |
+| `line.drawDeferred(x, baselineY, positioning, rasterizer, target)` | `LineGlyph` and `DeferredMask`, for text in one color |
+| `line.drawDeferred(x, baselineY, positioning, rasterizer, colors, target)` | `LineGlyph` and all of its layers as a `List<DeferredLayer>` |
+| `placed.drawDeferred(rasterizer, target)` | `PlacedGlyph` and `DeferredMask` |
+| `placed.drawDeferred(rasterizer, colors, target)` | `PlacedGlyph` and `List<DeferredLayer>` |
+
+`DeferredMask` has the same `key()`, `x()` and `y()` as a cached draw. If you do not have the mask, call `request()` on the drawing thread. The resulting `GlyphRequest` can run on any worker. Your application owns the executor, pending work and storage.
+
+For a RAM cache, use `CoverageMaskCache.lookup(key)` on the render thread. An empty optional means a miss. A present mask with `isEmpty()` is a finished result, such as a space. Call `cache.store(key, mask)` on that same thread when a worker finishes. If it returns false the entry exceeds the cache budget, so use it directly or handle it separately to avoid repeatedly requesting it.
+
+For a GPU atlas, implement `upload` and `drawRegion` as [above](#in-a-texture-atlas). This example uses a worker pool that throws `RejectedExecutionException` when full. An executor that silently discards tasks would leave them pending forever. Only the render thread touches the maps and the GPU.
+
+```java
+abstract class DeferredAtlas {
+
+    private final Executor executor; // yours
+    private final Map<GlyphKey, Optional<Region>> regions = new HashMap<>(); // empty if there is nothing to draw
+    private final Map<GlyphKey, CompletableFuture<CoverageMask>> pending = new LinkedHashMap<>();
+    private final Set<GlyphKey> failed = new HashSet<>();
+
+    DeferredAtlas(Executor executor) {
+        this.executor = executor;
+    }
+
+    abstract Region upload(CoverageMask mask);
+    abstract void drawRegion(CachedMask<Region> mask, int color);
+
+    /** Tells whether the mask is ready, and requests it once if it is not. */
+    boolean isReady(DeferredMask mask) {
+        GlyphKey key = mask.key();
+        if (regions.containsKey(key)) {
+            return true;
+        }
+        if (!failed.contains(key) && !pending.containsKey(key)) {
+            GlyphRequest request = mask.request();
+            try {
+                pending.put(key, CompletableFuture.supplyAsync(request::rasterize, executor));
+            } catch (RejectedExecutionException full) {
+                // No entry was added. Try again if the glyph is still needed next frame.
+            }
+        }
+        return false;
+    }
+
+    /** Collect up to limit results before drawing. Never wait for unfinished work. */
+    void uploadFinished(int limit) {
+        var iterator = pending.entrySet().iterator();
+        while (limit > 0 && iterator.hasNext()) {
+            var entry = iterator.next();
+            var future = entry.getValue();
+            if (!future.isDone()) {
+                continue;
+            }
+            GlyphKey key = entry.getKey();
+            iterator.remove();
+            limit--;
+            CoverageMask mask;
+            try {
+                mask = future.join();
+            } catch (CompletionException error) {
+                failed.add(key); // report error.getCause() and withhold the entire glyph
+                continue;
+            }
+            regions.put(key, mask.isEmpty() ? Optional.empty() : Optional.of(upload(mask)));
+        }
+    }
+
+    void draw(DeferredMask mask, int color) {
+        regions.get(mask.key()).ifPresent(region -> drawRegion(new CachedMask<>(mask.x(), mask.y(), region), color));
+    }
+
+    /** Call this when you close a font. */
+    void remove(FontFace face) {
+        regions.keySet().removeIf(key -> key.face() == face.key()); // also release the space in the texture
+        pending.keySet().removeIf(key -> key.face() == face.key()); // late completions are ignored
+        failed.removeIf(key -> key.face() == face.key());
+    }
+}
+```
+
+```java
+// In every frame
+atlas.uploadFinished(64);
+
+// Text in one color
+title.drawDeferred(x, y, positioning, rasterizer, (glyph, mask) -> {
+    if (atlas.isReady(mask)) {
+        atlas.draw(mask, 0xFFFFFFFF);
+    }
+});
+
+// Text with color layers. A glyph only appears when it is complete.
+title.drawDeferred(x, y, positioning, rasterizer, colors, (glyph, layers) -> {
+    boolean isReady = true;
+    for (DeferredLayer layer : layers) {
+        isReady &= atlas.isReady(layer.mask()); // requests all of them, not only the first one that is missing
+    }
+    if (isReady) {
+        layers.forEach(layer -> atlas.draw(layer.mask(), layer.color())); // from bottom to top
+    }
+});
+```
+
+- Pass only the `GlyphRequest` to other threads. It is immutable and has the key, the outline and the rasterizer, but no reference to the font, the line or any cache. It therefore stays valid after you have closed the font or dropped the line. A `DeferredMask` belongs to the thread that draws and refers to the font.
+- Several threads can use the same rasterizer at once. Those of the library are immutable. One of your own must support this too, and must not change its settings while requests are pending.
+- The target also receives spaces and empty layers. Remember an empty mask as ready. If rasterization fails, the example skips the glyph and remembers the failure separately so a multi-layer glyph never appears incomplete.
+- The keys are those of a cached draw, also for hinted glyphs, variable fonts and fallback fonts. You can mix both kinds of draws with the same entries.
+- `request()` reads the outline of a color layer from the font, and takes that of any other glyph from the line. Call it only for missing masks. As in a cached draw, the first draw of a `TextLine` in color reads all layers to check them, see [below](#responsibilities-of-the-cache). If one is malformed, the target receives nothing of this glyph, not even the layers below.
+- Only rasterizing can move to other threads. Layout, [hinting](#hinted-lines) and reading outlines still happen on the thread that draws. Pending requests keep their outlines in memory, so limit how many you submit if the text can have very many different glyphs.
+- Text appears at least one frame late, and glyph by glyph. If you prefer to show a line only when it is complete, check all of its glyphs first. To avoid the delay, request the masks in advance by calling `drawDeferred` with a target that only calls `isReady`. You can also rasterize a few right away with `mask.request().rasterize()`.
+- **Moving text can flicker.** Every fraction of a pixel needs its own mask, so a glyph disappears when it reaches a new one. With `SubpixelPositioning(4, 1)`, request all four in advance, for example at `x`, `x + 0.25`, `x + 0.5` and `x + 0.75`, or use whole pixels with `SubpixelPositioning(1, 1)`. Do not use `GlyphPositioning.UNRESTRICTED` for this.
+
 #### Keys
 
 A `GlyphKey` has everything that affects the pixels of a mask, and compares by value.
@@ -1222,9 +1341,9 @@ A `GlyphKey` has everything that affects the pixels of a mask, and compares by v
 
 #### Responsibilities of the cache
 
-- You decide how long entries live, when they are evicted and which thread can use them. The library does not synchronize anything and calls the cache and `rasterize` on the thread that draws. `CoverageMaskCache` must not be used by several threads at once.
+- You decide how long entries live, when they are evicted and which thread can use them. The library does not synchronize anything and calls the cache and `rasterize` on the thread that draws. To leave this thread, use [`drawDeferred`](#on-other-threads). `CoverageMaskCache` must not be used by several threads at once.
 - Return null for masks without pixels, and remember this as well. Otherwise spaces are rasterized for every draw.
-- Do not keep `rasterize`, because it refers to the font. Copy or upload the coverage before you return if you do not want to keep the mask.
+- Do not keep `rasterize` or call it on another thread, because it refers to the font. Copy or upload the coverage before you return if you do not want to keep the mask.
 - If `rasterize` throws an exception, let it pass and do not store anything. A glyph that the rasterizer rejects then fails in every draw, as it does without a cache.
 - An entry can be passed to the target long before the graphics card uses it. When an atlas is full, submit the pending batch before you overwrite any of its regions.
 - Malformed layers and the limits on [color glyphs](#color-glyphs) do not depend on the cache either. To check them, the first draw of a `TextLine` in color, or its `colorInkBounds()`, reads the layers of every different glyph once, even if all masks are cached. After that, the line only reads layers that are missing. Keep the `TextLine` if you draw the same text repeatedly, which also saves the layout.

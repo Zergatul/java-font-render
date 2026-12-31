@@ -99,6 +99,23 @@ class CoverageMaskCacheTest {
     }
 
     @Test
+    void deferredLookupDistinguishesMissingAndEmptyAndUpdatesRecency() {
+        CoverageMaskCache cache = new CoverageMaskCache(2 * ENTRY_BYTES + 1);
+        GlyphKey space = key(FACE, 1);
+        assertTrue(cache.lookup(space).isEmpty());
+        assertTrue(cache.store(space, CoverageMask.EMPTY));
+        get(cache, FACE, 2, 1);
+        assertTrue(cache.lookup(space).orElseThrow().isEmpty());
+        CoverageMask dot = new CoverageMask(0, 0, 1, 1, new byte[] { -1 });
+        assertTrue(cache.store(key(FACE, 3), dot));
+        assertTrue(cache.lookup(key(FACE, 2)).isEmpty());
+        assertSame(dot, get(cache, FACE, 3, 1));
+        assertNull(get(cache, FACE, 1, 0));
+        assertEquals(List.of(2), created);
+        assertFalse(new CoverageMaskCache(0).store(space, CoverageMask.EMPTY));
+    }
+
+    @Test
     void removesTheMasksOfOneFont() {
         CoverageMaskCache cache = new CoverageMaskCache(10_000);
         for (int glyphId = 1; glyphId <= 3; glyphId++) {

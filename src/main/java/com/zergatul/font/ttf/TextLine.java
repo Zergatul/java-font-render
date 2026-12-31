@@ -271,6 +271,21 @@ final class TextLine {
         }
 
         /**
+         * Describes the same mask in one color as {@link #cachedMask} without rasterizing it.
+         *
+         * @param position resolved origin on the canvas
+         */
+        DeferredMask deferredMask(GlyphPosition position, Rasterizer rasterizer) {
+            double scale = font().scale();
+            Optional<HintedGlyph> hinted = hinted();
+            return hinted.isPresent()
+                    ? new DeferredMask(position, GlyphKey.ofHinted(font().instance(), glyphId, scale, rasterizer),
+                            hinted::get, rasterizer)
+                    : new DeferredMask(position, GlyphKey.of(font().instance(), glyphId, scale, position, rasterizer),
+                            () -> outline, rasterizer);
+        }
+
+        /**
          * Tells whether the text requests a glyph without its own colors, with selector U+FE0E after the character. For
          * a ligature, one of its characters is enough.
          */
@@ -991,5 +1006,65 @@ final class TextLine {
             ColorLayer layer = color.layers().getFirst();
             target.accept(new CachedLayer<>(layer, mask, color.color(layer, colors)));
         }
+    }
+
+    /**
+     * Passes on what {@link #draw(double, double, GlyphPositioning, Rasterizer, GlyphCache, BiConsumer)} would draw,
+     * but leaves the masks to the target, which can have them rasterized on another thread. Nothing is rasterized here,
+     * and glyphs whose masks are not ready can be skipped without any effect on the places of the others.
+     *
+     * <p>Keys, places and their order are the same. The target also receives glyphs without any pixels, because this
+     * only shows when they are rasterized. All problems other than those of the rasterizer occur in the same way.
+     *
+     * @param rasterizer has to be suitable for several threads if requests are passed on to others
+     * @param target     receives each glyph together with its key and the place where it belongs
+     * @throws IllegalArgumentException if the start of the line or a glyph origin is more than
+     *                                  {@link Rasterizer#MAX_DISTANCE} away from 0 on either axis
+     */
+    void drawDeferred(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer,
+            BiConsumer<LineGlyph, DeferredMask> target) {
+        GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        double baseline = drawnBaseline(baselineY);
+        for (LineGlyph glyph : glyphs) {
+            target.accept(glyph, glyph.deferredMask(resolve(glyph, x, baseline, positioning), rasterizer));
+        }
+    }
+
+    /**
+     * Passes on what {@link #draw(double, double, GlyphPositioning, Rasterizer, GlyphColors, GlyphCache, BiConsumer)}
+     * would draw, but leaves the masks to the target like {@link #drawDeferred(double, double, GlyphPositioning,
+     * Rasterizer, BiConsumer)}.
+     *
+     * <p>The target receives all layers of a glyph at once, so it can wait until all of them are ready. If one of them
+     * is malformed, it does not receive any. As for a cached draw, the first one of a line reads the layers of every
+     * different glyph to find this out, and further ones only read those that are requested.
+     *
+     * @param target receives each glyph together with its layers from bottom to top, of which there is at least one.
+     *               The list is unmodifiable.
+     * @throws FontFormatException      if a layer is malformed, or if a glyph is too complex, see {@link ColorGlyph}
+     * @throws IllegalArgumentException if the start of the line or a glyph origin is out of range, or if a selected
+     *                                  palette does not exist
+     */
+    void drawDeferred(double x, double baselineY, GlyphPositioning positioning, Rasterizer rasterizer,
+            GlyphColors colors, BiConsumer<LineGlyph, List<DeferredLayer>> target) throws FontFormatException {
+        GlyphPosition.checkRange(x, baselineY); // also for a line without glyphs
+        double baseline = drawnBaseline(baselineY);
+        for (LineGlyph glyph : glyphs) {
+            GlyphPosition position = resolve(glyph, x, baseline, positioning);
+            target.accept(glyph, deferredLayers(glyph, position, rasterizer, colors));
+        }
+    }
+
+    /** Returns the layers of one glyph of the line. Only a glyph without color layers can be hinted. */
+    List<DeferredLayer> deferredLayers(
+            LineGlyph glyph, GlyphPosition position, Rasterizer rasterizer, GlyphColors colors)
+            throws FontFormatException {
+        ColorGlyph color = colorGlyph(glyph);
+        if (color.isColored()) {
+            return color.defer(rasterizer, glyph.font().scale(), position, colors);
+        }
+        ColorLayer layer = color.layers().getFirst();
+        return List.of(new DeferredLayer(
+                layer, glyph.deferredMask(position, rasterizer), color.color(layer, colors)));
     }
 }
