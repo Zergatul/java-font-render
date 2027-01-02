@@ -62,21 +62,23 @@ final class GposPositioning {
 
     private final SortedMap<Integer, Lookup> lookups; // by index, which is the order of application
     private final BitSet kerning; // indexes of those that belong to the kerning, even if other features share them
+    private final BitSet otherFeatures; // lookups that apply even when kerning is off
     private final Map<String, BitSet> features; // indexes of the lookups of each selected feature that has any
     private final Optional<IntPredicate> marks; // tells which glyphs are marks, only present if these are attached
     private final GposVariations variations;
 
     private GposPositioning(
-            SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features,
+            SortedMap<Integer, Lookup> lookups, BitSet kerning, BitSet otherFeatures, Map<String, BitSet> features,
             Optional<IntPredicate> marks) {
-        this(lookups, kerning, features, marks, GposVariations.NONE);
+        this(lookups, kerning, otherFeatures, features, marks, GposVariations.NONE);
     }
 
     private GposPositioning(
-            SortedMap<Integer, Lookup> lookups, BitSet kerning, Map<String, BitSet> features,
+            SortedMap<Integer, Lookup> lookups, BitSet kerning, BitSet otherFeatures, Map<String, BitSet> features,
             Optional<IntPredicate> marks, GposVariations variations) {
         this.lookups = lookups;
         this.kerning = kerning;
+        this.otherFeatures = otherFeatures;
         this.features = features;
         this.marks = marks;
         this.variations = variations;
@@ -89,7 +91,7 @@ final class GposPositioning {
      */
     GposPositioning at(GposVariations variations) {
         return variations == this.variations ? this
-                : new GposPositioning(lookups, kerning, features, marks, variations);
+                : new GposPositioning(lookups, kerning, otherFeatures, features, marks, variations);
     }
 
     /**
@@ -103,11 +105,16 @@ final class GposPositioning {
             LayoutTable gpos, Optional<GdefTable> gdef, String script, String language) throws FontFormatException {
         SortedMap<Integer, Lookup> lookups = readLookups(gpos, gdef, gpos.lookupIndexes(script, language, KERNING),
                 GposPositioning::isAdjustment, new LayoutBudget("kern feature", MAX_SUBTABLES, MAX_BYTES));
-        BitSet kerning = new BitSet();
-        lookups.keySet().forEach(kerning::set);
         return lookups.isEmpty()
                 ? Optional.empty()
-                : Optional.of(new GposPositioning(lookups, kerning, Map.of(), Optional.empty()));
+                : Optional.of(new GposPositioning(
+                        lookups, indexes(lookups), new BitSet(), Map.of(), Optional.empty()));
+    }
+
+    private static BitSet indexes(SortedMap<Integer, Lookup> lookups) {
+        BitSet indexes = new BitSet();
+        lookups.keySet().forEach(indexes::set);
+        return indexes;
     }
 
     /**
@@ -185,7 +192,7 @@ final class GposPositioning {
         IntPredicate marks = classes.isPresent()
                 ? glyphId -> classes.get().classOf(glyphId) == GdefTable.MARK
                 : glyphId -> attachments.stream().anyMatch(lookup -> lookup.hasMark(glyphId));
-        return new GposPositioning(lookups, new BitSet(), Map.of(), Optional.of(marks));
+        return new GposPositioning(lookups, new BitSet(), indexes(lookups), Map.of(), Optional.of(marks));
     }
 
     private static boolean isAdjustment(int type) {
@@ -220,7 +227,8 @@ final class GposPositioning {
         features.values().removeIf(lookupsOfFeature -> lookupsOfFeature.stream().noneMatch(lookups::containsKey));
         return lookups.isEmpty()
                 ? Optional.empty()
-                : Optional.of(new GposPositioning(lookups, new BitSet(), features, Optional.empty()));
+                : Optional.of(new GposPositioning(
+                        lookups, new BitSet(), indexes(lookups), features, Optional.empty()));
     }
 
     /**
@@ -240,6 +248,8 @@ final class GposPositioning {
         lookups.putAll(second.get().lookups);
         BitSet kerning = (BitSet) first.get().kerning.clone();
         kerning.or(second.get().kerning);
+        BitSet others = (BitSet) first.get().otherFeatures.clone();
+        others.or(second.get().otherFeatures);
         Map<String, BitSet> features = new HashMap<>(first.get().features);
         features.putAll(second.get().features);
         Optional<IntPredicate> marks = first.get().marks;
@@ -247,7 +257,8 @@ final class GposPositioning {
         // They only differ if the font does not classify its glyphs.
         marks = marks.isPresent() && otherMarks.isPresent()
                 ? Optional.of(marks.get().or(otherMarks.get())) : marks.or(() -> otherMarks);
-        return Optional.of(new GposPositioning(lookups, kerning, features, marks, first.get().variations));
+        return Optional.of(new GposPositioning(
+                lookups, kerning, others, features, marks, first.get().variations));
     }
 
     /** Returns the lookups of the supported types that can match any glyph. */
@@ -415,6 +426,13 @@ final class GposPositioning {
                 glyphIds, continuations, Collections.nCopies(glyphIds.length, LigaturePart.NONE), trace);
     }
 
+    /** Applies all lookups with the kerning of all glyphs. */
+    Adjustments adjustments(
+            int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts, Consumer<PairAdjustment> trace)
+            throws FontFormatException {
+        return adjustments(glyphIds, continuations, ligatureParts, new BitSet(), trace);
+    }
+
     /**
      * Applies all lookups to the glyphs of a run, which are listed from left to right after any substitutions.
      *
@@ -422,13 +440,16 @@ final class GposPositioning {
      *                      them if they have anchors of their own, and otherwise to the first glyph of the expansion.
      * @param ligatureParts relation of each glyph to a ligature. It decides which component a mark is attached to.
      *                      Marks are not attached to each other if they belong to different ones.
+     * @param unkerned      glyphs that no pair of the kerning can contain or cross, as if the run ended there. Single
+     *                      adjustments still apply to them, and so do pairs of lookups that the kerning shares with
+     *                      any other part, because these apply without the kerning as well.
      * @param trace         receives every pair that a lookup of the kerning matches, in the order of application, even
      *                      if its values are zero. Single adjustments and other features are not reported.
      */
     Adjustments adjustments(
-            int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts, Consumer<PairAdjustment> trace)
-            throws FontFormatException {
-        Run run = new Run(glyphIds, continuations, ligatureParts, marks, variations);
+            int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts, BitSet unkerned,
+            Consumer<PairAdjustment> trace) throws FontFormatException {
+        Run run = new Run(glyphIds, continuations, ligatureParts, unkerned, this);
         BitSet effective = new BitSet();
         for (var entry : lookups.entrySet()) {
             int index = entry.getKey();
@@ -460,6 +481,8 @@ final class GposPositioning {
         private final int[] glyphIds;
         private final BitSet continuations;
         private final List<LigaturePart> ligatureParts;
+        private final BitSet unkerned;
+        private final BitSet otherFeatures;
         private final GposVariations variations;
         private final BitSet marks = new BitSet(); // only if they are attached
         private final ValueRecord[] kerning;
@@ -468,14 +491,17 @@ final class GposPositioning {
 
         Run(
                 int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts,
-                Optional<IntPredicate> isMark, GposVariations variations) {
-            this.variations = variations;
+                BitSet unkerned, GposPositioning gpos) {
+            this.unkerned = unkerned;
+            otherFeatures = gpos.otherFeatures;
+            variations = gpos.variations;
             this.glyphIds = glyphIds;
             this.continuations = continuations;
             this.ligatureParts = ligatureParts;
             kerning = Adjustments.zeros(glyphIds.length);
             positioning = Adjustments.zeros(glyphIds.length);
             attachments = new Attachment[glyphIds.length];
+            Optional<IntPredicate> isMark = gpos.marks;
             if (isMark.isPresent()) {
                 for (int i = 0; i < glyphIds.length; i++) {
                     if (isMark.get().test(glyphIds[i])) {
@@ -602,9 +628,16 @@ final class GposPositioning {
         public boolean apply(Run run, ValueRecord[] totals, Consumer<PairAdjustment> trace)
                 throws FontFormatException {
             int[] glyphIds = run.glyphIds;
+            // A shared lookup still applies through the other feature, just as it does with kerning off.
+            boolean excludeDigits = !run.unkerned.isEmpty() && !run.otherFeatures.get(index);
             boolean isEffective = false;
             int left = -1;
             for (int right = 0; right < glyphIds.length; right++) {
+                if (excludeDigits && run.unkerned.get(right)) {
+                    // Even if the lookup would skip this glyph, never kern across it.
+                    left = -1;
+                    continue;
+                }
                 if (run.skips(filter, right)) {
                     continue;
                 }

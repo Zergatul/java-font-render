@@ -247,7 +247,7 @@ TextOptions counter = TextOptions.DEFAULT
         .withHinting(Hinting.ANTIALIASED) // sharper at small sizes
         .withFigureSpacing(FigureSpacing.TABULAR) // changing digits keep their width
         .withFigureStyle(FigureStyle.LINING)
-        .withKerning(false);
+        .withKerning(KerningMode.EXCEPT_DIGITS);
 TextOptions heading = TextOptions.DEFAULT
         .withSmallCaps(SmallCaps.LOWERCASE)
         .withScript("latn", "TRK "); // OpenType tags, always four characters
@@ -273,6 +273,7 @@ static List<ColorImage> palettes(FontFace emoji, String text) throws FontFormatE
 - **Fallback.** Hinting requires TrueType outlines at the default variation settings and a whole number of pixels per em from 1 to 8191. Unsupported runs, glyphs whose instructions fail and color layers use the regular rasterizer. To disable antialiasing for these too, combine `withHinting(Hinting.MONOCHROME)` with `withSamples(1)`. The API does not report which glyphs were hinted.
 - **Bounds** include pixels that monochrome drop-out control can fill outside the outline, even for a stroke with zero area. Measuring requires no rasterization, so the box may include some empty pixels.
 - **Caching.** `new LayoutCache()` reuses hinting results across lines. The two-argument constructor caches only plans and outlines. Use the four-argument constructor to set limits for all three caches.
+- **Kerning** can change the width of a number even with tabular digits. In `AV 11.7`, `KerningMode.EXCEPT_DIGITS` keeps the kerning of `AV` and skips it for `11`, `1.` and `.7`. A pair cannot cross a digit either. The renderer recognizes Unicode decimal digits in the original text, including those that become part of a ligature. Single-glyph adjustments and positioning requested by other active features still apply. `withKerning(true)` selects `AUTO`, and `withKerning(false)` selects `NONE`.
 - **Digits and small capitals** come from the font. If it does not have the feature, nothing changes, and small capitals are never made up. The widths of tabular digits are not checked.
 - **Script and language** apply to the whole text and all fonts of the line. They select among the features that the library supports, but do not add complex shaping. A font without the script uses its features for any script, and one without the language the default ones of the script.
 - **Letter spacing.** Nonzero spacing suppresses standard ligatures and preserves the other selected features. Required substitutions still apply, even with `withLigatures(false)`.
@@ -609,7 +610,8 @@ public final class TextOptions { // immutable
     public TextOptions withFallback(List<FontFace> faces); // replaces a list or provider, empty disables fallback
     public TextOptions withFallbackProvider(FallbackProvider provider); // replaces a list or provider
     public TextOptions withFallbackStrategy(FallbackStrategy strategy); // for both
-    public TextOptions withKerning(boolean kerning);
+    public TextOptions withKerning(boolean kerning); // AUTO or NONE
+    public TextOptions withKerning(KerningMode mode);
     public TextOptions withLigatures(boolean ligatures); // optional ones only
     public TextOptions withLetterSpacing(double pixels);
     public TextOptions withFigureSpacing(FigureSpacing spacing);
@@ -627,6 +629,7 @@ public interface FallbackProvider {
     default FontInstance instance(FontFace face) throws FontFormatException; // default settings unless overridden
 }
 public enum FallbackStrategy { CHARACTER, COMBINING_SEQUENCE }
+public enum KerningMode { NONE, AUTO, EXCEPT_DIGITS } // the last one is AUTO without pairs that have a digit
 public enum FigureSpacing { DEFAULT, PROPORTIONAL, TABULAR }
 public enum FigureStyle { DEFAULT, LINING, OLD_STYLE }
 public enum SmallCaps { NONE, LOWERCASE, UPPERCASE, ALL } // which letters are replaced
@@ -699,7 +702,7 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 }
 ```
 
-There are 27 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
+There are 28 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
 - **Threads.** Threads can share files, faces, instances, scaled fonts, lines, placed lines, keys and requests. Sharing options requires a thread-safe provider if one is configured. Treat mask coverage as read-only. Use each `LayoutCache` and `ColorImage` on one thread at a time. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback and pass the result of `request()` to workers.
@@ -721,6 +724,7 @@ The facades mostly fill in arguments of internal methods.
 | `ScaledFont.ascender()` and others | Delegate to `lineMetrics()` and keep the metrics source internal |
 | `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning, the rasterizer and the palettes |
 | `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `hinted(hints)` if this is selected, and by `with(rendering)`. The fallback is `FontFallback.NONE`, or `FontFallback.of(faces)` or `FontFallback.of(provider)` followed by `with(strategy)`. |
+| `withKerning(mode)` | `Kerning.NONE` or `AUTO`, and `LayoutSettings.excludesDigits()` for `EXCEPT_DIGITS`, which uses the same plan as `AUTO` |
 | `withFigureSpacing`, `withFigureStyle`, `withSmallCaps`, `withLigatures` | `Substitutions`, but never `NONE`, so that required features stay |
 | `withHinting(MONOCHROME)` | `HintedMonochromeRasterizer` around the one for the samples |
 | `withPalette(face, index)` | `FacePalettes`, a `PaletteSelection` that refers to `face.key()` |

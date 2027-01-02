@@ -11,6 +11,7 @@ import com.zergatul.font.ttf.FontFormatException;
 import com.zergatul.font.ttf.GlyphKey;
 import com.zergatul.font.ttf.GlyphRequest;
 import com.zergatul.font.ttf.Hinting;
+import com.zergatul.font.ttf.KerningMode;
 import com.zergatul.font.ttf.LayoutCache;
 import com.zergatul.font.ttf.ObjectGraph;
 import com.zergatul.font.ttf.PixelBounds;
@@ -75,7 +76,7 @@ class RenderingOptionsTest {
                 .withHinting(Hinting.ANTIALIASED) // sharper at small sizes
                 .withFigureSpacing(FigureSpacing.TABULAR) // changing digits keep their width
                 .withFigureStyle(FigureStyle.LINING)
-                .withKerning(false);
+                .withKerning(KerningMode.EXCEPT_DIGITS);
         TextOptions heading = TextOptions.DEFAULT
                 .withSmallCaps(SmallCaps.LOWERCASE)
                 .withScript("latn", "TRK "); // OpenType tags, always four characters
@@ -116,6 +117,27 @@ class RenderingOptionsTest {
         assertEquals(width, width("01", DEFAULT.withFigureSpacing(spacing).withFigureStyle(style)));
         assertEquals(width, width("01", DEFAULT.withFigureStyle(style).withFigureSpacing(spacing)));
         assertEquals(700 + 360, width("fir", DEFAULT.withFigureSpacing(spacing).withFigureStyle(style)));
+    }
+
+    /** Only two "1" have a pair, which is 40 closer together. */
+    @Test
+    void selectsTheKerningOfDigits() throws FontFormatException {
+        TextOptions exceptDigits = DEFAULT.withKerning(KerningMode.EXCEPT_DIGITS);
+        assertEquals(560, width("11", DEFAULT));
+        assertEquals(560, width("11", exceptDigits.withKerning(KerningMode.AUTO)));
+        assertEquals(560, width("11", exceptDigits.withKerning(true)));
+        assertEquals(600, width("11", exceptDigits));
+        assertEquals(600, width("11", DEFAULT.withKerning(KerningMode.NONE)));
+        assertEquals(600, width("11", exceptDigits.withKerning(false)));
+        // Neither choice changes the other one.
+        for (FigureSpacing spacing : FigureSpacing.values()) {
+            double width = width("11", DEFAULT.withFigureSpacing(spacing).withKerning(false));
+            assertEquals(width, width("11", exceptDigits.withFigureSpacing(spacing)));
+            assertEquals(width, width("11", DEFAULT.withFigureSpacing(spacing)
+                    .withKerning(KerningMode.EXCEPT_DIGITS)));
+        }
+        assertEquals(560, width("11", exceptDigits.withFigureSpacing(FigureSpacing.TABULAR)
+                .withFigureSpacing(FigureSpacing.DEFAULT).withKerning(KerningMode.AUTO)));
     }
 
     @ParameterizedTest
@@ -655,6 +677,7 @@ class RenderingOptionsTest {
         assertDoesNotThrow(() -> DEFAULT.withPalette(plain, 0)); // the default of every font
         assertThrows(NullPointerException.class, () -> DEFAULT.withPalette(null, 0));
         assertThrows(NullPointerException.class, () -> DEFAULT.withHinting(null));
+        assertThrows(NullPointerException.class, () -> DEFAULT.withKerning(null));
         assertThrows(NullPointerException.class, () -> DEFAULT.withFigureSpacing(null));
         assertThrows(NullPointerException.class, () -> DEFAULT.withFigureStyle(null));
         assertThrows(NullPointerException.class, () -> DEFAULT.withSmallCaps(null));

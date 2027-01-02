@@ -711,6 +711,7 @@ for (var glyph : kerned.glyphs()) {
 - A font without a usable source is not an error, and the line is laid out as with `NONE`.
 - An adjustment of the advance moves everything after the glyph. It usually belongs to the left glyph of a pair. In `GPOS` the right one can have its own, so the last glyph of a line can be adjusted too.
 - `GPOS` can also move the ink of a single glyph without affecting the others. `xPlacement()` and `yPlacement()` are the distance from the pen position to the origin, with y pointing up. They include the placement by other features, and change the ink bounds and masks, but not the advance width or logical bounds.
+- To keep digits unkerned, use the public `TextOptions.withKerning(KerningMode.EXCEPT_DIGITS)`, or `settings.with(KerningMode.EXCEPT_DIGITS)` for `LayoutSettings`. It selects the source like `AUTO`, but leaves out pairs where a glyph stands for a decimal digit of any script, also after substitutions. No pair crosses a digit, even if the lookup skips its glyph. Single adjustments of the `kern` feature still apply, and so do lookups that it shares with other selected features or the marks. Pairs that are left out are not traced.
 - All adjustments are applied before scaling and positioning on the pixel grid.
 - With `LEGACY`, only glyphs next to each other form a pair. `GPOS` lookups can skip marks, so that letters around a combining mark are kerned. The mark then moves together with the glyphs after it. To keep it on its letter, and to let `LEGACY` skip marks too, turn on the attachment of [combining marks](#combining-marks).
 - The distance to the next glyph can become zero or negative, so glyphs can overlap or go backwards.
@@ -765,7 +766,7 @@ boolean hasTabular = font.face().gsubSubstitution("latn", "dflt", digits)
 
 - `NONE` skips `GSUB` entirely, and everything except kerning in `GPOS`. `STANDARD` enables standard ligatures and required substitutions.
 - A feature that the font does not have changes nothing, and the others still apply. Its digits can already have the requested design. For example, those of Consolas always have the same width, although it has no `tnum`. The digits of Palatino Linotype have the same width by default, and only `pnum` changes that.
-- `TABULAR` selects the digits that the font provides for this purpose. The library neither checks nor changes their widths. Select it together with a style, because this can have its own widths. For example, the old-style digits of Arial are proportional without `tnum`. A number can still change its width with the number of digits, with punctuation, with kerning, or if some of its characters come from a fallback font. Use `Kerning.NONE` for a stable width, and compare the advance widths of the ten digits if you depend on it.
+- `TABULAR` selects the digits that the font provides for this purpose. The library neither checks nor changes their widths. Select it together with a style, because this can have its own widths. For example, the old-style digits of Arial are proportional without `tnum`. A number can still change its width with the number of digits, with punctuation, with kerning, or if some of its characters come from a fallback font. Use `Kerning.NONE` or `KerningMode.EXCEPT_DIGITS` for a stable width, and compare the advance widths of the ten digits if you depend on it.
 
 #### Small capitals
 
@@ -1156,7 +1157,7 @@ TextLine mixed = TextLine.layOut(
 plans.removeIf(key -> key == font.face().key()); // when you close the font
 ```
 
-`LayoutSettings` selects kerning, substitutions, mark positioning, script, language and [letter spacing](#letter-spacing). The three-argument constructor defaults to Latin, its default language and no spacing. Changing any setting selects a separate plan, except that all letter spacings other than 0 share one. The cache stores no input text, fallback decisions, kerning traces or glyph positions.
+`LayoutSettings` selects kerning, substitutions, mark positioning, script, language and [letter spacing](#letter-spacing). The three-argument constructor defaults to Latin, its default language and no spacing. Changing any setting selects a separate plan, except that all letter spacings other than 0 share one, and that leaving out digits from the [kerning](#kerning) uses the plan of `AUTO`. The cache stores no input text, fallback decisions, kerning traces or glyph positions.
 
 - The key combines the face with all of the settings that affect lookups. The renderer currently selects lookups at the default coordinates, so all sizes and instances of a variable font share a plan. Each run uses the requested instance's values for positioning, including kerning and mark anchors.
 - A fallback face gets a plan only when a run uses it. Allow space for all the faces and settings in regular use. The cache evicts the least recently used plan first. Even with a limit of zero, each layout reads each face's lookups only once.

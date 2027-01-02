@@ -12,10 +12,12 @@ import java.util.Objects;
  * @param letterSpacing distance in pixels to add between characters, or to remove if it is negative, see
  *                 {@link LetterSpacing}. Anything but 0 also turns off optional ligatures, see
  *                 {@link #appliedSubstitutions()}.
+ * @param excludesDigits whether the kerning leaves out all pairs with a decimal digit, see
+ *                 {@link KerningMode#EXCEPT_DIGITS}. This does not affect which lookups there are.
  */
 record LayoutSettings(
         Kerning kerning, Substitutions substitutions, MarkPositioning marks, String script, String language,
-        double letterSpacing) {
+        double letterSpacing, boolean excludesDigits) {
 
     /** @throws IllegalArgumentException if a tag is not valid, or if the spacing is not a finite number */
     LayoutSettings {
@@ -30,6 +32,13 @@ record LayoutSettings(
         letterSpacing += 0.0; // turns -0.0 into 0.0
     }
 
+    /** Selects the features with the kerning of all characters. */
+    LayoutSettings(
+            Kerning kerning, Substitutions substitutions, MarkPositioning marks, String script, String language,
+            double letterSpacing) {
+        this(kerning, substitutions, marks, script, language, letterSpacing, false);
+    }
+
     /** Selects the features without any letter spacing. */
     LayoutSettings(
             Kerning kerning, Substitutions substitutions, MarkPositioning marks, String script, String language) {
@@ -41,20 +50,24 @@ record LayoutSettings(
         this(kerning, substitutions, marks, TextLine.DEFAULT_SCRIPT, LayoutTable.DEFAULT_LANGUAGE);
     }
 
-    LayoutSettings with(Kerning kerning) {
-        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+    LayoutSettings with(KerningMode mode) {
+        return new LayoutSettings(mode == KerningMode.NONE ? Kerning.NONE : Kerning.AUTO, substitutions, marks, script,
+                language, letterSpacing, mode == KerningMode.EXCEPT_DIGITS);
     }
 
     LayoutSettings with(Substitutions substitutions) {
-        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+        return new LayoutSettings(
+                kerning, substitutions, marks, script, language, letterSpacing, excludesDigits);
     }
 
     LayoutSettings withScript(String script, String language) {
-        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+        return new LayoutSettings(
+                kerning, substitutions, marks, script, language, letterSpacing, excludesDigits);
     }
 
     LayoutSettings withLetterSpacing(double letterSpacing) {
-        return new LayoutSettings(kerning, substitutions, marks, script, language, letterSpacing);
+        return new LayoutSettings(
+                kerning, substitutions, marks, script, language, letterSpacing, excludesDigits);
     }
 
     /**
@@ -66,9 +79,12 @@ record LayoutSettings(
         return letterSpacing == 0 ? substitutions : substitutions.withoutOptionalLigatures();
     }
 
-    /** Returns the settings that select the same lookups without letter spacing, so that all distances share them. */
+    /**
+     * Returns the settings that select the same lookups without letter spacing and for all characters, so that all
+     * distances share them, whether digits are kerned or not.
+     */
     LayoutSettings forLookups() {
-        return letterSpacing == 0 ? this
+        return letterSpacing == 0 && !excludesDigits ? this
                 : new LayoutSettings(kerning, appliedSubstitutions(), marks, script, language);
     }
 }

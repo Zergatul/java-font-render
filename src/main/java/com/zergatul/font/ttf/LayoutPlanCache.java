@@ -11,10 +11,10 @@ import java.util.function.Predicate;
  * {@link TextLine#layOut(ScaledFont, String, LayoutSettings, LayoutPlanCache, java.util.Optional)}.
  *
  * <p>There is one plan for each face and {@link LayoutSettings}, where the amount of letter spacing does not matter. It
- * only decides whether there are optional ligatures, see {@link LayoutSettings#forLookups()}. A fallback font gets its
- * own when a line uses it for the first time. All sizes and instances of a face share a plan, while the values that
- * vary are still determined for each instance. The rules are applied again to every line. The cache keeps neither texts
- * nor results.
+ * only decides whether there are optional ligatures, see {@link LayoutSettings#forLookups()}. Whether digits are kerned
+ * does not matter either. A fallback font gets its own when a line uses it for the first time. All sizes and instances
+ * of a face share a plan, while the values that vary are still determined for each instance. The rules are applied again
+ * to every line. The cache keeps neither texts nor results.
  *
  * <p>Unlike an {@link OutlineCache}, which is independent of this one, it keeps the faces and the data of their fonts in
  * memory. Call {@link #removeIf} when a font is closed, or drop the cache together with its fonts.

@@ -325,6 +325,7 @@ public final class TextLine {
     static final String DEFAULT_SCRIPT = "latn";
 
     private static final SubpixelPositioning WHOLE_PIXELS = new SubpixelPositioning(1, 1);
+    private static final BitSet NO_EXCLUSIONS = new BitSet(0); // read-only, shared by both kerning paths
 
     private final ScaledFont font;
     private final Kerning kerning;
@@ -661,8 +662,10 @@ public final class TextLine {
             BitSet parts = mode == MarkPositioning.NONE ? new BitSet() : continuations(resolved.glyphs());
             List<LigaturePart> ligatureParts = mode == MarkPositioning.NONE
                     ? Collections.nCopies(glyphIds.length, LigaturePart.NONE) : ligatureParts(resolved.glyphs());
+            BitSet unkerned = settings.excludesDigits() && source.kerning() != Kerning.NONE
+                    ? digits(resolved.glyphs()) : NO_EXCLUSIONS;
             GposPositioning.Adjustments adjustments = source.adjustments(
-                    glyphIds, parts, ligatureParts, shift(trace, start));
+                    glyphIds, parts, ligatureParts, unkerned, shift(trace, start));
             Run run = new Run(source.font(), resolved.substitutions(), source.kerning(),
                     start, start + glyphIds.length, runX, resolved.substitutionLimitReached(),
                     source.gpos().map(GposPositioning::features).orElse(Set.of()), adjustments.effectiveFeatures(),
@@ -732,6 +735,26 @@ public final class TextLine {
     }
 
     /**
+     * Finds the glyphs that stand for any decimal digit, no matter which glyph the font has for it or whether the glyph
+     * stands for other characters as well.
+     */
+    private static BitSet digits(List<SubstitutedGlyph> glyphs) {
+        BitSet digits = NO_EXCLUSIONS;
+        for (int i = 0; i < glyphs.size(); i++) {
+            for (ResolvedGlyph character : glyphs.get(i).characters()) {
+                if (Character.isDigit(character.codePoint())) {
+                    if (digits == NO_EXCLUSIONS) {
+                        digits = new BitSet(glyphs.size());
+                    }
+                    digits.set(i);
+                    break;
+                }
+            }
+        }
+        return digits;
+    }
+
+    /**
      * Moves the anchor of a mark to that of its base glyph, or of the mark that it is attached to.
      *
      * @param glyphs all glyphs of the line before the mark
@@ -775,15 +798,19 @@ public final class TextLine {
             return gpos.get().stacksMarks() ? MarkPositioning.GPOS_STACKED : MarkPositioning.GPOS;
         }
 
-        /** Returns the adjustments of a run, which are all zero if there is nothing to apply. */
+        /**
+         * Returns the adjustments of a run, which are all zero if there is nothing to apply.
+         *
+         * @param unkerned glyphs that no pair of the kerning can contain or cross
+         */
         GposPositioning.Adjustments adjustments(
-                int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts,
+                int[] glyphIds, BitSet continuations, List<LigaturePart> ligatureParts, BitSet unkerned,
                 Consumer<PairAdjustment> trace) throws FontFormatException {
             GposPositioning.Adjustments adjustments = gpos.isPresent()
-                    ? gpos.get().adjustments(glyphIds, continuations, ligatureParts, trace)
+                    ? gpos.get().adjustments(glyphIds, continuations, ligatureParts, unkerned, trace)
                     : GposPositioning.Adjustments.none(glyphIds.length);
             if (kerning == Kerning.LEGACY) {
-                addLegacyKerning(font.face(), glyphIds, adjustments, trace);
+                addLegacyKerning(font.face(), glyphIds, unkerned, adjustments, trace);
             }
             return adjustments;
         }
@@ -792,15 +819,21 @@ public final class TextLine {
     /**
      * Marks without a width do not separate the glyphs around them. The table cannot tell whether to skip them.
      *
+     * @param unkerned    glyphs that no pair can contain or cross, even if they are marks without a width
      * @param adjustments receives the values as kerning, which is zero without that of {@code GPOS}
      */
     private static void addLegacyKerning(
-            FontFace face, int[] glyphIds, GposPositioning.Adjustments adjustments, Consumer<PairAdjustment> trace) {
+            FontFace face, int[] glyphIds, BitSet unkerned, GposPositioning.Adjustments adjustments,
+            Consumer<PairAdjustment> trace) {
         BitSet marks = adjustments.marks();
+        int barrier = unkerned.nextSetBit(0);
         int next;
         for (int i = marks.nextClearBit(0); i < glyphIds.length; i = next) {
             next = marks.nextClearBit(i + 1);
-            if (next < glyphIds.length) {
+            if (barrier >= 0 && barrier < i) {
+                barrier = unkerned.nextSetBit(i);
+            }
+            if (next < glyphIds.length && (barrier < 0 || barrier > next)) {
                 int left = i;
                 int right = next;
                 int kerning = trace == PairAdjustment.NO_TRACE

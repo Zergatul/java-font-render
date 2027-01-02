@@ -110,11 +110,22 @@ public final class TextOptions {
     /**
      * Selects whether pairs of glyphs are moved closer together or further apart if the font says so.
      *
-     * @param kerning true for the kerning in {@code GPOS}, or else in {@code kern} if the font has none there
+     * @param kerning true for {@link KerningMode#AUTO}, or false for {@link KerningMode#NONE}
      * @return the options with the requested kerning setting
      */
     public TextOptions withKerning(boolean kerning) {
-        return with(settings.with(kerning ? Kerning.AUTO : Kerning.NONE));
+        return withKerning(kerning ? KerningMode.AUTO : KerningMode.NONE);
+    }
+
+    /**
+     * Selects which pairs of glyphs are moved closer together or further apart if the font says so. This does not
+     * change any glyphs, so it is independent of {@linkplain #withFigureSpacing the widths of digits}.
+     *
+     * @param mode {@link KerningMode#AUTO} for all pairs of the font, which is the default
+     * @return the options with the requested kerning
+     */
+    public TextOptions withKerning(KerningMode mode) {
+        return with(settings.with(Objects.requireNonNull(mode, "mode")));
     }
 
     /**
@@ -131,7 +142,7 @@ public final class TextOptions {
     /**
      * Selects the widths of digits. Tabular ones keep a changing number, such as a counter, from moving the text after
      * it. The font decides which digits these are, and their widths are not checked. Kerning can still move them, so
-     * turn it {@linkplain #withKerning off} as well for a stable width.
+     * select {@link KerningMode#EXCEPT_DIGITS} or {@link KerningMode#NONE} as well for a stable width.
      *
      * @param spacing {@link FigureSpacing#DEFAULT} for the usual digits of the font
      * @return the options with the requested widths
