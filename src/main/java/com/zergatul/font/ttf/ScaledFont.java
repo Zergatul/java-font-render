@@ -80,6 +80,21 @@ public final class ScaledFont {
     }
 
     /**
+     * Scales the default instance by the distance from ascender to descender in the horizontal header
+     * ({@code hhea}), excluding the line gap. If that distance is missing or nonpositive, uses the
+     * normal line metrics instead. This only selects the scale. The font can specify different
+     * typographic metrics for layout, so {@link #lineHeight()} can differ from the requested height.
+     *
+     * @param face primary face
+     * @param height distance in pixels
+     * @return the scaled font
+     * @throws IllegalArgumentException if the size is invalid or cannot be represented
+     */
+    public static ScaledFont forPixelHeight(FontFace face, double height) {
+        return new ScaledFont(face, height * face.unitsPerEm() / face.horizontalHeight());
+    }
+
+    /**
      * {@return the settings of the face that the font was created with} For a font that was created with a face, these
      * are the default ones, also if the font is not variable.
      */

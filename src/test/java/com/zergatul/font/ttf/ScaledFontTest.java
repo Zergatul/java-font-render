@@ -41,6 +41,21 @@ class ScaledFontTest {
     }
 
     @Test
+    void pixelHeightUsesHorizontalHeaderEvenWhenLayoutUsesTypographicMetrics() throws FontFormatException {
+        assertEquals(16, ScaledFont.forPixelHeight(FACE, 18.75).pixelsPerEm());
+        Map<String, byte[]> tables = FontFaceTest.trueType();
+        byte[] os2 = new byte[96];
+        java.nio.ByteBuffer.wrap(os2).putShort(0, (short) 4).putShort(62, (short) 0x80)
+                .putShort(68, (short) 1500).putShort(70, (short) -548);
+        tables.put("OS/2", os2);
+        ScaledFont font = ScaledFont.forPixelHeight(FontFaceTest.face(tables), 18.75);
+        assertEquals(LineMetrics.Source.OS2_TYPOGRAPHIC, font.lineMetrics().source());
+        assertEquals(16, font.pixelsPerEm());
+        tables.remove("hhea");
+        assertEquals(18.75, ScaledFont.forPixelHeight(FontFaceTest.face(tables), 18.75).pixelsPerEm());
+    }
+
+    @Test
     void metricsCanBeMissing() throws FontFormatException {
         Map<String, byte[]> tables = FontFaceTest.trueType();
         tables.remove("hhea");

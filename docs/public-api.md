@@ -528,14 +528,13 @@ To avoid gaps when a text first appears, call `drawDeferred` once in advance wit
 
 ### Differences to expect in CheatUtils
 
-- **Size.** STB sizes are the distance from ascent to descent, while `ScaledFont` takes pixels per em. To keep the size of existing settings, convert it once:
+- **Size.** To preserve an existing STB pixel height, use the distance from ascender to descender in the font's horizontal header (`hhea`), excluding the line gap.
 
   ```java
-  ScaledFont unit = new ScaledFont(face, 1);
-  double pixelsPerEm = size / (unit.ascender() - unit.descender());
+  ScaledFont font = ScaledFont.forPixelHeight(face, size);
   ```
 
-  The result can differ slightly for fonts that ask for the metrics in `OS/2`, because STB always uses `hhea`.
+  The factory uses the default instance and falls back to the usual layout metrics if the header is missing or the distance is nonpositive. The requested height sets the scale. `font.lineHeight()` can differ because layout may use typographic metrics from `OS/2` and includes the line gap.
 - **Width.** `GlyphFontRenderer` adds the left side bearing to the advance width, but STB already includes it in the position of the bitmap. At equal scales, removing that extra term changes the width by the sum of those bearings before kerning, substitutions and rounding.
 - **Characters.** It handles one `char` at a time without kerning. The new path handles supplementary code points, including many emoji, and applies supported ligatures and mark positioning.
 
@@ -587,6 +586,7 @@ public final class NamedInstance {
     public List<Double> values(); // in the order of the axes
 }
 public final class ScaledFont {
+    public static ScaledFont forPixelHeight(FontFace face, double height); // ascender to descender, default instance
     public ScaledFont(FontFace face, double pixelsPerEm); // default settings of a variable font
     public ScaledFont(FontInstance instance, double pixelsPerEm);
     public FontInstance instance();

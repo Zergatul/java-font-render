@@ -476,8 +476,8 @@ class BitmapTextTest {
             assertMethods(type, 0, "valueOf", "values");
         }
         assertMethods(LayoutCache.class, 3, "clear", "remove");
-        assertMethods(ScaledFont.class, 2, "ascender", "descender", "equals", "face", "hashCode", "instance", "layout",
-                "layout", "layout", "layout", "layout", "lineHeight", "pixelsPerEm", "toString");
+        assertMethods(ScaledFont.class, 2, "ascender", "descender", "equals", "face", "forPixelHeight", "hashCode",
+                "instance", "layout", "layout", "layout", "layout", "layout", "lineHeight", "pixelsPerEm", "toString");
         assertMethods(TextOptions.class, 0, "withFallback", "withFallbackProvider", "withFallbackStrategy",
                 "withFigureSpacing", "withFigureStyle", "withHinting", "withKerning", "withLetterSpacing", "withLigatures",
                 "withPalette", "withSamples", "withScript", "withScript", "withSmallCaps", "withSubpixelSteps");

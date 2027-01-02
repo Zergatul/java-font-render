@@ -57,6 +57,7 @@ public final class FontFace {
     private final Optional<CpalTable> cpal;
     private final Optional<ColrTable> colr; // only if it has layers that can be drawn
     private final LineMetrics lineMetrics;
+    private final int horizontalHeight;
     private final Optional<String> fullName;
     private final Optional<FontVariations> variations;
     private final Optional<String> variationProblem; // why there are axes, but no usable ones
@@ -115,6 +116,8 @@ public final class FontFace {
                 .filter(table -> !table.isEmpty());
         Optional<Os2Table> os2 = optional(() -> Os2Table.read(directory.open(Os2Table.TAG)));
         lineMetrics = LineMetrics.select(os2, hhea, unitsPerEm);
+        horizontalHeight = hhea.map(table -> table.ascender() - table.descender())
+                .filter(height -> height > 0).orElse(lineMetrics.ascender() - lineMetrics.descender());
         Optional<NameTable> names = optional(() -> NameTable.read(directory.open(NameTable.TAG)));
         fullName = names.flatMap(NameTable::fullName);
         FontVariations designSpace = null;
@@ -197,6 +200,7 @@ public final class FontFace {
         cpal = face.cpal;
         colr = face.colr;
         lineMetrics = face.lineMetrics;
+        horizontalHeight = face.horizontalHeight;
         fullName = face.fullName;
         variations = face.variations;
         variationProblem = face.variationProblem;
@@ -245,6 +249,10 @@ public final class FontFace {
      */
     Key key() {
         return key;
+    }
+
+    int horizontalHeight() {
+        return horizontalHeight;
     }
 
     int unitsPerEm() {
