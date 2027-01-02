@@ -12,6 +12,7 @@ import com.zergatul.font.ttf.FontData;
 import com.zergatul.font.ttf.FontFace;
 import com.zergatul.font.ttf.FontFile;
 import com.zergatul.font.ttf.FontFormatException;
+import com.zergatul.font.ttf.FontInfo;
 import com.zergatul.font.ttf.FontInstance;
 import com.zergatul.font.ttf.GlyphKey;
 import com.zergatul.font.ttf.GlyphRequest;
@@ -441,7 +442,7 @@ class BitmapTextTest {
     void publicMethodsOnlyUsePublicTypes() {
         for (Class<?> type : List.of(ColorImage.class, CoverageMask.class, DeferredGlyph.class, DeferredLayer.class,
                 FallbackProvider.class, FallbackStrategy.class, FigureSpacing.class, FigureStyle.class, FontFace.class,
-                FontFile.class, FontFormatException.class, FontInstance.class, GlyphKey.class, GlyphRequest.class,
+                FontFile.class, FontFormatException.class, FontInfo.class, FontInstance.class, GlyphKey.class, GlyphRequest.class,
                 Hinting.class, LayoutCache.class, NamedInstance.class, PixelBounds.class, PlacedTextLine.class,
                 ScaledFont.class, SegmentedText.class, SmallCaps.class, TextLine.class, TextOptions.class,
                 VariationAxis.class, VariationSettings.class)) {
@@ -459,6 +460,9 @@ class BitmapTextTest {
     /** Nothing internal is public by accident, such as normalized coordinates or IDs of the font. */
     @Test
     void fontTypesOnlyHaveTheIntendedMethods() {
+        assertMethods(FontFile.class, 0, "face", "faceCount", "inspect", "open", "parse");
+        assertMethods(FontInfo.class, 1, "alternativeFullNames", "equals", "faceIndex", "family", "fullName",
+                "hashCode", "monospace", "style", "toString");
         assertMethods(FontFace.class, 0, "axes", "fullName", "instance", "namedInstance", "namedInstances",
                 "paletteCount");
         assertMethods(FontInstance.class, 0, "face");

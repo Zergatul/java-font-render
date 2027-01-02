@@ -33,6 +33,14 @@ FontInstance semiBold = face.instance(VariationSettings.DEFAULT.with("wght", 600
 ScaledFont font = new ScaledFont(semiBold, 32);
 ```
 
+To list fonts without loading them, use `FontFile.inspect`. It returns the names of every face and whether it is monospaced, usually with two short reads per file. See [Finding fonts](docs/public-api.md#finding-fonts).
+
+```java
+for (FontInfo info : FontFile.inspect(path)) {
+    System.out.println(info.faceIndex() + ": " + info.fullName().orElse("?"));
+}
+```
+
 ### Rasterizing on worker threads
 
 `drawDeferred` visits the glyphs on the calling thread. Create a request for each missing mask inside the callback. Send only the request to your worker pool. Glyph positions are known immediately, so pending glyphs can leave gaps without moving the rest of the text.
@@ -75,6 +83,13 @@ The rest of this README describes the internals. Its examples also use package-p
 ## Internal parsers
 
 The `name` parser accepts up to 16 MiB of combined string and language-tag data per table. Each reference counts toward the limit, even when records share storage, because the parser decodes them separately.
+
+`FontInspector` is behind `FontFile.inspect`, and reads parts of a file instead of all of it. It uses the same parsers for the collection header, the table directory and `name`, and takes only `isFixedPitch` from `post`.
+
+- The first read is 4 KiB from the start of the file, which usually has all table directories. Longer headers and directories, or those elsewhere, need further reads.
+- Nearby names and pitch values are read together, even across faces in a collection. Each read spans at most 256 KiB with gaps of up to 4 KiB. Faces with the same `name` or `post` table share the result.
+- At most 196,605 bytes of a `name` table are read, because its 16-bit offsets cannot refer to anything beyond.
+- A file can have up to 4,096 faces, and 64 MiB of directories, name tables and strings. Every use of shared data counts, except for tables that several faces have in common. Files beyond these limits are rejected, although `FontFile.open` may accept them.
 
 The `cmap` parser selects one Unicode subtable. It prefers format 12 over format 4. Within a format it favors records whose encoding ID matches the format’s Unicode range, then Windows over the Unicode platform. Fonts with only a Windows Symbol mapping are unsupported. Unmapped code points, invalid Unicode scalar values and out-of-range glyph IDs yield glyph 0 (`.notdef`).
 

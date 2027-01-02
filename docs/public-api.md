@@ -1,10 +1,11 @@
 # Public API
 
-**The API for bitmaps and deferred rendering is available**, with everything up to stage 78 of the [plan](#stages). This includes fonts, variable font instances, options, explicit and lazy fallback, hinting, typographic features, palettes, layout of single lines, segments, images, glyph masks for an atlas and layout caches. The [README](../README.md) describes the internals behind the API.
+**The API for bitmaps and deferred rendering is available**, with everything up to stage 79 of the [plan](#stages). This includes fonts, listing them without loading, variable font instances, options, explicit and lazy fallback, hinting, typographic features, palettes, layout of single lines, segments, images, glyph masks for an atlas and layout caches. The [README](../README.md) describes the internals behind the API.
 
 The same layout should drive a one-line bitmap and a GPU renderer. Both need the advance for alignment, the ink for backgrounds, and the baseline for placement. Only the second needs to see individual masks.
 
 - [From a font file to a bitmap](#from-a-font-file-to-a-bitmap)
+- [Finding fonts](#finding-fonts)
 - [Variable fonts](#variable-fonts)
 - [Fallback fonts on demand](#fallback-fonts-on-demand)
 - [Hinting, features and colors](#hinting-features-and-colors)
@@ -103,6 +104,36 @@ static ColorImage paragraph(ScaledFont font, String text, int color) throws Font
 ```
 
 The baseline of the first line is still at y = 0, so the image is placed in the same way.
+
+## Finding fonts
+
+`FontFile.inspect` describes the faces of a file without loading it. The application chooses the files, for example everything with a known extension in the font directories of the system. This example finds a font by a name that was stored in the settings, also if an earlier version stored it in another language.
+
+```java
+static Optional<FontFace> find(List<Path> files, String name) throws IOException {
+    for (Path path : files) {
+        List<FontInfo> faces;
+        try {
+            faces = FontFile.inspect(path);
+        } catch (FontFormatException e) {
+            continue; // not a font, or damaged
+        }
+        for (FontInfo info : faces) {
+            if (info.fullName().equals(Optional.of(name)) || info.alternativeFullNames().contains(name)) {
+                return Optional.of(FontFile.open(path).face(info.faceIndex()));
+            }
+        }
+    }
+    return Optional.empty();
+}
+```
+
+- **Names.** `fullName()` is the same as that of the `FontFace`, such as "Tahoma Bold". `alternativeFullNames()` has all others, such as "Tahoma Negreta", without duplicates and in the order of the file. `family()` and `style()` are the typographic names if the font has them, such as "Segoe UI" and "Semibold". Otherwise, they are those of a family with at most four styles.
+- **Monospace** is what the font declares in `post`. The widths are not checked.
+- **Missing data.** A name is empty if the font does not have it or if it cannot be decoded. All are empty if the `name` table is missing or malformed. `monospace()` is false without a usable `post` table. None of this is an error.
+- **Collections.** A face whose table directory is malformed is left out. Use `faceIndex()` instead of the position in the list to open a face.
+- **Errors.** `inspect` throws a `FontFormatException` if the file is not a font, or if no face has a usable table directory. Only the directories, the names and the pitch are read, so a listed face can still turn out to be malformed or not supported when it is opened.
+- **Speed.** Most files with one face need two short reads, or three if the names and the pitch are far apart. There is no cache, so keep the result instead of inspecting the same files again.
 
 ## Variable fonts
 
@@ -519,11 +550,14 @@ All of these are available.
 ```java
 // Fonts
 public final class FontFile {
+    public static List<FontInfo> inspect(Path path) throws IOException; // reads only a few KB, without loading the font
     public static FontFile open(Path path) throws IOException; // reads the whole file and closes it
     public static FontFile parse(byte[] data) throws FontFormatException; // takes a defensive copy
     public int faceCount(); // more than 1 for a collection
     public FontFace face(int index) throws FontFormatException;
 }
+public record FontInfo(int faceIndex, Optional<String> fullName, List<String> alternativeFullNames,
+        Optional<String> family, Optional<String> style, boolean monospace) {}
 public final class FontFace {
     public Optional<String> fullName();
     public List<VariationAxis> axes(); // empty if the font is not variable
@@ -665,7 +699,7 @@ public record CoverageMask(int left, int top, int width, int height, byte[] cove
 }
 ```
 
-There are 26 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
+There are 27 public types. The shortest path only needs a face, a size, text and a foreground color. The extra methods support layout reuse, explicit fallback and asynchronous rendering.
 
 - **Units** are pixels of the target, as `double` for measurements and `int` for masks. Font units never appear. Lay out text at its final size instead of scaling it, for example at the GUI scale of a game.
 - **Threads.** Threads can share files, faces, instances, scaled fonts, lines, placed lines, keys and requests. Sharing options requires a thread-safe provider if one is configured. Treat mask coverage as read-only. Use each `LayoutCache` and `ColorImage` on one thread at a time. Consume `DeferredGlyph` and `DeferredLayer` within the draw callback and pass the result of `request()` to workers.
@@ -683,6 +717,7 @@ The facades mostly fill in arguments of internal methods.
 | Public | Internal |
 | --- | --- |
 | `FontFile.open(path)`, `parse(data)` | `new FontFile(FontReader.open(path))`, `new FontFile(new FontReader(data.clone()))` |
+| `FontFile.inspect(path)` | `FontInspector.inspect(channel)`, which uses `TableDirectory` and `NameTable` on the parts that it reads |
 | `ScaledFont.ascender()` and others | Delegate to `lineMetrics()` and keep the metrics source internal |
 | `TextOptions` | `LayoutSettings`, `FontFallback` and `LineRendering`, which has the positioning, the rasterizer and the palettes |
 | `font.layout(text, options)` | `TextLine.layOut(font, fallback, segments, settings, PairAdjustment.NO_TRACE, new LayoutPlanCache(0), Optional.empty())`, followed by `hinted(hints)` if this is selected, and by `with(rendering)`. The fallback is `FontFallback.NONE`, or `FontFallback.of(faces)` or `FontFallback.of(provider)` followed by `with(strategy)`. |
@@ -755,6 +790,7 @@ Review each stage independently. Keep existing internal behavior and tests intac
 | 76 | `DeferredGlyph`, `DeferredLayer`, `GlyphKey`, `GlyphRequest`, `CoverageMask`, `LayoutCache` | The atlas example runs from another package with a fake texture and controlled workers, and matches `toImage` pixel by pixel | Done |
 | 77 | Lazy fallback and variations | Their examples run from another package | Done |
 | 78 | Hinting, figures, small capitals, script and palettes | `bounds()` covers all pixels of monochrome text | Done |
+| 79 | `FontFile.inspect` and `FontInfo` | Tests check every read for fonts and collections, and malformed files are handled | Done |
 | Any time | Faster rasterizer | It matches the reference within an agreed tolerance | |
 
 An artifact for other projects and changes to CheatUtils are separate steps after stage 76.

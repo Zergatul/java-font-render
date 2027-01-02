@@ -11,7 +11,7 @@ import java.util.Optional;
  */
 final class TableDirectory {
 
-    private static final int HEADER_SIZE = 12;
+    static final int HEADER_SIZE = 12;
     private static final int RECORD_SIZE = 16;
 
     private static final int VERSION_TRUETYPE = 0x00010000;
@@ -23,6 +23,12 @@ final class TableDirectory {
     private final FontReader header;
     private final boolean cff;
     private final Map<String, TableRecord> records;
+
+    private record Header(FontReader reader, boolean cff, int numTables) {
+        int recordsLength() {
+            return numTables * RECORD_SIZE;
+        }
+    }
 
     private TableDirectory(FontReader file, FontReader header, boolean cff, Map<String, TableRecord> records) {
         this.file = file;
@@ -37,6 +43,31 @@ final class TableDirectory {
      * @param file reader over the whole file, because table offsets are relative to the file and not to the directory
      */
     static TableDirectory read(FontReader file, long directoryOffset) throws FontFormatException {
+        Header header = readHeader(file, directoryOffset);
+        FontReader reader = file.slice(
+                directoryOffset + HEADER_SIZE, header.recordsLength(), "table directory records");
+        Map<String, TableRecord> records = new LinkedHashMap<>();
+        for (int i = 0; i < header.numTables; i++) {
+            int recordOffset = reader.position();
+            TableRecord record = new TableRecord(
+                    reader.readTag(), reader.readUInt32(), reader.readUInt32(), reader.readUInt32());
+            if (records.putIfAbsent(record.tag(), record) != null) {
+                throw reader.error(recordOffset, "duplicate table '" + record.tag() + "'");
+            }
+        }
+        return new TableDirectory(file, header.reader, header.cff, Collections.unmodifiableMap(records));
+    }
+
+    /**
+     * Returns the length of a directory with all of its records.
+     *
+     * @param directory reader over at least the first {@link #HEADER_SIZE} bytes, whose position does not matter
+     */
+    static int length(FontReader directory) throws FontFormatException {
+        return HEADER_SIZE + readHeader(directory, 0).recordsLength();
+    }
+
+    private static Header readHeader(FontReader file, long directoryOffset) throws FontFormatException {
         FontReader header = file.slice(directoryOffset, HEADER_SIZE, "table directory header");
         int version = header.readInt32();
         boolean cff = switch (version) {
@@ -45,21 +76,8 @@ final class TableDirectory {
             case VERSION_COLLECTION -> throw header.error(0, "expected a single font, found a font collection");
             default -> throw header.error(0, String.format("unsupported sfnt version 0x%08X", version));
         };
-        int numTables = header.readUInt16();
         // searchRange, entrySelector and rangeShift are derived from numTables, so there is no need to trust them.
-
-        FontReader reader = file.slice(
-                directoryOffset + HEADER_SIZE, (long) numTables * RECORD_SIZE, "table directory records");
-        Map<String, TableRecord> records = new LinkedHashMap<>();
-        for (int i = 0; i < numTables; i++) {
-            int recordOffset = reader.position();
-            TableRecord record = new TableRecord(
-                    reader.readTag(), reader.readUInt32(), reader.readUInt32(), reader.readUInt32());
-            if (records.putIfAbsent(record.tag(), record) != null) {
-                throw reader.error(recordOffset, "duplicate table '" + record.tag() + "'");
-            }
-        }
-        return new TableDirectory(file, header, cff, Collections.unmodifiableMap(records));
+        return new Header(header, cff, header.readUInt16());
     }
 
     boolean isCff() {

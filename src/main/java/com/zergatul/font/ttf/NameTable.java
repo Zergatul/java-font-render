@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BinaryOperator;
+import java.util.function.IntConsumer;
 
 /**
  * Naming table. Keeps every decodable record, including all localized variants.
@@ -64,13 +65,22 @@ final class NameTable {
 
     /** Reads the table from a reader positioned at its start. */
     static NameTable read(FontReader table) throws FontFormatException {
+        return read(table, _ -> {});
+    }
+
+    /**
+     * Reads the table like {@link #read(FontReader)}.
+     *
+     * @param usage receives the length of every string before it is read, also if the table turns out to be malformed
+     */
+    static NameTable read(FontReader table, IntConsumer usage) throws FontFormatException {
         int version = table.readUInt16();
         if (version > 1) {
             throw table.error(0, "unsupported version " + version);
         }
         int count = table.readUInt16();
         int storageOffset = table.readUInt16();
-        StringStorage storage = new StringStorage(table, storageOffset);
+        StringStorage storage = new StringStorage(table, storageOffset, usage);
         // Both record arrays must fit before string storage, with optional padding after the records.
         FontReader metadata = table.slice(table.position(), storageOffset - table.position(), "name metadata");
         FontReader reader = metadata.slice(0, (long) count * RECORD_SIZE, "name records");
@@ -152,6 +162,16 @@ final class NameTable {
         return find(FULL_NAME);
     }
 
+    /** Returns all other distinct full names in file order. */
+    List<String> alternativeFullNames(String preferred) {
+        return records.stream()
+                .filter(record -> record.nameId() == FULL_NAME)
+                .map(NameRecord::value)
+                .filter(value -> !value.isBlank() && !value.equals(preferred))
+                .distinct()
+                .toList();
+    }
+
     /** Returns the PostScript name as stored, without checking its length and characters. */
     Optional<String> postScriptName() {
         return find(POSTSCRIPT_NAME);
@@ -175,10 +195,12 @@ final class NameTable {
     private static final class StringStorage {
 
         private final FontReader reader;
+        private final IntConsumer usage;
         // Overlapping ranges are legal. Count every reference because each one is decoded independently.
         private int remainingBytes = 16 * 1024 * 1024;
 
-        StringStorage(FontReader table, int offset) throws FontFormatException {
+        StringStorage(FontReader table, int offset, IntConsumer usage) throws FontFormatException {
+            this.usage = usage;
             reader = table.slice(offset, table.length() - offset, "name string storage");
         }
 
@@ -190,6 +212,7 @@ final class NameTable {
                 throw reader.error(offset, name + " exceeds the cumulative string data limit");
             }
             remainingBytes -= length;
+            usage.accept(length);
             return reader.slice(offset, length, name).readBytes(length);
         }
     }

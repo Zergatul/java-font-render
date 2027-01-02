@@ -1,7 +1,10 @@
 package com.zergatul.font.ttf;
 
 import java.io.IOException;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -16,9 +19,26 @@ public final class FontFile {
     FontFile(FontReader file) throws FontFormatException {
         this.file = file;
         FontReader header = file.slice(0, file.length(), "font file");
-        if (!header.readTag().equals("ttcf")) {
+        long count = readCollectionSize(header);
+        if (count == 0) {
             offsets = null;
             return;
+        }
+        offsets = header.slice(12, count * 4, "collection offsets");
+        header.seek(4);
+        if (header.readUInt16() == 2) {
+            header.slice(12L + offsets.length(), 12, "collection signature fields");
+        }
+    }
+
+    /**
+     * Reads the number of faces from the start of a file without checking that their offsets are there.
+     *
+     * @return 0 if the file is not a collection
+     */
+    static long readCollectionSize(FontReader header) throws FontFormatException {
+        if (!header.readTag().equals("ttcf")) {
+            return 0;
         }
         int major = header.readUInt16();
         int minor = header.readUInt16();
@@ -29,9 +49,29 @@ public final class FontFile {
         if (count == 0) {
             throw header.error(8, "collection has no faces");
         }
-        offsets = header.slice(12, count * 4, "collection offsets");
-        if (major == 2) {
-            header.slice(12L + offsets.length(), 12, "collection signature fields");
+        return count;
+    }
+
+    /**
+     * Lists the faces of a file with their names, for example to find installed fonts. This only reads the table
+     * directories, the names and one value per face, usually with two or three short reads for a file with one face.
+     * The file is closed when this returns.
+     *
+     * <p>Missing or malformed names and a missing pitch do not prevent a face from being listed, see {@link FontInfo}.
+     * In a collection, faces whose table directory is malformed are left out. The others keep their
+     * {@linkplain FontInfo#faceIndex() index}, which can therefore differ from the position in the list. Nothing
+     * else is checked, so {@link #open} and {@link #face} can still fail for a listed face.
+     *
+     * @param path file to inspect, either a single font or a collection
+     * @return an immutable list of faces in the order of the file, which is never empty
+     * @throws FontFormatException if the file is not a font, if it is a collection with a malformed header or without
+     *                             any usable table directory, or if it has more than 4096 faces or an excessive amount
+     *                             of names
+     * @throws IOException         if the file cannot be read
+     */
+    public static List<FontInfo> inspect(Path path) throws IOException {
+        try (SeekableByteChannel channel = Files.newByteChannel(path)) {
+            return FontInspector.inspect(channel);
         }
     }
 
@@ -66,9 +106,13 @@ public final class FontFile {
     }
 
     TableDirectory directory(int index) throws FontFormatException {
+        return TableDirectory.read(file, directoryOffset(index));
+    }
+
+    /** Returns where the table directory of a face starts, without checking that it is in the file. */
+    long directoryOffset(int index) throws FontFormatException {
         Objects.checkIndex(index, faceCount());
-        long offset = offsets == null ? 0 : offsets.slice(4L * index, 4, "face offset").readUInt32();
-        return TableDirectory.read(file, offset);
+        return offsets == null ? 0 : offsets.slice(4L * index, 4, "face offset").readUInt32();
     }
 
     /**
